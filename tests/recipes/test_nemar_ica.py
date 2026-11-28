@@ -776,18 +776,22 @@ def test_a_sound_recording_passes_both_guards_with_the_same_product_byte_for_byt
     tiny, tmp_path, monkeypatch
 ):
     """The guards read the data and change nothing: the tiny recording, run again with the ASR limit
-    lifted, gives the same files byte for byte (the record's execution times aside)."""
+    lifted, gives the same files byte for byte. The record aside, whose execution times and engine
+    stamp's thread pools (the first run of a process stamps none, as torch's OpenMP is not loaded yet)
+    differ between any two runs; with those removed it is the same too."""
     directory, fit, _, _ = tiny
     assert fit.rank == len(np.atleast_2d(fit.eeg["icaweights"]))
     monkeypatch.setattr(steps, "ASR_GAIN_LIMIT", math.inf)
     tiny_run(tmp_path)
     written = sorted(p.relative_to(directory) for p in directory.rglob("*") if p.is_file())
     assert written == sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file())
-    times = re.compile(rb'"executionDate(Time)?": "[^"]*"')
+    volatile = re.compile(
+        rb'"(executionDate|executionDateTime)": "[^"]*"|"threadpools": \[[^\]]*\]'
+    )
     for name in written:
         first, second = (directory / name).read_bytes(), (tmp_path / name).read_bytes()
         if name.name.endswith("_signalJourney.json"):
-            first, second = times.sub(b"", first), times.sub(b"", second)
+            first, second = volatile.sub(b"", first), volatile.sub(b"", second)
         assert first == second, name
 
 
