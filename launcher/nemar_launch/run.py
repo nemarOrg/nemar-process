@@ -5,10 +5,11 @@ exec``) command line is built. It is a security boundary, and ``tests/launcher/t
 its exact arguments and bind table, and ``tests/launcher/test_container.py`` checks them against a
 real runtime:
 
-    exec --containall --cleanenv --no-home --pwd /work
-         --bind <out>/work:/work  --bind <out>/work/tmp:/tmp
+    exec --containall --cleanenv --no-home --no-mount bind-paths --pwd /work
+         --bind <out>/work:/work  --bind <scratch>/tmp:/tmp
          [--bind <scratch>/code:/code:ro]  [--bind <dataset dir>:/data/<id>:ro ...]
          [--bind <scratch>/serving-index:/data/serving-index:ro]
+         --bind /etc/resolv.conf:/etc/resolv.conf:ro
          [--nv]  --env <allowlisted>=<value> ...  --env NEMAR_OUT=/work/outputs
          [--env NEMAR_DEVICE=<cpu|cuda> --env NEMAR_DEVICE_REASON=<word> [--env NEMAR_GPU_MEMORY_MB=<n>]]
          <sif>  <entry or command> <args>
@@ -20,6 +21,9 @@ real runtime:
   provenance, manifest, log) is a sibling of ``work`` and is never mounted, so the container cannot
   see or change it. Code and datasets stage in node-local scratch, never in the archived directory,
   and are mounted read-only.
+* The ONLY host file is ``/etc/resolv.conf``, read-only, so the container can resolve host names
+  (``resolv_bind``): its source, links resolved, must be a regular file owned by root or the
+  ``systemd-resolve`` account and writable by no one else, or the job ends ``bind_source_unsafe``.
 * The container's environment is exactly the job's allowlisted variables plus ``NEMAR_OUT``: no
   value is read from the host. The runtime process itself is also given a short allowlist of host
   variables, not the launcher's environment, because ``APPTAINERENV_*`` / ``SINGULARITY_BIND``
@@ -41,6 +45,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import pwd
 import re
 import signal
 import stat
@@ -265,6 +270,58 @@ def check_bind_sources(binds: list[Bind]) -> None:
             )
 
 
+# The one host FILE the container gets, read-only: the host's name resolution. The isolation flags
+# leave the container's own /etc/resolv.conf empty on Ubuntu hosts with systemd-resolved (measured
+# 2026-11, Apptainer 1.5.5), and a recipe that reads its Zarr stores over HTTPS then cannot resolve a
+# host name. There the link resolves into /run/systemd/resolve, to a file the resolver writes as its
+# own system account, so that account may own the file besides root.
+RESOLV_CONF = "/etc/resolv.conf"
+RESOLV_ACCOUNT = "systemd-resolve"
+
+
+def resolv_owners(account: str) -> tuple[int, ...]:
+    """The owners the resolver file may have: root, and ``account`` looked up by name; root alone when
+    there is no such account."""
+    try:
+        return (0, pwd.getpwnam(account).pw_uid)
+    except KeyError:
+        return (0,)
+
+
+def check_resolv_source(path: str, owners: tuple[int, ...]) -> None:
+    """``path`` with its links resolved must be a regular file owned by one of ``owners`` with no group
+    or other write bit, or the job ends ``bind_source_unsafe`` (a missing file too: a job that reads
+    over the network could not run without it). The message names ``/etc/resolv.conf`` only, never
+    the file it resolves to."""
+    real = os.path.realpath(path)
+    try:
+        info = os.lstat(real)  # a link still here (a loop) is not a regular file
+    except OSError:
+        raise Failure(
+            "runtime_error", "bind_source_unsafe", "/etc/resolv.conf is missing"
+        ) from None
+    if not stat.S_ISREG(info.st_mode):
+        raise Failure(
+            "runtime_error", "bind_source_unsafe", "/etc/resolv.conf is not a regular file"
+        )
+    if info.st_uid not in owners:
+        raise Failure(
+            "runtime_error",
+            "bind_source_unsafe",
+            "/etc/resolv.conf is not owned by root or the resolver",
+        )
+    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise Failure(
+            "runtime_error", "bind_source_unsafe", "/etc/resolv.conf is writable by group or others"
+        )
+
+
+def resolv_bind() -> Bind:
+    """The resolver's bind, read-only at the same place, once its source has passed the check."""
+    check_resolv_source(RESOLV_CONF, resolv_owners(RESOLV_ACCOUNT))
+    return Bind(RESOLV_CONF, RESOLV_CONF, True)
+
+
 # The isolation flags, each repeated on purpose (a reviewer can see them and a test can mutate them):
 # `--containall` is contain, clean environment, private PID and IPC namespaces; `--no-mount
 # bind-paths` turns off the site's own `bind path` entries, which would otherwise mount host
@@ -291,6 +348,7 @@ def build_argv(
             argv += ["--memory", "{}M".format(limits.memory_mb)]
     for bind in binds:
         argv += ["--bind", bind.argument()]
+    argv += ["--bind", resolv_bind().argument()]  # after the directory binds, checked first
     gpu = job.gpus > 0 if device is None else device.cuda
     if gpu:
         argv.append("--nv")

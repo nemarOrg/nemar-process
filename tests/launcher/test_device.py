@@ -249,6 +249,8 @@ def test_apptainer_without_a_decision_is_exactly_what_it_always_was():
             "bind-paths",
             "--pwd",
             "/work",
+            "--bind",
+            "/etc/resolv.conf:/etc/resolv.conf:ro",  # every Apptainer job's one file bind
             "--nv",
             "--env",
             '"CUDA_VISIBLE_DEVICES=0,1"',  # as it always was: a comma makes the value a quoted CSV record
@@ -276,6 +278,8 @@ def test_apptainer_cuda_is_nv_and_the_named_gpu_whatever_the_scheduler_said():
         "bind-paths",
         "--pwd",
         "/work",
+        "--bind",
+        "/etc/resolv.conf:/etc/resolv.conf:ro",
         "--nv",
         "--env",
         "CUDA_VISIBLE_DEVICES=" + GPU_ID,
@@ -304,6 +308,8 @@ def test_apptainer_cpu_passes_neither_nv_nor_a_visible_device_even_for_a_gpu_job
         "bind-paths",
         "--pwd",
         "/work",
+        "--bind",
+        "/etc/resolv.conf:/etc/resolv.conf:ro",
         "--env",
         "NEMAR_OUT=/work/outputs",
         "--env",
