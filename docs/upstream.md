@@ -101,6 +101,38 @@ The move brings every change merged since `edf694c8`; these change what the reci
 
 `compute_spectra` has no `detrend` argument at this commit (sccn/eegprep#689 is open), so nemar-spectrum's own detrending and its strict expected failure stay.
 
+### The move to the commit of #832 (ASR's reconstruction, 2026-11-28)
+
+ASR could blow up a sound recording in `nemar-ica`, so the images take eegprep from the `develop` commit of sccn/eegprep#832, `4df5bbe8cd4adcdcc9e1235b59d05854338778f4` (`0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4`); eegprep-lean stays at its own pin.
+At an update that rejects some directions, ASR builds its reconstruction as `M * pinv(keep .* (V' * M)) * V'` (`asr_process.m` line 176), and the rejected rows of `keep .* (V' * M)` are zero, so their singular values are 0 in exact arithmetic.
+With some LAPACK builds, the OpenBLAS of NumPy's wheels among them (the images use it), the singular value of such a row came out just above pinv's cutoff, `max(m, n) * eps(s_max)`, and pinv inverted it:
+that update's reconstruction had a 2-norm of about 1e13 where a sound one stays at most 16.5, and the repaired data reached about 1e15 µV.
+On a public dataset of 240 recordings, 8 had such an update (about one update in 7,450, so a longer recording meets it more often).
+`nemar-ica` ended them `step_failed` at `asr` with `asr_unstable`, its check on ASR's output (`steps.ASR_GAIN_LIMIT`); before that check they ended at `ica` with a `ValueError` from `eeg_pvaf`, because the burst left the decomposition input a numerical rank of 1 or 2.
+sccn/eegprep#832 pseudo-inverts only the kept rows, the same matrix in exact arithmetic, for both ASR variants.
+
+`test_an_update_whose_rejected_row_pinv_would_invert_stays_bounded_through_the_recipes_asr` (`tests/recipes/test_nemar_ica.py`) runs the recipe's ASR call on a synthetic recording of 27 channels whose bursts each make ASR reject one direction.
+With the OpenBLAS of NumPy's macOS arm64 wheel, 20 of its updates have a zero row's singular value above the cutoff: the call failed `asr_unstable` at `871bc7f8` (largest reconstruction norm 5.9e13) and returns at this commit (largest norm 2.7).
+Where the LAPACK computes such a value well under the cutoff (Apple's Accelerate, NumPy's default on arm64 macOS, at most 0.14 of it), the case cannot arise and the test is skipped with that reason.
+The first recording that showed the fault, read from the public Zarr copy on the CPU with that OpenBLAS (60 iterations), ends `asr_unstable` at `871bc7f8` and succeeds at this commit with the rank it asks for.
+The check on ASR's output and `rank_collapsed` stay: they read the data and change nothing.
+
+The move also brings the other commits merged since `871bc7f8`.
+Most change the graphical interface, readers the recipes do not use, help pages and tests; these reach a recipe:
+
+- At an update that rejects a direction, the reconstruction is computed from the kept rows, so where the old form was sound the matrix still differs in its last bits (within 1e-12 of it), and so do ASR's repaired data and everything `nemar-ica` derives from them: a decomposition is not bit-identical to one at the old pin.
+  On the views fixture (`tests/fixtures/ica-views`, five iterations) the sphere moved by at most 4e-11 of its values and the ICLabel probabilities by at most 1e-6.
+- `topoplot`, which ICLabel maps each component with, reads a channel's position only when its theta and radius are each one finite number, and leaves out every other channel before it scales the head, as EEGLAB's `readlocs` does (sccn/eegprep#697, which also checks its options against a list and draws `emarker` and `emarker2`; ICLabel and the recipe's pre-check pass only `noplot` and `gridscale`).
+  Up to `871bc7f8` a channel with no position, which the loaders give as an empty array, was kept when it came first among the channels mapped, which set the plotting and interpolation radii to 1 and drew another map.
+  ICLabel's features and probabilities therefore change for a recording whose first decomposed channel has no position, and for no other; `test_a_first_channel_with_no_position_adds_nothing_to_iclabels_scalp_maps` (`tests/recipes/test_nemar_ica_views.py`) holds the maps to those of the located channels alone, and it fails at `871bc7f8`.
+- `pop_loadset` reads an empty text field (`setname`, `subject`, `group`, `condition`, `comments`) as `''` where it gave an empty array (sccn/eegprep#768), and maps the data file to memory only when `memmap` asks for it, no longer by a stored preference (#719); the recipes read none of those fields and pass no `memmap`.
+- `compute_spectra` takes a keyword `freqfac` whose default, 1, computes as before (#697); the recipes pass none, and the plan records only the five defaults it named before.
+- `clean_windows` words its "too few windows" `ValueError` differently (#667); a record keeps only an exception's class name.
+
+None of them moved a byte of the floor's products: its golden decisions are unchanged, and the floor fixture's whole product tree, run at both commits with one NumPy, differs only in eegprep's version text, the digests of the records that hold it and the clocks.
+`nemar-ica`'s recipe version stays: the engine names eegprep's commit, and so does the derivative key, while `RECIPE_VERSION` stands for the recipe's constants and the pins `nemar_ica/steps.py` lists, which do not include eegprep's.
+`pop_loadbv` now always creates an event's `visible` field (#802), the MNE-based import strips an `EEG ` label prefix (#749) and `pop_biosig` reads BDF status triggers (#748), and none of it reaches the recipes: `pop_load_frombids` reads BrainVision, EDF and BDF through NEO, which did not change, and `pop_importbids` (#720, #780) is not called.
+
 ### Gaps found by the `nemar-floor` recipe (phase 3, 2026-11-04 and 2026-11-05)
 
 Every reproduction was run against eegprep 0.5.0; the first and the eighth were also read on the `develop` branch of the same day.
