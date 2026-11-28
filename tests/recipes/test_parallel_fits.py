@@ -37,7 +37,8 @@ GPU_IDLE = Resolution("auto", "cuda", "gpu_idle")
 RUNNER_VARIABLES = (device.ENV_DEVICE, device.ENV_REASON, device.ENV_MEMORY)
 IDENTITY = ["--dataset-id", "xx000001", "--dataset-version", "v1.0.0", "--run-id", "gc1"]
 NAMES = ["Fp1", "Fp2", "F3", "F4", "C3", "C4", "P3", "P4"]
-# sub-01 is three times as long as the other two: started first, it ends last
+# sub-01 is three times as long as the other two, and at width three its worker waits for the other
+# two to be placed (GC1_HOLD): it ends last whatever the machine
 SAMPLES = {"sub-01": 21_000, "sub-02": 7_000, "sub-03": 7_000}
 LABEL = "nemarica"
 
@@ -342,14 +343,25 @@ def runs(tmp_path_factory):
     base = tmp_path_factory.mktemp("parallel")
     data = dataset(base / "data" / "xx000001")
     found = {}
+    hook = hooked(base)
     for width in (3, 1):
         nemar_out = base / "w{}".format(width)
         nemar_out.mkdir()
+        env = environment(nemar_out)
+        if width > 1:
+            # the first recording's worker waits until the other two are placed: it ends last
+            env["PYTHONPATH"] = os.pathsep.join((str(hook), env["PYTHONPATH"]))
+            env["GC1_HOLD"] = "sub-01/eeg/sub-01_task-rest_eeg.set|{}".format(
+                ",".join(
+                    "{0}/eeg/{0}_task-rest_desc-nemarica_signalJourney.json".format(subject)
+                    for subject in ("sub-02", "sub-03")
+                )
+            )
         watcher = Watcher(nemar_out)
         watcher.start()
         done = subprocess.run(
             command(data, nemar_out, width),
-            env=environment(nemar_out),
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -738,15 +750,29 @@ if _port:
     zarr_hosts.fence = LoopbackFence
     zarr_input.ZarrSource.adopt = classmethod(adopt)
 _served = os.environ.get("GC1_SERVED_LOG")
-if _served:
+_hold = os.environ.get("GC1_HOLD")
+if _served or _hold:
+    import time as _time
+
     from nemar_process import cli as _cli
 
     _serve = _cli.serve
 
     def serve(recipe, context, out, task, results):
-        # which worker runs which recording, for a test that ends one worker
-        with open(_served, "a", encoding="utf-8") as log:
-            log.write("{} {}\\n".format(os.getpid(), task.recording.path))
+        if _served:
+            # which worker runs which recording, for a test that ends one worker
+            with open(_served, "a", encoding="utf-8") as log:
+                log.write("{} {}\\n".format(os.getpid(), task.recording.path))
+        if _hold:
+            # "<path>|<glob>,<glob>": the worker handed that recording waits, before it starts it,
+            # until every glob names a file under the product (the other recordings placed), so
+            # the order the recordings end in is fixed whatever the machine's scheduling
+            held, _, wanted = _hold.partition("|")
+            deadline = _time.monotonic() + 300
+            while task.recording.path == held and _time.monotonic() < deadline:
+                if all(any(out.glob(pattern)) for pattern in wanted.split(",")):
+                    break
+                _time.sleep(0.05)
         return _serve(recipe, context, out, task, results)
 
     _cli.serve = serve
