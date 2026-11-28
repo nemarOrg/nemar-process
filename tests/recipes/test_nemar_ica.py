@@ -10,8 +10,10 @@ fallback engine's checks, its refusals and its record shape are tested, and no e
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
+import math
 import re
 import tomllib
 from importlib import metadata
@@ -663,6 +665,130 @@ def test_a_degenerate_decomposition_fails_the_recording_with_the_engines_class_a
         "PamicaFitError",
     )
     assert not list(tmp_path.rglob("*"))
+
+
+def asr_that_bursts(monkeypatch, burst) -> None:
+    """eegprep's real ``clean_asr``, then ``burst`` applied to the data it returns: the fault of
+    eegprep's reconstruction, which on rare updates inverts a structurally zero singular value and
+    multiplies a span of its output by about 1e13. Nothing of the recipe is replaced, and the wrapper
+    keeps the real signature, which the recipe reads for the parameters it records."""
+    import eegprep
+
+    real = eegprep.clean_asr
+
+    @functools.wraps(real)
+    def bursting(eeg, *args, **kwargs):
+        repaired, state = real(eeg, *args, **kwargs)
+        repaired["data"] = burst(np.array(repaired["data"], dtype=np.float64))
+        return repaired, state
+
+    monkeypatch.setattr(eegprep, "clean_asr", bursting)
+
+
+def burst_span(data: np.ndarray, gain: float) -> np.ndarray:
+    """The data with 123 samples of the middle of the recording multiplied by ``gain`` (the span of
+    the burst measured on a real recording)."""
+    middle = data.shape[1] // 2
+    data[:, middle : middle + 123] *= gain
+    return data
+
+
+def test_an_asr_output_past_the_gain_limit_fails_asr_unstable_and_writes_nothing(
+    monkeypatch, tmp_path
+):
+    """ASR's output may not exceed ``ASR_GAIN_LIMIT`` times the largest absolute value of its input:
+    a burst of 1e13 ends the recording at ``asr`` with ``asr_unstable``, before anything reads it."""
+    asr_that_bursts(monkeypatch, lambda data: burst_span(data, 1e13))
+    (recording,) = io.discover(DATASET)
+    with pytest.raises(RecordingError) as raised, determinism.pinned_threads():
+        outputs.produce(recording, run_context(**TINY), tmp_path, cut_fixture(), profile="archive")
+    assert (raised.value.code, raised.value.step, raised.value.detail) == (
+        "step_failed",
+        "asr",
+        "asr_unstable",
+    )
+    assert not list(tmp_path.rglob("*"))
+
+
+def test_an_asr_output_that_is_not_finite_fails_asr_unstable(monkeypatch, tmp_path):
+    def poisoned(data: np.ndarray) -> np.ndarray:
+        data[0, data.shape[1] // 2] = np.nan
+        return data
+
+    asr_that_bursts(monkeypatch, poisoned)
+    (recording,) = io.discover(DATASET)
+    with pytest.raises(RecordingError) as raised, determinism.pinned_threads():
+        outputs.produce(recording, run_context(**TINY), tmp_path, cut_fixture(), profile="archive")
+    assert (raised.value.step, raised.value.detail) == ("asr", "asr_unstable")
+
+
+def test_the_asr_gain_limit_is_a_thousand_times_the_inputs_largest_absolute_value():
+    """The bound itself: an output of exactly the limit passes, the next float above it fails, and
+    the sign of the largest value does not matter."""
+    assert steps.ASR_GAIN_LIMIT == 1000
+    before = np.array([[1.0, -4.0, 2.0], [3.0, 0.5, -1.0]])
+    pipeline.check_asr_output(before, before * steps.ASR_GAIN_LIMIT)
+    over = before * steps.ASR_GAIN_LIMIT
+    over[1, 2] = -np.nextafter(4.0 * steps.ASR_GAIN_LIMIT, np.inf)
+    with pytest.raises(RecordingError) as raised:
+        pipeline.check_asr_output(before, over)
+    assert (raised.value.code, raised.value.step, raised.value.detail) == (
+        "step_failed",
+        "asr",
+        "asr_unstable",
+    )
+    infinite = before.copy()
+    infinite[0, 0] = np.inf
+    with pytest.raises(RecordingError):
+        pipeline.check_asr_output(before, infinite)
+
+
+def test_a_decomposition_with_fewer_components_than_the_rank_fails_rank_collapsed_not_valueerror(
+    monkeypatch, tmp_path
+):
+    """The other half of what a real recording showed: an ASR output whose burst dominates the
+    covariance (an eigen-spread far past 1e12) leaves the decomposition input of numerical rank 1,
+    pAMICA keeps one component (its numerical rank, correct for that input), and the recipe asked
+    for six. The recording ends at ``ica`` with ``rank_collapsed`` and not with ``eeg_pvaf``'s
+    ``ValueError``. The ASR guard is lifted so the input reaches the fit, as it would for any
+    collapse that ASR's gain does not explain."""
+    monkeypatch.setattr(steps, "ASR_GAIN_LIMIT", math.inf)
+    direction = np.random.default_rng(7).standard_normal(len(CUT_CHANNELS) - 1)
+
+    def collapsing(data: np.ndarray) -> np.ndarray:
+        middle = data.shape[1] // 2
+        data[:, middle : middle + 123] += 1e15 * direction[:, None]
+        return data
+
+    asr_that_bursts(monkeypatch, collapsing)
+    (recording,) = io.discover(DATASET)
+    with pytest.raises(RecordingError) as raised, determinism.pinned_threads():
+        outputs.produce(recording, run_context(**TINY), tmp_path, cut_fixture(), profile="archive")
+    assert (raised.value.code, raised.value.step, raised.value.detail) == (
+        "step_failed",
+        "ica",
+        "rank_collapsed",
+    )
+    assert not list(tmp_path.rglob("*"))
+
+
+def test_a_sound_recording_passes_both_guards_with_the_same_product_byte_for_byte(
+    tiny, tmp_path, monkeypatch
+):
+    """The guards read the data and change nothing: the tiny recording, run again with the ASR limit
+    lifted, gives the same files byte for byte (the record's execution times aside)."""
+    directory, fit, _, _ = tiny
+    assert fit.rank == len(np.atleast_2d(fit.eeg["icaweights"]))
+    monkeypatch.setattr(steps, "ASR_GAIN_LIMIT", math.inf)
+    tiny_run(tmp_path)
+    written = sorted(p.relative_to(directory) for p in directory.rglob("*") if p.is_file())
+    assert written == sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file())
+    times = re.compile(rb'"executionDate(Time)?": "[^"]*"')
+    for name in written:
+        first, second = (directory / name).read_bytes(), (tmp_path / name).read_bytes()
+        if name.name.endswith("_signalJourney.json"):
+            first, second = times.sub(b"", first), times.sub(b"", second)
+        assert first == second, name
 
 
 def test_a_recording_with_too_few_channels_for_a_decomposition_is_skipped_not_failed(tmp_path):

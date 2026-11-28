@@ -158,6 +158,17 @@ AMICA15_SHA256 = "ada316d3cd8819a5e506b51b48eb464eccba133b81d4efbf63f977e680bb6b
 
 # Why a recording ends here, in the table's `detail` (the dataset record's `reason`).
 ASR_MAXMEM_DETAIL = "asr_maxmem"
+# ASR's output may not exceed ASR_GAIN_LIMIT times the largest absolute value of its input, nor hold a
+# value that is not finite: past it the recording ends at `asr` with ASR_UNSTABLE_DETAIL, before the
+# fit reads data no recording holds. Measured on 240 recordings of a public dataset with eegprep 0.5.0:
+# the reconstruction's norm was at most 16.5 on the 232 sound ones, and about 1e13 on the 8 whose
+# update inverted a structurally zero singular value. The limit is a check, not a parameter of the
+# product: a recording under it gives the same files.
+ASR_GAIN_LIMIT = 1000
+ASR_UNSTABLE_DETAIL = "asr_unstable"
+# A decomposition that comes back with fewer components (rows of its weights) than the rank the recipe
+# asked for ends at `ica` with this detail, before the components' variance is read.
+RANK_COLLAPSED_DETAIL = "rank_collapsed"
 # A recording whose channels have no location cannot be classified (ICLabel maps each component on
 # the scalp), and it ends here, at the pre-check `iclabel_locations` (counted at `preprocess`), before
 # ASR and the fit.

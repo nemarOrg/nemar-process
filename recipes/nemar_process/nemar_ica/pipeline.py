@@ -12,8 +12,10 @@ high-pass, RANSAC's 0.85). The chain is the same on both inputs, and the record 
 was given (``decomposition_input``: the steps that shaped it, the channels, the unit and the
 reference, and on the Zarr serving copy the store it was read from). A step that raises ends the
 recording with that step named; a decomposition that comes out degenerate ends it ``ica_degenerate``
-and one whose ASR state could not reproduce its data ends it ``asr_maxmem``, and a recording that
-ends so writes nothing. The one exception is a fit on the GPU, under ``--ica-device auto``, that runs
+and one whose ASR state could not reproduce its data ends it ``asr_maxmem``; an ASR output past its
+gain limit or not finite ends it ``asr_unstable`` and a fit with fewer components than the rank
+``rank_collapsed`` (``check_asr_output``, ``check_components``), and a recording that ends so writes
+nothing. The one exception is a fit on the GPU, under ``--ica-device auto``, that runs
 out of the GPU's memory: it is fitted again on the CPU with every setting the same (``decompose``;
 the run's state decides, ``tally``).
 
@@ -264,7 +266,33 @@ def asr_repair(eeg: dict[str, Any]) -> tuple[dict[str, Any], str]:
         for item in caught
     ):
         raise RecordingError(STEP_FAILED, "asr", steps.ASR_MAXMEM_DETAIL)
+    check_asr_output(eeg["data"], repaired["data"])
     return repaired, state_text(state_to_json(state))
+
+
+def peak(data: Any) -> float:
+    """The largest absolute value of ``data`` (not finite when any value is not), without a copy of
+    the samples."""
+    values = np.asarray(data)
+    return float(max(values.max(), -values.min()))
+
+
+def check_asr_output(before: Any, after: Any) -> None:
+    """ASR's output against its input: a value that is not finite, or a largest absolute value past
+    ``steps.ASR_GAIN_LIMIT`` times the input's, fails the recording with ``asr_unstable`` (eegprep's
+    reconstruction inverted a singular value it should have dropped, and the burst it made would leave
+    the decomposition a rank its data do not hold). The data are read, never changed."""
+    found = peak(after)
+    if not math.isfinite(found) or found > steps.ASR_GAIN_LIMIT * peak(before):
+        raise RecordingError(STEP_FAILED, "asr", steps.ASR_UNSTABLE_DETAIL)
+
+
+def check_components(eeg: dict[str, Any], rank: int) -> None:
+    """A decomposition with fewer components (rows of its weights) than the ``rank`` asked for fails
+    the recording with ``rank_collapsed``: the engine kept the numerical rank of its input, and
+    ``component_variance`` would ask ``eeg_pvaf`` for components the fit does not have."""
+    if np.atleast_2d(np.asarray(eeg["icaweights"])).shape[0] < rank:
+        raise RecordingError(STEP_FAILED, "ica", steps.RANK_COLLAPSED_DETAIL)
 
 
 def kept_rows(result: floor.FloorResult) -> list[int]:
@@ -704,6 +732,7 @@ def process(
         if path is not None:
             resolution = tally.before_fit(path, resolution)
         eeg, fit, resolution, call = decompose(eeg, settings, resolution, rank, path)
+        check_components(eeg, rank)
         variance = component_variance(eeg, rank)
         plan.add_step(
             "ica",
