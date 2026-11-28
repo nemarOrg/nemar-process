@@ -519,7 +519,6 @@
     "Pg1",
     "Pg2"
   ],
-  "gpu_allocator_limit_mb": null,
   "gpu_memory_cap_mb": null,
   "gpu_name": null,
   "iclabel": {
@@ -585,7 +584,6 @@
     "use_min_dll": true,
     "version": "0.4.0"
   },
-  "parallel_width": 1,
   "pcakeep": 18,
   "positions": {
     "coordinate_system": "MNI305",
