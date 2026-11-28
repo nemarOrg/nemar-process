@@ -47,7 +47,7 @@ They are disjoint from the image's tags (`image-nemar-python-v*`), the launcher'
 Publishing the runtime image stays a separate, deliberate dispatch of `image-nemar-python.yml`; a release here publishes nothing and attaches no files.
 
 The runner's tag is the exception to "versions are the bot's": its `X.Y.Z` is the runner's own version in `runner/nemar_runner/__init__.py`, which a person changes in a pull request (it is not the repository's version, and `bump-validator` does not look at it).
-The bundle ships `runner/`, `launcher/` and `deploy/runner/`, so a change to any of them that reaches `main` raises `__version__` before the next runner tag (the launcher's resolver bind, a change to `launcher/` alone, moved the runner from 0.1.0 to 0.1.1).
+The bundle ships `runner/`, `launcher/` and `deploy/runner/`, so a change to any of them that reaches `main` raises `__version__` before the next runner tag.
 To release the runner: merge the change that raises `__version__` into `main` through a release, then push `nemar-runner-vX.Y.Z` on that commit; `runner-release.yml` does the rest ([runner.md](runner.md#running-it-as-a-service) says what an installer then accepts).
 A tag on a commit that is not on `main`, or whose version disagrees, fails in the first job of the workflow and signs nothing.
 A pushed tag is never moved: to correct a release, raise the version and tag again.
