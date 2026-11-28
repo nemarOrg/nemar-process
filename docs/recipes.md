@@ -142,7 +142,7 @@ Every discovered recording ends in exactly one row of the recordings table:
 | `failed` | `non_finite_samples` | the loaded data contain NaN or infinity |
 | `failed` | `all_channels_flat` | every channel has a flat portion longer than 5 s, so eegprep removes nothing and the recording cannot be annotated honestly (step `flatline`) |
 | `failed` | `all_channels_flagged` | the no-locations criterion flags every channel, so eegprep removes none and the recording cannot be annotated honestly (step `bad_channels`); on the RANSAC branch eegprep itself raises when more than 75 percent are flagged, which is `step_failed` |
-| `failed` | `step_failed` | an eegprep step raised; the `step` column names it; only the exception's class name is kept (`nemar-ica`'s ASR step ends so with the detail `asr_maxmem` when its memory budget would depend on the machine, below) |
+| `failed` | `step_failed` | an eegprep step raised; the `step` column names it; only the exception's class name is kept (`nemar-ica`'s ASR step ends so with the detail `asr_maxmem` when its memory budget would depend on the machine, or `asr_unstable` when its output is not physical, and its `ica` step with `rank_collapsed` when the fit has fewer components than its rank, below) |
 | `failed` | `out_of_memory` | `MemoryError`, in the step it was raised in, the float64 cast of the load included (a SIGKILL by the kernel ends the job and the launcher records it); a CUDA out-of-memory error from torch is the same code in its step with the detail `cuda`, recognized by its class name, on the error itself or anywhere in its chain of causes and contexts, so that torch is not imported where it is absent |
 | `skipped` | `ica_ineligible` | the decomposition recipe: its rank is too low (detail `rank_too_low`: fewer than two components could be fitted); nothing is wrong with the recording. There is no minimum sample count, so `nemar-ica` never gives the detail `insufficient_data` that the code reserves for one (a short recording is fitted, and the record states how the fit ended) |
 | `skipped` | `time_budget` | the run's time budget left the recording out (above) |
@@ -855,7 +855,9 @@ A view over the registry's caps (more than 1,024 channels, say, whose layout is 
 | Status | Code | Detail | When |
 |---|---|---|---|
 | `failed` | `step_failed` | `asr_maxmem` (step `asr`) | ASR's memory budget would depend on the machine (above) |
+| `failed` | `step_failed` | `asr_unstable` (step `asr`) | ASR's output holds a value that is not finite, or its largest absolute value exceeds 1000 times its input's (`ASR_GAIN_LIMIT`; below) |
 | `failed` | `ica_degenerate` | `PamicaFitError` (step `ica`) | pAMICA stopped on a degenerate reason and set no field |
+| `failed` | `step_failed` | `rank_collapsed` (step `ica`) | the fit came back with fewer components (rows of its weights) than the rank the recipe asked for, so the components' variance is never read (below) |
 | `failed` | `out_of_memory` | `cuda` (step `ica`) | the fit ran out of the GPU's memory under an explicit `--ica-device cuda` (under `auto` it is fitted again on the CPU instead, above) |
 | `skipped` | `ica_ineligible` | `rank_too_low` (step `ica_eligibility`) | fewer than two components could be fitted (`min(N_good - 1, 64) < 2`) |
 | `failed` | `step_failed` | `iclabel_no_locations` (step `iclabel_locations`), found right after the floor and before ASR and the fit | fewer than two distinct channels have a location eegprep can map, so ICLabel could not draw a scalp map (below) |
@@ -863,7 +865,9 @@ A view over the registry's caps (more than 1,024 channels, say, whose layout is 
 | `failed` | `step_failed` | the exception's class (step `iclabel`) | ICLabel raised after the fit |
 | `failed` | `internal_error` | `serving_rows_mismatch` (step `reref`) | on the Zarr input, the kept channels are not the store's rows they name: a fault of the recipe, never of the data |
 
-`asr_maxmem` and `ica_degenerate` are deterministic failures; the transient ones (`out_of_memory`, `internal_error`, `disk_error`, `time_budget`) name only transient failures.
+`asr_unstable` is measured: on 240 recordings of a public dataset with eegprep 0.5.0, the norm of ASR's reconstruction was at most 16.5 on the 232 sound ones and about 1e13 on the 8 others, where an update inverted a singular value that is zero in exact arithmetic, giving output up to 2.5e15 uV, so a limit of 1000 separates the two by orders of magnitude on both sides, and a recording under it gives the same files as before the check.
+`rank_collapsed` is what such an output did next on those 8 recordings: its burst left the decomposition input a numerical rank of 1 or 2, pAMICA kept that many components (correct for its input), and reading the variance of the components up to the recipe's rank raised a bare `ValueError` from eegprep's `eeg_pvaf`; the check names it whatever caused the collapse.
+`asr_maxmem`, `asr_unstable`, `ica_degenerate` and `rank_collapsed` are deterministic failures; the transient ones (`out_of_memory`, `internal_error`, `disk_error`, `time_budget`) name only transient failures.
 A recording that fails writes nothing.
 No minimum number of samples is enforced: a short recording is fitted, and `stop_reason` and the log-likelihoods say how the fit ended.
 
