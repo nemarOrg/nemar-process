@@ -16,7 +16,7 @@ import json
 import math
 import re
 import tomllib
-from importlib import metadata
+from importlib import import_module, metadata
 from pathlib import Path
 
 import numpy as np
@@ -742,6 +742,99 @@ def test_the_asr_gain_limit_is_a_thousand_times_the_inputs_largest_absolute_valu
     infinite[0, 0] = np.inf
     with pytest.raises(RecordingError):
         pipeline.check_asr_output(before, infinite)
+
+
+# The 2-norm of one update's reconstruction matrix: at most 16.5 on the 232 sound recordings of the
+# measurement behind ASR_GAIN_LIMIT, and about 1e13 where an update inverted a rejected row.
+MAX_RECONSTRUCTION_NORM = 100.0
+
+
+def one_direction_bursts(seed: int = 4) -> dict:
+    """27 channels, 120 s at 250 Hz: white noise through a mixing whose singular values spread by
+    15, as a real recording's channels do, and 40 bursts of 0.4 s, each along one random direction,
+    so that each burst's updates make ASR reject that direction and keep the other 26.
+
+    The scale puts the largest singular value of ASR's calibrated mixing matrix near 29.7, under 32,
+    the top of its power of two, where pinv's cutoff (27 times the spacing of floats there) is
+    smallest beside it."""
+    from eegprep import eeg_emptyset
+
+    channels, srate, seconds = 27, 250.0, 120.0
+    rng = np.random.default_rng(seed)
+    samples = int(srate * seconds)
+    left, _ = np.linalg.qr(rng.standard_normal((channels, channels)))
+    right, _ = np.linalg.qr(rng.standard_normal((channels, channels)))
+    mixing = (left * np.geomspace(15.0, 1.0, channels)) @ right.T
+    data = mixing @ rng.standard_normal((channels, samples))
+    length = int(0.4 * srate)
+    for _ in range(40):
+        start = int(rng.integers(int(10 * srate), samples - int(2 * srate)))
+        direction = rng.standard_normal(channels)
+        direction /= np.linalg.norm(direction)
+        data[:, start : start + length] += (
+            120.0 * direction[:, None] * rng.standard_normal(length)[None, :]
+        )
+    eeg = eeg_emptyset()
+    eeg.update(
+        data=0.92 * data,
+        nbchan=channels,
+        pnts=samples,
+        trials=1,
+        srate=srate,
+        xmin=0.0,
+        xmax=(samples - 1) / srate,
+        chanlocs=[{"labels": "E{}".format(number), "type": "EEG"} for number in range(1, 28)],
+    )
+    return eeg
+
+
+def test_an_update_whose_rejected_row_pinv_would_invert_stays_bounded_through_the_recipes_asr(
+    monkeypatch,
+):
+    """The fault the measurement behind ASR_GAIN_LIMIT found, on synthetic data: an ASR update that
+    keeps C - 1 directions builds ``keep .* (V' * M)`` with one zero row, whose singular value is 0 in
+    exact arithmetic; where the LAPACK computes it above pinv's cutoff, ``max(m, n) * eps(s_max)``,
+    eegprep up to 871bc7f8 inverted it, that update's reconstruction reached about 1e13, and the
+    recipe's ASR call failed ``asr_unstable``. From sccn/eegprep#832 eegprep inverts the kept rows
+    alone, so every update stays bounded and the call returns. Each update is observed as eegprep's ASR
+    makes it, and nothing it computes is changed. Where no update can invert a zero row (a LAPACK that
+    computes such a value well under the cutoff, as Apple's Accelerate does), the case cannot arise
+    and the test is skipped with that reason; with the OpenBLAS of NumPy's macOS arm64 wheel, 20
+    updates of this recording can."""
+    asr_process = import_module("eegprep.plugins.clean_rawdata.asr_process")
+    real = asr_process.asr_subspace_reconstruction
+    updates = []
+
+    def observed(mixing, basis, keep):
+        reconstruction = real(mixing, basis, keep)
+        updates.append(
+            (np.array(mixing), np.array(basis), np.array(keep, dtype=bool), reconstruction)
+        )
+        return reconstruction
+
+    monkeypatch.setattr(asr_process, "asr_subspace_reconstruction", observed)
+    eeg = one_direction_bursts()
+    repaired, _ = pipeline.asr_repair(eeg)
+
+    channels = eeg["nbchan"]
+    largest_ratio = 0.0
+    inverted = 0
+    for mixing, basis, keep, _ in updates:
+        if np.count_nonzero(keep) != channels - 1:
+            continue
+        masked = (basis.T @ mixing) * keep[:, None]
+        singular = np.linalg.svd(masked, full_matrices=False)[1]  # the call inside eegprep's pinv
+        cutoff = max(masked.shape) * np.spacing(singular[0])
+        largest_ratio = max(largest_ratio, singular[-1] / cutoff)
+        inverted += singular[-1] > cutoff
+    if not inverted:
+        pytest.skip(
+            "this NumPy's LAPACK computes every zero row's singular value at or under pinv's cutoff "
+            "(at most {:.2f} of it), so no update here can invert one".format(largest_ratio)
+        )
+    norms = [np.linalg.norm(reconstruction, 2) for *_, reconstruction in updates]
+    assert max(norms) < MAX_RECONSTRUCTION_NORM, (inverted, max(norms))
+    assert np.all(np.isfinite(repaired["data"]))
 
 
 def test_a_decomposition_with_fewer_components_than_the_rank_fails_rank_collapsed_not_valueerror(
