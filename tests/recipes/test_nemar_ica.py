@@ -772,11 +772,12 @@ def test_a_decomposition_with_fewer_components_than_the_rank_fails_rank_collapse
     assert not list(tmp_path.rglob("*"))
 
 
-def test_a_sound_recording_passes_both_guards_with_the_same_product_byte_for_byte(
+def test_a_sound_recording_passes_the_guards_and_gives_the_product_of_the_asr_guard_lifted(
     tiny, tmp_path, monkeypatch
 ):
-    """The guards read the data and change nothing: the tiny recording, run again with the ASR limit
-    lifted, gives the same files byte for byte. The record aside, whose execution times and engine
+    """The guards read the data and change nothing: the tiny recording passes both, and run again
+    with the ASR limit lifted it gives the same files byte for byte. This compares the guard at its
+    default with the guard disabled, not with the code before the guards. The record aside, whose execution times and engine
     stamp's thread pools (the first run of a process stamps none, as torch's OpenMP is not loaded yet)
     differ between any two runs; with those removed it is the same too."""
     directory, fit, _, _ = tiny
