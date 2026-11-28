@@ -75,6 +75,7 @@ import platform
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import time
 import uuid
@@ -393,16 +394,48 @@ def process_recording(
     counter: int,
 ) -> dict[str, Any]:
     """Run one recording inside its failure boundary and return its table row, whatever happened."""
+    row, written = stage_recording(recipe, recording, context, out, counter)
+    return place_recording(out, counter, recording.path, row, written)
+
+
+def stage_recording(
+    recipe: Recipe,
+    recording: io.Recording,
+    context: RunContext,
+    out: Path,
+    counter: int,
+) -> tuple[dict[str, Any], list[str] | None]:
+    """The first half of the failure boundary: run the recording into its private directory under
+    ``out`` and return its row with the files to move into place, or the row of its failure and
+    None (the private directory then removed). A worker of a run of several recordings at once runs
+    this half; the run's own process moves the files (``place_recording``), one recording at a time."""
     private = out / PARTIAL / str(counter)
     try:
         private.mkdir(parents=True)
         product = recipe.run_recording(recording, context, private)
         # a row the table refuses is this recording's failure, found while nothing is moved yet
         table.row_text(recipe.columns, product.row)
-        files.move_into_place(private, out, product.files)
-        return product.row
+        return product.row, list(product.files)
     except Exception as error:  # noqa: BLE001  one recording's failure (a MemoryError too) never ends the run
-        return row_for(recording.path, *outcome_of(error))
+        shutil.rmtree(private, ignore_errors=True)
+        return row_for(recording.path, *outcome_of(error)), None
+    except BaseException:  # a SIGTERM's SystemExit: nothing of the recording stays
+        shutil.rmtree(private, ignore_errors=True)
+        raise
+
+
+def place_recording(
+    out: Path, counter: int, path: str, row: dict[str, Any], written: list[str] | None
+) -> dict[str, Any]:
+    """The second half: move a staged recording's files into place and return its row, or the row of
+    the failure to move them; the private directory is removed in every case."""
+    private = out / PARTIAL / str(counter)
+    try:
+        if written is not None:
+            files.move_into_place(private, out, written)
+        return row
+    except Exception as error:  # noqa: BLE001  as in stage_recording
+        return row_for(path, *outcome_of(error))
     finally:
         shutil.rmtree(private, ignore_errors=True)
 
@@ -772,6 +805,12 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
                 return EXIT_DATASET_UNREADABLE
         seen: set[str] = set()
         table_path = out / naming.dataset_path(recipe.label, "recordings", "tsv")
+        # how many recordings run at once (a recipe's ``width``; one but for nemar-ica on a GPU),
+        # decided once from the recordings that would be run
+        runnable = [
+            target for _, target in items if isinstance(target, io.Recording) and target.supported
+        ]
+        width = recipe.width(context.options, os.environ, runnable)
         # the local progress file the launcher reports live progress from (ADR 0134); it stays through
         # finalize (the `finally` below) and is removed once the dataset record is written or refused
         tracker = progress.begin(recipe, out, table_path)
@@ -780,7 +819,11 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
                 with table.TableWriter(table_path, recipe.columns) as writer:
                     if tracker is not None:
                         tracker.discovered(len(items))  # every item gets exactly one row
-                    for counter, (path, target) in enumerate(items):
+                    if width > 1:
+                        run_at_once(
+                            recipe, items, context, out, width, seen, budget, writer, tracker
+                        )
+                    for counter, (path, target) in enumerate(items if width <= 1 else ()):
                         if tracker is not None:
                             tracker.started(path)
                         row = run_one(recipe, target, path, context, out, counter, seen, budget)
@@ -819,6 +862,22 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     return code
 
 
+def screened(
+    recipe: Recipe, target: io.Recording | RecordingError, path: str, seen: set[str]
+) -> dict[str, Any] | None:
+    """The row of an item that is not run (not usable, not supported, a duplicate), or None for a
+    recording that would be run, which is then counted as seen."""
+    if isinstance(target, RecordingError):
+        return row_for(path, target.status, target.code)
+    if not target.supported:
+        return row_for(path, "skipped", UNSUPPORTED_FORMAT)
+    key = naming.product_path(target.path, recipe.label, "signalJourney", "json")
+    if key in seen:
+        return row_for(path, "skipped", DUPLICATE_RECORDING)
+    seen.add(key)
+    return None
+
+
 def run_one(
     recipe: Recipe,
     target: io.Recording | RecordingError,
@@ -829,14 +888,10 @@ def run_one(
     seen: set[str],
     budget: TimeBudget,
 ) -> dict[str, Any]:
-    if isinstance(target, RecordingError):
-        return row_for(path, target.status, target.code)
-    if not target.supported:
-        return row_for(path, "skipped", UNSUPPORTED_FORMAT)
-    key = naming.product_path(target.path, recipe.label, "signalJourney", "json")
-    if key in seen:
-        return row_for(path, "skipped", DUPLICATE_RECORDING)
-    seen.add(key)
+    skipped = screened(recipe, target, path, seen)
+    if skipped is not None:
+        return skipped
+    assert isinstance(target, io.Recording)
     if not budget.permits():  # only a recording that would have been run is held back
         return row_for(path, "skipped", TIME_BUDGET)
     began = CLOCK()
@@ -845,6 +900,345 @@ def run_one(
     row = process_recording(recipe, target, own, out, counter)
     budget.finished(CLOCK() - began)
     return row
+
+
+# ---- several recordings at once ---------------------------------------------------------------
+
+# A worker is this interpreter run with ``-c``: never ``multiprocessing``, whose ``spawn`` runs the
+# parent's main script again in each child when the command was started as a script.
+WORKER_CODE = "import sys; from nemar_process.cli import worker_main; worker_main(*sys.argv[1:])"
+# How long a worker that was asked to stop may take before it is terminated, then killed.
+STOP_WAIT_S = 30.0
+KILL_WAIT_S = 5.0
+WORKER_EXITED = "WorkerExited"
+
+
+class WorkerFailed(Exception):
+    """A worker could not start serving recordings: the run ends as an internal error."""
+
+
+@dataclass(frozen=True)
+class WorkerSetup:
+    """What every worker of a run is given once: enough to rebuild the run's context in its own
+    process (the validator is built there again), and the run's own process id."""
+
+    recipe_id: str
+    input: str
+    dataset_dir: Path
+    identity: Identity
+    engine: dict[str, Any]
+    seeds: dict[str, Any]
+    options: dict[str, Any]
+    out: Path
+    parent: int
+
+
+@dataclass(frozen=True)
+class Task:
+    """One recording handed to a worker, with the job's width and its move to the CPU, if any."""
+
+    counter: int
+    recording: io.Recording
+    width: int
+    moved: str | None
+
+
+def die_with_parent(parent: int) -> None:
+    """A worker never outlives the run's process: on Linux the kernel sends it SIGTERM when the
+    parent ends (``PR_SET_PDEATHSIG``), and a parent that is already gone ends it at once. A worker
+    in the parent's process group also gets the launcher's signal."""
+    if sys.platform.startswith("linux"):
+        import ctypes
+
+        with contextlib.suppress(Exception):
+            ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    if os.getppid() != parent:
+        os._exit(128 + signal.SIGTERM)
+
+
+def worker_main(task_fd: str, result_fd: str) -> None:
+    """A worker process: rebuild the run's context, then run each recording it is handed in its
+    failure boundary's first half (``stage_recording``), sending each step start and each result
+    to the run's process. It pins its threads, quiets eegprep and fences the network as the run
+    does, and never moves a file into the product."""
+    from multiprocessing.connection import Connection
+
+    tasks = Connection(int(task_fd), writable=False)
+    results = Connection(int(result_fd), readable=False)
+    setup: WorkerSetup = tasks.recv()
+    die_with_parent(setup.parent)
+    try:
+        recipe = REGISTRY[setup.recipe_id].reading(setup.input)
+        options = setup.options
+        with (
+            determinism.pinned_threads(recipe.threads_for(options)),
+            quiet(),
+            network_fence(recipe),
+        ):
+            recipe.preflight(options)
+            context = RunContext(
+                setup.dataset_dir,
+                setup.identity,
+                setup.engine,
+                setup.seeds,
+                sj.validator(),
+                frozen(options),
+            )
+            while True:
+                try:
+                    task: Task | None = tasks.recv()
+                except EOFError:
+                    return  # the run's process is gone
+                if task is None:
+                    return
+                results.send(serve(recipe, context, setup.out, task, results))
+    except (Exception, SystemExit) as error:  # noqa: BLE001  the class name, never a traceback
+        with contextlib.suppress(OSError):
+            results.send(("fatal", type(error).__name__))
+
+
+def serve(
+    recipe: Recipe, context: RunContext, out: Path, task: Task, results: Any
+) -> tuple[Any, ...]:
+    """Run one recording in a worker: its row, the files to move, and the device counts and events
+    it added (``common/device.py``'s lane), which the run's process takes into the job's."""
+    from collections import Counter
+
+    from nemar_process.common import device
+
+    device.enter_lane(task.width, task.moved)
+    lane = device.lane()
+    counted, listed = Counter(lane.devices), len(lane.fallbacks)
+    progress.relay(lambda step: results.send(("step", task.counter, step)))
+    try:
+        own = replace(context, options=frozen(context.options))
+        row, written = stage_recording(recipe, task.recording, own, out, task.counter)
+    finally:
+        progress.relay(None)
+    added = dict(lane.devices - counted)
+    events = [
+        {key: value for key, value in entry.items() if key not in ("width_before", "width_after")}
+        for entry in lane.fallbacks[listed:]
+    ]
+    return ("done", task.counter, row, written, added, events)
+
+
+class Workers:
+    """The worker processes of one run, each in the run's process group, each reached by two pipes."""
+
+    def __init__(self, setup: WorkerSetup, size: int) -> None:
+        self._setup = setup
+        self._slots: list[tuple[subprocess.Popen[bytes], Any, Any] | None] = [None] * size
+        self.busy: dict[int, int] = {}  # slot -> the counter of the recording it runs
+        for slot in range(size):
+            self._start(slot)
+
+    def _start(self, slot: int) -> None:
+        from multiprocessing.connection import Connection
+
+        task_read, task_write = os.pipe()
+        result_read, result_write = os.pipe()
+        environment = dict(os.environ)
+        # the worker imports what this process imports, from where it imports it
+        environment["PYTHONPATH"] = os.pathsep.join(entry for entry in sys.path if entry)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, "-c", WORKER_CODE, str(task_read), str(result_write)],
+                pass_fds=(task_read, result_write),
+                env=environment,
+                stdin=subprocess.DEVNULL,
+            )
+        finally:
+            os.close(task_read)
+            os.close(result_write)
+        tasks = Connection(task_write, readable=False)
+        results = Connection(result_read, writable=False)
+        self._slots[slot] = (process, tasks, results)
+        tasks.send(self._setup)
+
+    def idle(self) -> int | None:
+        """The first worker that runs nothing, or None."""
+        for slot in range(len(self._slots)):
+            if slot not in self.busy and self._slots[slot] is not None:
+                return slot
+        return None
+
+    def assign(self, slot: int, task: Task) -> None:
+        held = self._slots[slot]
+        assert held is not None
+        held[1].send(task)
+        self.busy[slot] = task.counter
+
+    def receive(self) -> tuple[int, tuple[Any, ...]]:
+        """The next message of any worker, with its slot; ``("exited",)`` for a worker that ended."""
+        from multiprocessing.connection import wait
+
+        by_connection: dict[Any, int] = {
+            held[2]: slot for slot, held in enumerate(self._slots) if held
+        }
+        while True:
+            for ready in wait(list(by_connection), timeout=1.0):
+                slot = by_connection[ready]
+                connection: Any = ready
+                try:
+                    return slot, tuple(connection.recv())
+                except (EOFError, OSError):
+                    return slot, ("exited",)
+
+    def restart(self, slot: int) -> None:
+        self._end(slot, terminate=True)
+        self.busy.pop(slot, None)
+        self._start(slot)
+
+    def _end(self, slot: int, terminate: bool) -> None:
+        held = self._slots[slot]
+        if held is None:
+            return
+        process, tasks, results = held
+        self._slots[slot] = None
+        if terminate and process.poll() is None:
+            process.terminate()
+        for connection in (tasks, results):
+            with contextlib.suppress(OSError):
+                connection.close()
+        try:
+            process.wait(timeout=KILL_WAIT_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+    def stop(self) -> None:
+        """Ask every worker to stop, wait for it, and terminate one that does not."""
+        for held in self._slots:
+            if held is not None:
+                with contextlib.suppress(OSError):
+                    held[1].send(None)
+        deadline = time.monotonic() + STOP_WAIT_S
+        for held in self._slots:
+            if held is not None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    held[0].wait(timeout=max(0.0, deadline - time.monotonic()))
+        self.terminate()
+
+    def terminate(self) -> None:
+        """End every worker now: a run that ends, however it ends, leaves none behind."""
+        for slot in range(len(self._slots)):
+            self._end(slot, terminate=True)
+
+
+def run_at_once(
+    recipe: Recipe,
+    items: list[tuple[str, io.Recording | RecordingError]],
+    context: RunContext,
+    out: Path,
+    width: int,
+    seen: set[str],
+    budget: TimeBudget,
+    writer: table.TableWriter,
+    tracker: progress.Tracker | None,
+) -> None:
+    """Run the items with up to ``width`` recordings at once, each in a worker process, and write the
+    table as a run of one at a time does.
+
+    Recordings are handed out in discovery order, each after the same checks as ``run_one`` (support,
+    duplicate, then the time budget when it would start, measured by this process's clock from its
+    start to its end). A row is written in discovery order: one that ends before an earlier
+    recording's is held until the earlier ones are written. The workers stage each recording's
+    files, and this process moves them into place one recording at a time. The progress file names
+    the earliest started recording still running. The device events of the workers become the
+    job's here (``device.Lane.take``): the width the next recordings are handed with, and the move
+    to the CPU. Every worker is ended when this returns or raises.
+    """
+    from nemar_process.common import device
+
+    lane = device.lane()
+    lane.width = width
+    runnable = sum(
+        1 for _, target in items if isinstance(target, io.Recording) and target.supported
+    )
+    setup = WorkerSetup(
+        recipe_id=recipe.id,
+        input=recipe.input,
+        dataset_dir=context.dataset_dir,
+        identity=context.identity,
+        engine=dict(context.engine),
+        seeds=dict(context.seeds),
+        options=dict(context.options),
+        out=out,
+        parent=os.getpid(),
+    )
+    (out / PARTIAL).mkdir(parents=True, exist_ok=True)
+    workers = Workers(setup, min(width, runnable))
+    try:
+        hold: dict[int, dict[str, Any]] = {}  # rows that ended, by position, not yet written
+        running: dict[int, float] = {}  # position -> when it started
+        waiting: tuple[int, io.Recording] | None = None  # passed the checks, not yet started
+        position = written = 0
+        while written < len(items):
+            while True:
+                if waiting is None:
+                    if position == len(items):
+                        break
+                    path, target = items[position]
+                    skipped = screened(recipe, target, path, seen)
+                    if skipped is None:
+                        assert isinstance(target, io.Recording)
+                        waiting = (position, target)
+                    else:
+                        hold[position] = skipped
+                    position += 1
+                    continue
+                slot = workers.idle()
+                if len(running) >= lane.width or slot is None:
+                    break
+                number, recording = waiting
+                waiting = None
+                if not budget.permits():  # only a recording that would have been run is held back
+                    hold[number] = row_for(recording.path, "skipped", TIME_BUDGET)
+                    continue
+                workers.assign(slot, Task(number, recording, lane.width, lane.moved))
+                running[number] = CLOCK()
+                if tracker is not None:
+                    tracker.started(recording.path, alongside=True)
+            while written in hold:
+                row = hold.pop(written)
+                writer.append(row)
+                report(items[written][0], row)
+                written += 1
+            if written == len(items):
+                break
+            slot, message = workers.receive()
+            kind = message[0]
+            if kind == "step":
+                _, number, step = message
+                if number in running and tracker is not None:
+                    tracker.step_of(items[number][0], step)
+            elif kind == "done":
+                _, number, row, staged, added, events = message
+                workers.busy.pop(slot, None)
+                hold[number] = place_recording(out, number, items[number][0], row, staged)
+                budget.finished(CLOCK() - running.pop(number))
+                lane.take(added, events)
+                if tracker is not None:
+                    tracker.ended(items[number][0])
+            elif kind == "exited":
+                number = workers.busy.get(slot)
+                if number is None:
+                    raise WorkerFailed(WORKER_EXITED)  # it ended before it ran anything
+                hold[number] = row_for(
+                    items[number][0], "failed", INTERNAL_ERROR, None, WORKER_EXITED
+                )
+                shutil.rmtree(out / PARTIAL / str(number), ignore_errors=True)
+                budget.finished(CLOCK() - running.pop(number))
+                if tracker is not None:
+                    tracker.ended(items[number][0])
+                workers.restart(slot)
+            else:  # fatal: the worker could not serve recordings
+                raise WorkerFailed(str(message[1]) if len(message) > 1 else kind)
+    except BaseException:
+        workers.terminate()
+        raise
+    workers.stop()
 
 
 # ---- aggregate --------------------------------------------------------------------------------
