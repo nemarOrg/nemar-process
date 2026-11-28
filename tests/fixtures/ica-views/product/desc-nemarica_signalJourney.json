@@ -49,6 +49,15 @@
         "device_requested": "cpu",
         "engine": "pamica-torch",
         "max_iter": 5,
+        "parallel": {
+          "allocator_limit_mb": null,
+          "context_mib": 494,
+          "k": 5,
+          "r_bound": null,
+          "r_mib": null,
+          "requested": "auto",
+          "width": 1
+        },
         "threads": 1
       },
       "ignored_datatypes": {},
@@ -62,7 +71,7 @@
       "process": {
         "build": "source",
         "commit": null,
-        "version": "0.1.2-dev7"
+        "version": "0.1.4-dev2"
       },
       "profile": "dataset",
       "recipe": {
@@ -98,7 +107,7 @@
           44.4444,
           0.0222,
           "line_noise_50:below_threshold,line_noise_60:below_threshold",
-          "fa97f110505476f68b9fa05b90c62a58cc360b7966eaadf2a0f6d09e62416e99"
+          "d563e900556eb9f62288b9d7305e9dbb769d2af3b8ffb0e4bcb4da19989f1120"
         ]
       ],
       "recordings_table": {
@@ -135,20 +144,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "b1249f8328d40437d3c8855fe3cc45d85c80190f9e56172a6bc2338881abc0f3",
+        "sha256": "391ff1df2f4a7868537b6ff559bbacc3f4a21cd99420082b25f2ff0699629982",
         "size": 728
       },
       "report": {
         "discovered_count": 1,
         "engine_version": "nemar-ica@1.0.0-b2/eegprep==0.5.0+871bc7f8a03b6d925330c598e8dcd18b835614d3/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-11-27T11:42:31Z",
+        "finished_utc": "2026-11-28T20:08:36Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-11-27T11:42:28Z",
+        "started_utc": "2026-11-28T20:08:32Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -159,7 +168,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-11-27T11:42:31Z",
+    "executionDate": "2026-11-28T20:08:36Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b2"

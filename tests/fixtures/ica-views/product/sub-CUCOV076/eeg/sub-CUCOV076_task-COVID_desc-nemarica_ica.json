@@ -585,6 +585,7 @@
     "use_min_dll": true,
     "version": "0.4.0"
   },
+  "parallel_width": 1,
   "pcakeep": 18,
   "positions": {
     "coordinate_system": "MNI305",
