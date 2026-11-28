@@ -7,7 +7,8 @@ CUDA out-of-memory error, which the recipe recognizes by its class. The runs are
 own process on the CPU, where ``--ica-parallel N`` is taken as asked: three recordings, the first the
 longest, at width three and at width one, give the same product but for the run facts listed here; the
 table is in discovery order; the progress file names at most one running recording, the earliest
-started; and a run ended by SIGTERM leaves no worker behind.
+started; a run ended by SIGTERM leaves no worker behind; and a recording an FX2 guard refuses
+(``asr_unstable``, ``rank_collapsed``) in a worker has the row it has at width one.
 """
 
 from __future__ import annotations
@@ -708,6 +709,56 @@ def test_a_worker_killed_mid_fit_fails_its_recording_and_is_replaced(tmp_path):
     assert (nemar_out / "product" / "desc-nemarica_signalJourney.json").is_file()
 
 
+@pytest.mark.parametrize(
+    ("fault", "step"), [("asr_unstable", "asr"), ("rank_collapsed", "ica")], ids=["asr", "rank"]
+)
+def test_an_fx2_refusal_in_a_worker_is_the_refusal_at_width_one(tmp_path, fault, step):
+    """A recording refused ``asr_unstable`` or ``rank_collapsed`` (the FX2 guards) in a worker at
+    ``--ica-parallel 2`` has the row it has at width one: the same status, code, step and detail,
+    and the other recording, run beside it, still succeeds. The fault is the FX2 tests' (eegprep's
+    real ``clean_asr``, its output scaled), made in each process by the test's ``sitecustomize``."""
+    data = dataset(tmp_path / "data" / "xx000001", {"sub-01": 7_000, "sub-02": 7_000})
+    target, other = ("sub-0{0}/eeg/sub-0{0}_task-rest_eeg.set".format(n) for n in (1, 2))
+    hook = hooked(tmp_path)
+    tables, stderr = {}, {}
+    for width in (2, 1):
+        nemar_out = tmp_path / "w{}".format(width)
+        nemar_out.mkdir()
+        env = environment(nemar_out)
+        env["PYTHONPATH"] = os.pathsep.join((str(hook), env["PYTHONPATH"]))
+        env["FX2_FAULT"] = "{}|{}".format(target, fault)
+        done = subprocess.run(
+            command(data, nemar_out, width), env=env, capture_output=True, text=True, check=False
+        )
+        assert done.returncode == 0, done.stderr[-3000:]  # one recording succeeded
+        product = nemar_out / "product"
+        nemar = json.loads((product / "desc-nemarica_signalJourney.json").read_text())
+        assert nemar["extensions"]["nemar"]["ica_run"]["parallel"]["width"] == width
+        tables[width] = (product / "desc-nemarica_recordings.tsv").read_text(encoding="utf-8")
+        stderr[width] = done.stderr
+    lines = tables[2].splitlines()
+    names = lines[0].split("\t")
+    rows = {
+        row["path"]: row
+        for row in (dict(zip(names, line.split("\t"), strict=True)) for line in lines[1:])
+    }
+    assert (rows[target]["status"], rows[target]["code"], rows[target]["step"]) == (
+        "failed",
+        "step_failed",
+        step,
+    )
+    assert rows[target]["detail"] == fault
+    assert rows[other]["status"] == "succeeded"
+    assert tables[2] == tables[1]  # the refused row and the other recording's, byte for byte
+    for width in (2, 1):
+        assert (
+            "recording={} status=failed code=step_failed step={} error={}".format(
+                target, step, fault
+            )
+            in stderr[width].splitlines()
+        )
+
+
 # ---- the serving copy at width W ----------------------------------------------------------------
 
 STANDIN_HOOK = """
@@ -776,6 +827,65 @@ if _served or _hold:
         return _serve(recipe, context, out, task, results)
 
     _cli.serve = serve
+_fault = os.environ.get("FX2_FAULT")
+if _fault:
+    import functools as _functools
+    import math as _math
+
+    from nemar_process import cli as _fx_cli
+    from nemar_process.nemar_ica import steps as _steps
+
+    # "<path>|asr_unstable" or "<path>|rank_collapsed": eegprep's real clean_asr runs for every
+    # recording, and for that one recording its output is scaled as the FX2 tests of
+    # test_nemar_ica.py scale it (a 123-sample burst of 1e13, or a 1e15 offset along one direction
+    # with the ASR guard lifted for that recording alone); nothing of the recipe is replaced
+    _target, _, _kind = _fault.partition("|")
+    _current = [None]
+    _stage = _fx_cli.stage_recording
+
+    def _scaled(data):
+        import numpy as _np
+
+        data = _np.array(data, dtype=_np.float64)
+        middle = data.shape[1] // 2
+        if _kind == "asr_unstable":
+            data[:, middle : middle + 123] *= 1e13
+        else:
+            direction = _np.random.default_rng(7).standard_normal(data.shape[0])
+            data[:, middle : middle + 123] += 1e15 * direction[:, None]
+        return data
+
+    def _wrap_asr():
+        import eegprep as _eegprep
+
+        if getattr(_eegprep.clean_asr, "_fx2", False):
+            return
+        _real = _eegprep.clean_asr
+
+        @_functools.wraps(_real)  # the real signature, which the recipe reads for its parameters
+        def clean_asr(eeg, *args, **kwargs):
+            repaired, state = _real(eeg, *args, **kwargs)
+            if _current[0] == _target:
+                repaired["data"] = _scaled(repaired["data"])
+            return repaired, state
+
+        clean_asr._fx2 = True
+        _eegprep.clean_asr = clean_asr
+
+    def stage_recording(recipe, recording, context, out, counter):
+        # the first half of the failure boundary, in a worker as at width one
+        _wrap_asr()
+        _current[0] = recording.path
+        limit = _steps.ASR_GAIN_LIMIT
+        if _kind == "rank_collapsed" and recording.path == _target:
+            _steps.ASR_GAIN_LIMIT = _math.inf
+        try:
+            return _stage(recipe, recording, context, out, counter)
+        finally:
+            _current[0] = None
+            _steps.ASR_GAIN_LIMIT = limit
+
+    _fx_cli.stage_recording = stage_recording
 """
 
 
