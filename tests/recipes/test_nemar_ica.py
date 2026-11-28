@@ -152,6 +152,7 @@ def test_the_recipe_is_one_recipe_with_two_inputs_and_the_options_the_card_names
         "--ica-device": "auto",
         "--ica-threads": 1,
         "--ica-max-iter": 4000,
+        "--ica-parallel": "auto",
         "--time-budget-s": None,
         "--serving-index": None,
         "--serving-index-commit": None,
@@ -1436,6 +1437,16 @@ def test_the_dataset_record_states_the_run_and_the_recordings_per_device(cli, tm
         "device_requested": "auto",
         "threads": 1,
         "max_iter": 5,
+        # on the CPU auto runs one recording at a time, and reads no header for the rule
+        "parallel": {
+            "requested": "auto",
+            "width": 1,
+            "k": 5,
+            "allocator_limit_mb": None,
+            "context_mib": 494,
+            "r_bound": None,
+            "r_mib": None,
+        },
     }
     record = json.loads((tmp_path / "o" / "desc-nemarica_signalJourney.json").read_text("utf-8"))
     assert [s["stepId"] for s in record["processingSteps"]][-4:] == list(steps.STEP_ORDER)

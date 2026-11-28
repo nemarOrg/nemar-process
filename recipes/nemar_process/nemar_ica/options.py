@@ -1,10 +1,10 @@
 """``nemar-ica``'s command-line options (``--ica-engine``, ``--ica-device``, ``--ica-threads``,
-``--ica-max-iter``, and on a dataset directory ``--serving-index`` with the attestation of the commit it
+``--ica-max-iter``, ``--ica-parallel`` (``parallel.py``), and on a dataset directory ``--serving-index`` with the attestation of the commit it
 was built from, ``--serving-index-commit`` and ``--serving-index-delta-path``) and the settings a run
 takes from them.
 
 Only the registry's invocation is dispatched by the platform: ``pamica``, up to 4000 iterations, one
-thread, device ``auto``. The options that change values (engine, iterations, threads) are for
+thread, device ``auto``, width ``auto``. The options that change values (engine, iterations, threads) are for
 manual and test runs, and every one of them is recorded.
 """
 
@@ -16,7 +16,7 @@ from typing import Any
 
 from nemar_process.common import device, serving_index, zarr_input
 from nemar_process.common.recipe import TIME_BUDGET_S, Identity, Option
-from nemar_process.nemar_ica import steps
+from nemar_process.nemar_ica import parallel, steps
 
 
 def positive_int(text: str) -> int:
@@ -61,7 +61,7 @@ MAX_ITER = Option(
     "short test product says so)",
 )
 
-OPTIONS = (ENGINE, DEVICE, THREADS, MAX_ITER, TIME_BUDGET_S)
+OPTIONS = (ENGINE, DEVICE, THREADS, MAX_ITER, parallel.PARALLEL, TIME_BUDGET_S)
 
 # On a dataset directory only: the serving copy's index, as a file, from which the views of the serving
 # copy take each recording's channel group (``common/serving_index.py``). Without it those views are
@@ -108,6 +108,13 @@ SERVING_INDEX_DELTA_PATH = Option(
     repeatable=True,
 )
 SERVING_INDEX_OPTIONS = (SERVING_INDEX, SERVING_INDEX_COMMIT, SERVING_INDEX_DELTA_PATH)
+
+
+def bind_zarr(given: Mapping[str, Any], identity: Identity) -> dict[str, Any]:
+    """The options of a run of the serving copy (``--input zarr``): as given, with ``--ica-parallel``
+    above one refused (``parallel.bind_zarr``, a usage error)."""
+    parallel.bind_zarr(given)
+    return bind(given, identity)
 
 
 def bind(given: Mapping[str, Any], identity: Identity) -> dict[str, Any]:

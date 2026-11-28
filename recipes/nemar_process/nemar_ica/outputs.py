@@ -276,6 +276,9 @@ def facts(
             gpu_memory_cap_mb=tally.gpu_memory_cap_mb(),
             gpu_allocator_limit_mb=tally.gpu_allocator_limit_mb(),
         ),
+        # how many recordings the job decomposed at once when this one started (docs/recipes.md,
+        # "Recordings at once"): a run fact, like the clock, that two widths' products differ by
+        "parallel_width": tally.width(),
     }
     if settings.native:
         block["amica15"] = {"binary_sha256": account["binary_sha256"]}

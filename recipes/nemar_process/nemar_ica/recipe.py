@@ -28,7 +28,7 @@ from nemar_process.common.recipe import (
 from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor import recipe as floor
 from nemar_process.nemar_floor import zarr_recipe
-from nemar_process.nemar_ica import engines, options, outputs, pipeline, steps, tally
+from nemar_process.nemar_ica import engines, options, outputs, parallel, pipeline, steps, tally
 from nemar_process.nemar_ica.options import Settings
 
 COLUMNS = (
@@ -200,8 +200,9 @@ def preflight(given: Mapping[str, Any]) -> None:
 
 
 def run_facts(context: RunContext) -> dict[str, Any]:
-    """What the dataset record says of the run: its settings, per device its products, every move
-    of the job to the CPU (``fallbacks``) and the growth of the GPU memory outside this process's
+    """What the dataset record says of the run: its settings (with the plan of its width,
+    ``parallel.facts``), per device its products, every device event with the job's width before
+    and after it (``fallbacks``) and the growth of the GPU memory outside this process's
     torch allocator that counts as contention (``gpu_contention_mib``).
 
     A merge of product directories (``aggregate``) has no options and ran no recording: it states
@@ -219,6 +220,7 @@ def run_facts(context: RunContext) -> dict[str, Any]:
             "device_requested": settings.device,
             "threads": settings.threads,
             "max_iter": settings.max_iter,
+            "parallel": parallel.facts(),
         },
     }
 
@@ -246,6 +248,7 @@ BIDS_RECIPE = Recipe(
     dataset_extras=dataset_extras,
     checkpoints=steps.CHECKPOINTS,
     bind_options=options.bind,
+    width=parallel.width,
 )
 """``nemar-ica`` on a dataset directory, with the serving index and the attestation of its commit
 (``options.bind``)."""
@@ -257,7 +260,10 @@ ZARR_RECIPE = replace(
     options=(*options.OPTIONS, *zarr_recipe.OPTIONS),
     input="zarr",
     dataset_extras=zarr_dataset_extras,
+    bind_options=options.bind_zarr,
+    width=parallel.zarr_width,
 )
 """``nemar-ica --input zarr``: every EEG store of a dataset's Zarr serving copy (EEG resampled to
 250 Hz at most, 16 bit), not the archived recordings, and the records say so. It declares none of the
-serving index's options, so the ``bind_options`` it keeps takes its options as given."""
+serving index's options, so its ``bind_options`` takes its options as given, refusing only an
+``--ica-parallel`` above one: it runs one recording at a time (``parallel.py``)."""

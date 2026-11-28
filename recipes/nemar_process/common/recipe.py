@@ -14,7 +14,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
@@ -340,6 +340,12 @@ def _options_as_given(options: Mapping[str, Any], identity: Identity) -> dict[st
     return dict(options)
 
 
+def _one_at_a_time(
+    options: Mapping[str, Any], environ: Mapping[str, str], recordings: Sequence[Any]
+) -> int:
+    return 1
+
+
 @dataclass(frozen=True)
 class Recipe:
     """A registered recipe: its identity, its table, and the function that processes a recording.
@@ -373,6 +379,11 @@ class Recipe:
       that must agree with it (nemar-ica's attestation of its serving index names the commit after
       ``--source-commit``); raises ``ValueError`` when they contradict it, which the command reports
       as a usage error (exit 2) before anything is created. The default takes them as given.
+    * ``width``: how many recordings the run processes at once, from the options, the environment
+      and the recordings it will run (``io.Recording``s, in discovery order), decided once before the
+      first. Above one, the command runs them in that many worker processes and keeps its table,
+      records and progress file as one at a time would (``cli.py``); one, the default, is the run of
+      one recording at a time in the command's own process.
     """
 
     info: RecipeInfo
@@ -390,6 +401,7 @@ class Recipe:
     variants: tuple[Recipe, ...] = ()
     checkpoints: Checkpoints = ()
     bind_options: Callable[[Mapping[str, Any], Identity], dict[str, Any]] = _options_as_given
+    width: Callable[[Mapping[str, Any], Mapping[str, str], Sequence[Any]], int] = _one_at_a_time
 
     def __post_init__(self) -> None:
         if self.checkpoints:
