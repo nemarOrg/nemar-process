@@ -380,6 +380,7 @@ def test_directory_binds_and_the_resolver_file_bind_pass_a_closed_fence(fenced, 
         "<link>:/data/x:ro",  # a link to a directory
         "<missing>:/data/x:ro",
         "<dir>:/data/x:ro,<file>:/data/y:ro",  # a second bind hidden in the value
+        "<dir>:/data/x,<file>",  # a second bind of a host file at its own path, after a comma
         "<dir>:/data/x:rw",
     ],
 )
