@@ -633,29 +633,38 @@ def test_a_worker_killed_mid_fit_fails_its_recording_and_is_replaced(tmp_path):
     data = dataset(tmp_path / "data" / "xx000001", long)
     nemar_out = tmp_path / "out"
     nemar_out.mkdir()
+    served_log = tmp_path / "served.log"
+    env = environment(nemar_out)
+    env["PYTHONPATH"] = os.pathsep.join((str(hooked(tmp_path)), env["PYTHONPATH"]))
+    env["GC1_SERVED_LOG"] = str(served_log)
     run = subprocess.Popen(
         command(data, nemar_out, 2, max_iter=400),
-        env=environment(nemar_out),
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
     )
     try:
         deadline = time.monotonic() + 120
-        killed = None
+        killed = target = None
         while time.monotonic() < deadline and run.poll() is None:
             try:
                 document = json.loads(progress.location(nemar_out).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 document = {"running": []}
             workers = children(run.pid)
-            if (
-                document["running"]
-                and document["running"][0]["step"] == "ica"
-                and len(workers) == 2
-            ):
-                killed = workers[0]
-                os.kill(killed, signal.SIGKILL)  # both workers run a recording: one dies mid-fit
+            running = document["running"]
+            if running and running[0]["step"] == "ica" and len(workers) == 2:
+                # the worker that was handed the recording the progress file names as running
+                target = running[0]["path"]
+                lines = served_log.read_text(encoding="utf-8").splitlines()
+                runs = [
+                    int(pid)
+                    for pid, path in (line.split(" ", 1) for line in lines)
+                    if path == target
+                ]
+                killed = runs[-1]
+                os.kill(killed, signal.SIGKILL)  # it dies in the middle of that recording's fit
                 break
             time.sleep(0.05)
         assert killed is not None, "the workers were not seen at work"
@@ -677,6 +686,8 @@ def test_a_worker_killed_mid_fit_fails_its_recording_and_is_replaced(tmp_path):
     rows = [dict(zip(names, line.split("\t"), strict=True)) for line in lines[1:]]
     outcomes = sorted((row["status"], row["code"], row["detail"]) for row in rows)
     # the killed worker's recording failed; the other two, one of them by the replacement, succeeded
+    failed = [row["path"] for row in rows if row["status"] == "failed"]
+    assert failed == [target]
     assert outcomes == [
         ("failed", "internal_error", "WorkerExited"),
         ("succeeded", "n/a", "n/a"),
@@ -726,6 +737,19 @@ if _port:
     zarr_input.fetch_https = fetch
     zarr_hosts.fence = LoopbackFence
     zarr_input.ZarrSource.adopt = classmethod(adopt)
+_served = os.environ.get("GC1_SERVED_LOG")
+if _served:
+    from nemar_process import cli as _cli
+
+    _serve = _cli.serve
+
+    def serve(recipe, context, out, task, results):
+        # which worker runs which recording, for a test that ends one worker
+        with open(_served, "a", encoding="utf-8") as log:
+            log.write("{} {}\\n".format(os.getpid(), task.recording.path))
+        return _serve(recipe, context, out, task, results)
+
+    _cli.serve = serve
 """
 
 
