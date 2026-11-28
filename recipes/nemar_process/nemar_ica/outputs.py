@@ -30,7 +30,8 @@ recipe's own in ``extensions.nemar.views``, their headline metrics join the summ
 that fails is skipped and keeps the recording (``plugins.run_checkpoint``).
 
 What the record says is one block, ``extensions.nemar.ica``, and ``_ica.json`` is the same block
-under the recipe's name and version (``facts``): the engine, pAMICA's own account of the run copied
+under the recipe's name and version, less the facts of the job's width (``records.WIDTH_FACTS``, the
+record's alone) (``facts``): the engine, pAMICA's own account of the run copied
 whole under its names, the settings, the start, whether the run repeats bit for bit, the device facts,
 ASR's state digest, the good channels, ICLabel's version and the digest of its network, the
 input profile, what the fit was given (``decomposition_input``), the share of samples ASR repaired
@@ -427,7 +428,15 @@ def products(recording: Recording, fit: pipeline.Decomposition, block: Mapping[s
             "json",
             "ica",
             "What the run says of its decomposition: engine, settings, start, device",
-            lambda path: files.write_json(path, {**stamp, **block}),
+            # the block less the facts of the job's width, which only the record states, so this
+            # file and every digest over it are the same at every width (records.WIDTH_FACTS)
+            lambda path: files.write_json(
+                path,
+                {
+                    **stamp,
+                    **{k: v for k, v in block.items() if k not in records.WIDTH_FACTS},
+                },
+            ),
         ),
     ]
     # no browser matrix without its transform (labels_unusable): never placeholder columns

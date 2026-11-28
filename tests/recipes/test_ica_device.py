@@ -470,9 +470,12 @@ def test_a_runners_cpu_decision_is_stated_in_every_record_and_the_stamp_is_the_c
             block["fallback"],
         ) == ("auto", "cpu", "gpu_reserved", True)
         assert block["gpu_memory_cap_mb"] is None  # no cap applies on the CPU
-        assert block["gpu_allocator_limit_mb"] is None
         assert block["gpu_name"] is None
         assert block["bit_reproducible"] is True
+    # the width facts are the record's alone: _ica.json is the same bytes at every width
+    assert record["extensions"]["nemar"]["ica"]["gpu_allocator_limit_mb"] is None
+    assert record["extensions"]["nemar"]["ica"]["parallel_width"] == 1
+    assert not {"gpu_allocator_limit_mb", "parallel_width"} & set(ica_file)
     (row,) = table_of(reserved)
     assert (row["status"], row["device"], row["device_reason"], row["fallback"]) == (
         "succeeded",
