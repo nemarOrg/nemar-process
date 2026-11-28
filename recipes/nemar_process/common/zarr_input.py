@@ -305,10 +305,16 @@ class GuardedTransport:
     a stand-in for the external hosts), with eegprep-lean's native User-Agent and a ``Range`` header
     when a range is asked for, and a ranged request answered in full is refused. A reply longer than
     its range, or than ``MAX_OBJECT_BYTES`` when it has none, is refused, and at most
-    ``MAX_CONCURRENT_READS`` requests are in flight at once.
+    ``max_reads`` requests are in flight at once (``MAX_CONCURRENT_READS`` for a run of one recording
+    at a time; a worker of a run of W recordings at once takes ``reads_per_worker(W)``, so that the
+    run's total stays at ``MAX_CONCURRENT_READS``).
     """
 
-    def __init__(self, base: str, fetch: Fetch | None = None) -> None:
+    def __init__(
+        self, base: str, fetch: Fetch | None = None, max_reads: int = MAX_CONCURRENT_READS
+    ) -> None:
+        if max_reads < 1:
+            raise ValueError("a transport makes at least one request at a time")
         host = zarr_hosts.https_host(base, zarr_hosts.ZARR_HOSTS)
         if host is None:
             raise ValueError("the base is not an https address on a Zarr host")
@@ -322,7 +328,8 @@ class GuardedTransport:
         # reads run on worker threads: the counters change under this lock, and a semaphore bounds
         # how many requests are in flight
         self._lock = threading.Lock()
-        self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_READS)
+        self.max_reads = max_reads
+        self._slots = threading.BoundedSemaphore(max_reads)
 
     def _count_request(self, host: str) -> None:
         with self._lock:
@@ -929,6 +936,7 @@ class ZarrSource:
         *,
         max_bytes: int = DEFAULT_MAX_BYTES,
         fetch: Fetch | None = None,
+        max_reads: int = MAX_CONCURRENT_READS,
     ) -> None:
         origin = zarr_hosts.base_origin(base)
         if origin is None:
@@ -938,10 +946,11 @@ class ZarrSource:
         self.dataset_version = dataset_version
         self.attestation = attestation
         self.max_bytes = max_bytes
-        self.transport = GuardedTransport(origin, fetch)
+        self.transport = GuardedTransport(origin, fetch, max_reads)
         self.index_url = "{}/{}/zarr/index.json".format(origin, dataset_id)
         self.digest = ""
         self.index_size = 0
+        self.index_body = b""  # the index's bytes as read, which a worker's source is built from
         self.document: dict[str, Any] = {}
         self.index: Any = None
         self.store_bytes: dict[str, int] = {}
@@ -964,15 +973,20 @@ class ZarrSource:
         has passed: the shape of the document, a ``data_base`` on the data host of the base's pair, the
         contract base, the commit, and the count of stores.
         """
-        from eegprep_lean import read_index
-
         try:
             response = asyncio.run(self.transport.get(self.index_url, limit=MAX_INDEX_BYTES))
         except Exception as error:
             raise SourceRefused(
                 "the index cannot be read ({})".format(type(error).__name__)
             ) from error
-        body = response.body
+        self.accept(response.body)
+
+    def accept(self, body: bytes) -> None:
+        """Check the index's bytes and take them as this source's index; ``SourceRefused`` when they
+        cannot serve this run. No request is made: ``open`` reads them, and a worker's source
+        (``adopt``) is handed the bytes its run's process read and checked."""
+        from eegprep_lean import read_index
+
         try:
             document = json.loads(body)
             validate_document(document)
@@ -1001,6 +1015,7 @@ class ZarrSource:
         self.index = index
         self.digest = hashlib.sha256(body).hexdigest()
         self.index_size = len(body)
+        self.index_body = bytes(body)
         contract = "{}/{}/zarr/".format(self.base, self.dataset_id)
         if self.index.contract_base != contract:
             raise SourceRefused("the index names a contract base other than the Zarr host's")
@@ -1311,6 +1326,117 @@ class ZarrSource:
             for path in sorted(self.reader_locations)
         }
         return {"input": fields, "reader": reader_string(), "reader_locations": locations}
+
+    # -- a run of several recordings at once
+
+    def handoff(self) -> Handoff:
+        """What a worker of a run of several recordings at once builds its own source from: the
+        verified index's bytes and their SHA-256, the attestation, the base, the bound and the scope.
+        Nothing a worker needs is read again over the network."""
+        return Handoff(
+            base=self.base,
+            dataset_id=self.dataset_id,
+            dataset_version=self.dataset_version,
+            attestation=self.attestation,
+            max_bytes=self.max_bytes,
+            body=self.index_body,
+            sha256=self.digest,
+            scope=tuple(self.scope),
+        )
+
+    @classmethod
+    def adopt(cls, handed: Handoff, width: int) -> ZarrSource:
+        """A worker's source: the index its run's process read and checked, never read again (its
+        SHA-256 is checked against the one handed over, then every check of ``accept`` runs once
+        more), reading with at most ``reads_per_worker(width)`` requests in flight. The bytes of the
+        index are counted once, by the run's process. ``SourceRefused`` for bytes that do not match."""
+        source = cls(
+            handed.base,
+            handed.dataset_id,
+            handed.dataset_version,
+            handed.attestation,
+            max_bytes=handed.max_bytes,
+            max_reads=reads_per_worker(width),
+        )
+        if hashlib.sha256(handed.body).hexdigest() != handed.sha256:
+            raise SourceRefused("the index handed to a worker is not the one its run checked")
+        source.accept(handed.body)
+        source.scope = list(handed.scope)
+        return source
+
+    def mark(self) -> tuple[int, int, dict[str, int]]:
+        """What the transport has counted so far: bytes, requests, and requests by host."""
+        transport = self.transport
+        return transport.bytes_read, transport.requests, dict(transport.requests_by_host)
+
+    def report(self, path: str, since: tuple[int, int, dict[str, int]]) -> dict[str, Any]:
+        """What a worker's source read for the recording at ``path`` since ``since`` (``mark``): its
+        store's bytes and hosts, its content and locations digests, the reader's record of its
+        positions, and the transport's counts, which the run's source takes in (``take``)."""
+        bytes_read, requests, by_host = since
+        transport = self.transport
+        return {
+            "path": path,
+            "store_bytes": self.store_bytes.get(path),
+            "store_hosts": None if path not in self.store_hosts else list(self.store_hosts[path]),
+            "content": None if path not in self.contents else tuple(self.contents[path]),
+            "reader_locations": (
+                path in self.reader_locations,
+                copy.deepcopy(self.reader_locations.get(path)),
+            ),
+            "bytes_read": transport.bytes_read - bytes_read,
+            "requests": transport.requests - requests,
+            "requests_by_host": {
+                host: count - by_host.get(host, 0)
+                for host, count in transport.requests_by_host.items()
+                if count - by_host.get(host, 0) > 0
+            },
+        }
+
+    def take(self, read: Mapping[str, Any]) -> None:
+        """Take what a worker read for one recording (``report``) into this source, so that the
+        dataset record states every byte and host and computes ``input_digest_v2`` over every store
+        in path order, as a run of one recording at a time does."""
+        path = read["path"]
+        if read["store_bytes"] is not None:
+            self.store_bytes[path] = int(read["store_bytes"])
+        if read["store_hosts"] is not None:
+            self.store_hosts[path] = sorted(read["store_hosts"])
+        if read["content"] is not None:
+            self.contents[path] = StoreContent(*read["content"])
+        has_locations, locations = read["reader_locations"]
+        if has_locations:
+            self.reader_locations[path] = copy.deepcopy(locations)
+        transport = self.transport
+        with transport._lock:
+            transport.bytes_read += int(read["bytes_read"])
+            transport.requests += int(read["requests"])
+            for host, count in read["requests_by_host"].items():
+                transport.requests_by_host[host] = transport.requests_by_host.get(host, 0) + count
+
+
+@dataclass(frozen=True)
+class Handoff:
+    """A verified index and what it was checked against, handed from a run's process to its workers
+    (``ZarrSource.handoff``, ``ZarrSource.adopt``)."""
+
+    base: str
+    dataset_id: str
+    dataset_version: str
+    attestation: Attestation
+    max_bytes: int
+    body: bytes
+    sha256: str
+    scope: tuple[str, ...]
+
+
+def reads_per_worker(width: int) -> int:
+    """The requests a worker of a run of ``width`` recordings at once may have in flight:
+    ``max(1, MAX_CONCURRENT_READS // width)``, so that the run's total stays at
+    ``MAX_CONCURRENT_READS``."""
+    if width < 1:
+        raise ValueError("a run processes at least one recording at a time")
+    return max(1, MAX_CONCURRENT_READS // width)
 
 
 LOAD_FUNCTION = "eegprep_lean.load_recording"

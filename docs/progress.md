@@ -69,6 +69,9 @@ The recordings table (`desc-<label>_recordings.tsv`, [recipes.md](recipes.md)) g
 The shared recipe layer therefore also writes a small local progress file: the recordings it discovered, written when discovery ends (which fixes the total), and each running recording's current step, written as it starts that step.
 This is one change in the shared layer, not one per recipe.
 The launcher reads that file and the recordings table, so a recipe adds no network code and its no-network fence is unchanged.
+The file names at most one running recording, and the launcher's reader refuses one that names more.
+A run that decomposes several recordings at once (`nemar-ica` on a GPU, [recipes.md](recipes.md), "Recordings at once") keeps that: it names the earliest started of the recordings still running, with that recording's current step, which the worker running it sends to the run's own process, the one writer of the file.
+The current checkpoint is then the earliest running recording's; the counts come from the table, whose rows the run writes in discovery order, so they are what a run of one recording at a time reports once each row is written.
 
 The report is one closed object, declared once in nemar-cli's `shared/contract/` and pinned here as the launch specification is ([contracts.md](contracts.md)).
 It names the current checkpoint and, per checkpoint, the counts of recordings passed, failed, skipped and total, with the most recent failures (relative path, failure code, step), capped in number.

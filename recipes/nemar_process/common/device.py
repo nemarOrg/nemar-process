@@ -28,8 +28,10 @@ from __future__ import annotations
 import gc
 import os
 import re
+import sys
+from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from nemar_process.common import build
@@ -58,6 +60,11 @@ MOVES = frozenset({CUDA_OOM, GPU_CONTENDED})
 # GPU memory outside this process's torch allocator grown by more than this since the job first
 # initialized CUDA is contention. A constant, which the dataset record states (``gpu_contention_mib``).
 CONTENTION_MIB = 256
+# One fit's CUDA context and the CUDA libraries' own memory, outside its allocator, in mebibytes:
+# measured as the same 494 MiB in every one of 32 fits on one GPU (float64, ranks 16 to 64, four block
+# sizes). A job that runs several fits at once (``nemar-ica``, docs/recipes.md "Recordings at once")
+# counts it once per fit beside the allocator limits it gives them.
+CONTEXT_MIB = 494
 
 # The reasons ``resolve`` itself gives; the runner's own words (``gpu_idle``, ``gpu_busy`` and so on)
 # come through ``NEMAR_DEVICE_REASON`` as the runner wrote them.
@@ -260,14 +267,124 @@ def as_mib(count: int) -> float:
     return round(count / MIB, 3)
 
 
-def contended(baseline: int, now: int) -> bool:
+def contended(baseline: int, now: int, allowance_mib: int = CONTENTION_MIB) -> bool:
     """Whether the GPU memory outside this process's torch allocator (``others_bytes``) has grown by
-    more than ``CONTENTION_MIB``, in bytes, since the job first initialized CUDA (``baseline``).
+    more than ``allowance_mib`` (``CONTENTION_MIB`` for a job that runs one fit at a time), in bytes,
+    since the job first initialized CUDA (``baseline``).
 
     What grows is mostly other processes' memory, but it can include the job's own: the kernels and
-    library workspaces the CUDA libraries load for themselves after the first fit count too.
+    library workspaces the CUDA libraries load for themselves after the first fit count too, and so
+    do the job's other fits when it runs several at once (``contention_allowance_mib``).
     """
-    return now - baseline > CONTENTION_MIB * MIB
+    return now - baseline > allowance_mib * MIB
+
+
+def share_limit_mb(cap_mb: int, width: int) -> int:
+    """The allocator limit of each of ``width`` fits that share a job's ``cap_mb``, in whole mebibytes
+    (rounded down): ``floor((cap - (width - 1) * CONTEXT_MIB) / width)``, so that the fits' limits and
+    the contexts of all but the first fit together stay within the cap. ``ValueError`` for a width
+    below one or a cap that leaves a fit less than one mebibyte."""
+    if width < 1:
+        raise ValueError("a job runs at least one fit at a time")
+    limit = (cap_mb - (width - 1) * CONTEXT_MIB) // width
+    if limit < 1:
+        raise ValueError("the cap leaves a fit no memory at this width")
+    return limit
+
+
+def contention_allowance_mib(width: int, limit_mb: int | None) -> int:
+    """The growth of the GPU memory outside one fit's allocator that is not contention, in mebibytes:
+    ``CONTENTION_MIB`` plus what the job's ``width - 1`` other fits may hold (each its allocator limit
+    ``limit_mb`` and its context, ``CONTEXT_MIB``). At width one it is ``CONTENTION_MIB``."""
+    if width < 1:
+        raise ValueError("a job runs at least one fit at a time")
+    if width == 1:
+        return CONTENTION_MIB
+    if limit_mb is None:
+        raise ValueError("fits that share a GPU each have an allocator limit")
+    return CONTENTION_MIB + (width - 1) * (limit_mb + CONTEXT_MIB)
+
+
+def step_width(width: int, event: str) -> tuple[int, bool]:
+    """The width a job runs at after ``event`` on the GPU, and whether the event moves it to the CPU.
+
+    ``cuda_oom`` lowers the width by one while it is above one (the fits in flight finish), and at width
+    one moves the job to the CPU, as a job of one fit at a time is moved (``next_device``);
+    ``gpu_contended`` moves the job to the CPU at any width, where it runs one recording at a time.
+    ``start`` and ``ok`` change nothing.
+    """
+    if width < 1:
+        raise ValueError("a job runs at least one fit at a time")
+    if event not in EVENTS:
+        raise ValueError("an event is one of {}".format(", ".join(EVENTS)))
+    if event == CUDA_OOM:
+        return (width - 1, False) if width > 1 else (1, True)
+    if event == GPU_CONTENDED:
+        return 1, True
+    return width, False
+
+
+@dataclass
+class Lane:
+    """What one process of a job knows of the job's device state across its recordings.
+
+    ``width`` is how many recordings the job runs at once (for the recording a worker runs, the width
+    it started under); ``pooled`` says the process is a worker of a job that splits the GPU between
+    its fits, whose allocator limit is then the share at that width (``share_limit_mb``), kept in
+    ``limit_mb`` once the fit's process has set it. ``moved`` is the event that moved the job to the
+    CPU, if one did; ``devices`` counts the recordings that wrote a product, per device; ``fallbacks``
+    lists every device event in the order made, with the width before and after it.
+
+    A job of one process keeps all of it here. A job that runs its recordings in worker processes
+    (``cli.py``) hands each worker the job's width and move before each recording (``enter_lane``),
+    and takes the worker's counts and events into the parent's lane after it (``take``), where the
+    parent decides the width and the move, and which the dataset record states.
+    """
+
+    width: int = 1
+    pooled: bool = False
+    limit_mb: int | None = None
+    moved: str | None = None
+    devices: Counter[str] = field(default_factory=Counter)
+    fallbacks: list[dict[str, Any]] = field(default_factory=list)
+
+    def take(self, devices: Mapping[str, int], events: list[dict[str, Any]]) -> None:
+        """Take a worker's recording into the job: its device counts, and each of its events in
+        turn by the rule (``step_width``) at the job's width now, listed with the width before and
+        after it. Only this lane decides the width and the move: a worker's own view is the width
+        its recording started under."""
+        self.devices.update(devices)
+        for entry in events:
+            before = self.width
+            after, moves = step_width(before, entry["event"])
+            self.width = after
+            if moves:
+                self.moved = entry["event"]
+            self.fallbacks.append({**entry, "width_before": before, "width_after": after})
+
+
+_LANE = Lane()
+
+
+def lane() -> Lane:
+    """This process's lane."""
+    return _LANE
+
+
+def reset_lane() -> None:
+    """A run's lane starts at width one, on no device count, with no event."""
+    global _LANE
+    _LANE = Lane()
+
+
+def enter_lane(width: int, moved: str | None) -> None:
+    """Set what the job holds before a worker runs a recording: its width and the move to the CPU,
+    if one was made. The worker's fits then take their share of the job's GPU memory."""
+    if width < 1:
+        raise ValueError("a job runs at least one fit at a time")
+    if moved is not None and moved not in MOVES:
+        raise ValueError("a move is one of {}".format(", ".join(sorted(MOVES))))
+    _LANE.width, _LANE.moved, _LANE.pooled = width, moved, True
 
 
 def holds_cuda_out_of_memory(error: BaseException) -> bool:
@@ -316,6 +433,37 @@ def start_gpu(cap_mb: int | None) -> GpuStart:
     if cap_mb is not None:
         torch.cuda.set_per_process_memory_fraction(memory_fraction(cap_mb, int(total)), 0)
     return GpuStart(cap_mb, allocator_limit_mb(cap_mb, int(total)), others_bytes())
+
+
+def relimit_gpu(start: GpuStart, cap_mb: int) -> GpuStart:
+    """Set torch's allocator limit in this process to ``min(cap_mb, the GPU's memory)`` again, for a
+    job that already initialized CUDA (a worker whose job's width changed): the baseline is kept, so
+    contention is still measured from the job's first initialization."""
+    import torch
+
+    _, total = torch.cuda.mem_get_info(0)
+    torch.cuda.set_per_process_memory_fraction(memory_fraction(cap_mb, int(total)), 0)
+    return GpuStart(cap_mb, allocator_limit_mb(cap_mb, int(total)), start.baseline)
+
+
+def gpu_memory_mib() -> int:
+    """The GPU's memory in whole mebibytes, as torch reports it. It initializes CUDA in the process
+    that calls it, so a job whose parent never initializes CUDA asks it of a process of its own."""
+    import torch
+
+    _, total = torch.cuda.mem_get_info(0)
+    return int(total) // MIB
+
+
+def release_after_fit() -> None:
+    """Hand back the GPU memory torch cached in this process, if it ever initialized CUDA: a worker of
+    a run of several recordings at once calls it after each recording, so that an idle worker holds
+    its context only, never a finished fit's cache that its siblings' fits or the contention reading
+    would then meet. A process that never initialized CUDA is left alone."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return
+    release_cached_memory()
 
 
 def release_cached_memory() -> None:

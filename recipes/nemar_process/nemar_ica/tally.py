@@ -22,41 +22,48 @@ the run's state because every recording resolves its device alike (``device.reso
 overrides the resolution of every later one. A move is listed when it is made, so a recording that
 then fails keeps it in ``fallbacks``. An explicit ``--ica-device cuda`` is never answered with
 another device (the device changes only under ``auto``), and the CPU never moves.
+
+A job that runs several recordings at once (docs/recipes.md, "Recordings at once") runs each in a
+worker process, and the state that crosses processes is the lane of ``common/device.py``: the job's
+width, the allocator limit at it, the move, the counts and the events. Per width: an out-of-memory
+error at a width above one refits that recording on the CPU and lowers the width by one, without
+moving the job (at width one it moves the job, as above), and contention is growth beyond what the
+job's other fits may hold (``device.contention_allowance_mib``). Every event is listed with the
+width before and after it (``device.step_width``).
 """
 
 from __future__ import annotations
 
-from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from typing import Any
 
 from nemar_process.common import device
 from nemar_process.common.device import Resolution
+from nemar_process.nemar_ica import parallel
 
 
 @dataclass
 class _Run:
-    devices: Counter[str] = field(default_factory=Counter)
-    fallbacks: list[dict[str, Any]] = field(default_factory=list)
-    moved: str | None = None  # the event that moved the job to the CPU, if one did
-    gpu: device.GpuStart | None = None  # set when the job first initialized CUDA
+    gpu: device.GpuStart | None = None  # set when this process first initialized CUDA
 
 
 _RUN = _Run()
 
 
 def reset() -> None:
-    """Start a run's state: no count, no move, CUDA not yet initialized by the job."""
+    """Start a run's state: no count, no move, width one, CUDA not yet initialized by the job."""
     global _RUN
     _RUN = _Run()
+    device.reset_lane()
 
 
 def begin(resolution: Resolution) -> Resolution:
     """The device a recording starts on: its own resolution, unless the job has moved to the CPU, in
     which case a recording that resolved to the GPU runs on the CPU with the move's event as its
     reason."""
-    if _RUN.moved is not None and resolution.device == "cuda":
-        return Resolution(resolution.requested, "cpu", _RUN.moved)
+    moved = device.lane().moved
+    if moved is not None and resolution.device == "cuda":
+        return Resolution(resolution.requested, "cpu", moved)
     return resolution
 
 
@@ -66,33 +73,74 @@ def _move(
     event: str,
     measured: dict[str, Any] | None = None,
 ) -> Resolution | None:
-    """Move the job by ``event`` when the rule says so, and list the move with what was measured;
-    None when it stays (an explicit device, or the CPU)."""
+    """The recording's fit on the CPU after ``event``, with the event listed (what was measured, and
+    the job's width before and after it, ``device.step_width``), or None when nothing moves (an
+    explicit device, or the CPU). The job itself moves to the CPU when the rule says so; a
+    ``cuda_oom`` at a width above one lowers the width instead, and only this recording is fitted
+    on the CPU."""
     if resolution.requested != "auto":
         return None
     target = device.next_device(resolution.device, event)
     if target == resolution.device:
         return None
-    _RUN.moved = event
-    _RUN.fallbacks.append({"event": event, "path": path, **(measured or {})})
+    lane = device.lane()
+    before = lane.width
+    after, moves_job = device.step_width(before, event)
+    # the width the recording started under stays this process's until its next recording: a
+    # job of worker processes lowers it in the parent, which hands each recording its width
+    if moves_job:
+        lane.moved = event
+    lane.fallbacks.append(
+        {
+            "event": event,
+            "path": path,
+            **(measured or {}),
+            "width_before": before,
+            "width_after": after,
+        }
+    )
     return Resolution(resolution.requested, target, event)
+
+
+def allocator_cap_mb() -> int | None:
+    """The cap this process's fits take on the GPU: the launcher's own cap for a job of one process;
+    in a worker of a job that splits the GPU, the share of the job's memory at the width its
+    recording started under (``device.share_limit_mb``; the memory is the launcher's cap, or the
+    GPU's memory less ``parallel.GPU_RESERVE_MIB``, as the width rule took it), kept in the lane."""
+    lane = device.lane()
+    if not lane.pooled:
+        return device.memory_cap_mb()
+    memory = device.memory_cap_mb()
+    if memory is None:
+        memory = max(1, device.gpu_memory_mib() - parallel.GPU_RESERVE_MIB)
+    lane.limit_mb = device.share_limit_mb(memory, lane.width)
+    return lane.limit_mb
 
 
 def before_fit(path: str, resolution: Resolution) -> Resolution:
     """The device the recording's fit runs on, decided right before it.
 
-    On the GPU, the job's first fit there initializes CUDA, limits torch's allocator to the
-    launcher's ``NEMAR_GPU_MEMORY_MB`` (``device.start_gpu``) and reads the memory outside the
-    allocator; before every later fit there, growth of that memory by more than
-    ``device.CONTENTION_MIB`` is contention, which under ``auto`` moves this recording and every later
+    On the GPU, this process's first fit there initializes CUDA, limits torch's allocator to the
+    launcher's ``NEMAR_GPU_MEMORY_MB``, or to the fit's share of it when the job runs several fits at
+    once (``allocator_cap_mb``, ``device.start_gpu``), and reads the memory outside the allocator;
+    a later fit after the job's width changed sets the limit for the new width
+    (``device.relimit_gpu``). Before every later fit there, growth of that memory by more than the
+    allowance (``device.contention_allowance_mib``: ``device.CONTENTION_MIB``, plus what the job's
+    other fits may hold) is contention, which under ``auto`` moves this recording and every later
     one to the CPU, lists both readings and hands torch's cache back. A fit already running is never
     interrupted. On the CPU nothing is read.
     """
     if resolution.device != "cuda":
         return resolution
+    cap = allocator_cap_mb()
+    pooled = device.lane().pooled
     if _RUN.gpu is None:
-        _RUN.gpu = device.start_gpu(device.memory_cap_mb())
+        started = device.start_gpu(cap)
+        # the record states the launcher's cap beside the limit this fit had
+        _RUN.gpu = replace(started, cap_mb=device.memory_cap_mb()) if pooled else started
         return resolution
+    if pooled and cap is not None and cap != _RUN.gpu.limit_mb:
+        _RUN.gpu = replace(device.relimit_gpu(_RUN.gpu, cap), cap_mb=_RUN.gpu.cap_mb)
     if resolution.requested != "auto":
         return resolution  # an explicit device never moves: nothing to read
     moved = contention_move(path, resolution, _RUN.gpu.baseline, device.others_bytes())
@@ -107,9 +155,12 @@ def contention_move(
 ) -> Resolution | None:
     """The move a contention reading makes, from the two readings in bytes (``device.others_bytes``
     when the job first initialized CUDA, and now): ``gpu_contended`` under ``auto`` on the GPU when
-    the growth is above ``device.CONTENTION_MIB``, listed with both readings in whole bytes (so a
-    record can be checked against the threshold exactly) and in mebibytes; None otherwise."""
-    if not device.contended(baseline, now):
+    the growth is above the allowance at the job's width (``device.contention_allowance_mib``),
+    listed with both readings in whole bytes (so a record can be checked against the threshold
+    exactly) and in mebibytes; None otherwise."""
+    lane = device.lane()
+    allowance = device.contention_allowance_mib(lane.width, lane.limit_mb)
+    if not device.contended(baseline, now, allowance):
         return None
     measured = {
         "baseline_bytes": baseline,
@@ -125,9 +176,11 @@ def after_failure(path: str, resolution: Resolution, error: BaseException) -> Re
     error fail the recording as it would have.
 
     Only torch's CUDA out-of-memory error, found by its class in the error's chain, under ``auto``
-    on the GPU, moves the job (``_move`` and the rule): the recording is fitted again on the CPU,
-    with every setting the same, and so is every later one (the caller hands torch's cache back
-    first). Any other error, an explicit device or a fit on the CPU gives None.
+    on the GPU, gives a refit: the recording is fitted again on the CPU, with every setting the same
+    (the caller hands torch's cache back first). At width one the job moves to the CPU with it, and
+    so does every later recording; at a width above one the width is lowered by one and later
+    recordings stay on the GPU (``_move``). Any other error, an explicit device or a fit on the CPU
+    gives None.
     """
     if not device.holds_cuda_out_of_memory(error):
         return None
@@ -136,18 +189,23 @@ def after_failure(path: str, resolution: Resolution, error: BaseException) -> Re
 
 def note(ran_on: str) -> None:
     """One recording of the run wrote its product after running on ``ran_on``."""
-    _RUN.devices[ran_on] += 1
+    device.lane().devices[ran_on] += 1
 
 
 def devices() -> dict[str, int]:
     """The recordings of the run by device, in a fixed order."""
-    return dict(sorted(_RUN.devices.items()))
+    return dict(sorted(device.lane().devices.items()))
 
 
 def fallbacks() -> list[dict[str, Any]]:
-    """Every move of the run, in the order made: its event, the recording it was made in and, for
-    contention, the two readings it was decided on."""
-    return [dict(entry) for entry in _RUN.fallbacks]
+    """Every device event of the run, in the order made: its event, the recording it was made in,
+    for contention the two readings it was decided on, and the job's width before and after it."""
+    return [dict(entry) for entry in device.lane().fallbacks]
+
+
+def width() -> int:
+    """How many recordings the job ran at once when this process's recording started."""
+    return device.lane().width
 
 
 def gpu_memory_cap_mb() -> int | None:
