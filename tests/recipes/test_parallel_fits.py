@@ -261,8 +261,8 @@ def test_the_progress_file_names_the_earliest_started_recording_still_running(
 # ---- runs of the command --------------------------------------------------------------------------
 
 
-def dataset(root: Path) -> Path:
-    for number, (subject, samples) in enumerate(SAMPLES.items(), start=1):
+def dataset(root: Path, sizes: dict[str, int] = SAMPLES) -> Path:
+    for number, (subject, samples) in enumerate(sizes.items(), start=1):
         data = correlated_channels(np.random.default_rng(number), 8, samples) * 20
         write_set(
             root / subject / "eeg" / "{}_task-rest_eeg.set".format(subject),
@@ -276,7 +276,7 @@ def dataset(root: Path) -> Path:
     return root
 
 
-def command(dataset_dir: Path, nemar_out: Path, width: int) -> list[str]:
+def command(dataset_dir: Path, nemar_out: Path, width: int, max_iter: int = 5) -> list[str]:
     return [
         sys.executable,
         "-m",
@@ -289,7 +289,7 @@ def command(dataset_dir: Path, nemar_out: Path, width: int) -> list[str]:
         str(nemar_out / "product"),
         *IDENTITY,
         "--ica-max-iter",
-        "5",
+        str(max_iter),
         "--ica-parallel",
         str(width),
     ]
@@ -481,11 +481,14 @@ def children(pid: int) -> list[int]:
 
 
 def test_a_run_ended_by_sigterm_leaves_no_worker_alive(tmp_path):
-    data = dataset(tmp_path / "data" / "xx000001")
+    # long fits, so that every worker is in the middle of one when the run is ended: a worker the
+    # run left behind would still be fitting long after the run's process is gone
+    long = dict.fromkeys(SAMPLES, 60000)
+    data = dataset(tmp_path / "data" / "xx000001", long)
     nemar_out = tmp_path / "out"
     nemar_out.mkdir()
     run = subprocess.Popen(
-        command(data, nemar_out, 3),
+        command(data, nemar_out, 3, max_iter=4000),
         env=environment(nemar_out),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -499,14 +502,18 @@ def test_a_run_ended_by_sigterm_leaves_no_worker_alive(tmp_path):
             except (OSError, ValueError):
                 document = {"running": []}
             workers = children(run.pid)
-            if document["running"] and document["running"][0]["step"] and len(workers) >= 3:
+            if (
+                document["running"]
+                and document["running"][0]["step"] == "ica"
+                and len(workers) >= 3
+            ):
                 break
             time.sleep(0.05)
         assert run.poll() is None, "the run ended before its workers were seen"
         assert len(workers) >= 3
         run.send_signal(signal.SIGTERM)  # the run's process only, not its group
         assert run.wait(timeout=60) == 128 + signal.SIGTERM
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 5  # the run ended its workers: none is left to wind down
         while time.monotonic() < deadline and any(alive(pid) for pid in workers):
             time.sleep(0.1)
         assert not [pid for pid in workers if alive(pid)]
