@@ -12,6 +12,7 @@ started; and a run ended by SIGTERM leaves no worker behind.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import signal
@@ -24,10 +25,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import zarr_support as z
 from nemar_process.common import device, progress
 from nemar_process.common.device import Resolution
 from nemar_process.nemar_ica import RECIPE, parallel, tally
 from recipe_support import ROOT, correlated_channels, sphere_positions, write_set
+from zarr_support import served  # noqa: F401  fixture
 
 MIB = 1 << 20
 GPU_IDLE = Resolution("auto", "cuda", "gpu_idle")
@@ -117,7 +120,8 @@ def test_the_limit_is_the_share_of_the_cap_after_the_other_fits_contexts():
 
 
 def test_the_plan_takes_a_number_as_asked_and_auto_by_the_rule_only_on_the_gpu():
-    canary = [(33, 262_250), (33, 116_750)]
+    # the canary's five good recordings (S2G's stores): its longest and four shorter ones
+    canary = [(33, 262_250), (33, 116_750), (33, 143_000), (33, 170_750), (33, 198_250)]
     on_gpu = parallel.plan_for("auto", True, 11_264, canary)
     assert on_gpu.facts() == {
         "requested": "auto",
@@ -357,62 +361,51 @@ def runs(tmp_path_factory):
     return found
 
 
-# The run facts the two widths' products differ by (design 8), besides the clock and the files that
-# name a record by its digest: the dataset record's width plan, each recording's width, and so the
-# content digest of each record, which the table carries.
+# The run facts the two widths' products differ by (design 8), besides the clock: the dataset record's
+# width plan and each recording's width, which only the records state; and the record digests of the
+# dataQuality document, which names each record by the SHA-256 of its bytes. The record's content
+# digest leaves the width facts out (records.WIDTH_FACTS), so the table, and every other file, is
+# the same bytes.
 CLOCK = ("executionDate", "executionDateTime", "started_utc", "finished_utc")
-RUN_FACTS = (
-    "parallel",
-    "parallel_width",
-    "record_content_sha256",
-    "record_sha256",
-    "sha256",
-    "size",
-)
+RUN_FACTS = ("parallel", "parallel_width", "record_sha256")
 
 
 def masked(value):
     if isinstance(value, dict):
-        found = {}
-        for key, item in value.items():
-            if key in CLOCK or key in RUN_FACTS:
-                found[key] = "*"
-            elif key == "recordings":  # the dataset record's copy of the table's rows
-                found[key] = [[*row[:-1], "*"] for row in item]
-            else:
-                found[key] = masked(item)
-        return found
+        return {
+            key: "*" if key in CLOCK or key in RUN_FACTS else masked(item)
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [masked(item) for item in value]
     return value
 
 
-def test_width_three_and_width_one_write_the_same_product_but_for_the_run_facts(runs):
-    wide, one = runs[3][0], runs[1][0]
+def same_but_for_the_run_facts(wide: Path, one: Path) -> list[str]:
+    """Hold the two products to each other and return the files that differ: only records and the
+    dataQuality documents that name them, and those only in the clock and ``RUN_FACTS``."""
     files = sorted(p.relative_to(wide).as_posix() for p in wide.rglob("*") if p.is_file())
     assert files == sorted(p.relative_to(one).as_posix() for p in one.rglob("*") if p.is_file())
-    assert len([f for f in files if f.endswith("_signalJourney.json")]) == 4
     differing = []
     for name in files:
         a, b = (wide / name).read_bytes(), (one / name).read_bytes()
         if a == b:
             continue
         differing.append(name)
-        if name.endswith(".json"):
-            assert masked(json.loads(a)) == masked(json.loads(b)), name
-        else:  # the table: the record digests, and nothing else
-            column = 27  # record_content_sha256, the last column
-            rows_a = [line.split("\t") for line in a.decode().splitlines()]
-            rows_b = [line.split("\t") for line in b.decode().splitlines()]
-            assert rows_a[0][column] == "record_content_sha256"
-            assert [r[:column] for r in rows_a] == [r[:column] for r in rows_b], name
-    # what differs is the records, the table that names them and the documents that name those
-    assert all(
-        name.endswith(("_signalJourney.json", "_recordings.tsv", "_dataquality.json", "_ica.json"))
-        for name in differing
-    ), differing
-    # every state file, array and view is the same bytes
-    assert any(name.endswith("_channels.tsv") for name in files)
+        assert name.endswith((LABEL + "_signalJourney.json", LABEL + "_dataquality.json")), name
+        assert masked(json.loads(a)) == masked(json.loads(b)), name
+    assert any(name.endswith("_recordings.tsv") for name in files)
+    return differing
+
+
+def test_width_three_and_width_one_write_the_same_product_but_for_the_run_facts(runs):
+    wide, one = runs[3][0], runs[1][0]
+    differing = same_but_for_the_run_facts(wide, one)
+    # the four records (three recordings' and the dataset's) and the dataset document that names them
+    assert len(differing) == 5, differing
+    tables = [p / "desc-nemarica_recordings.tsv" for p in (wide, one)]
+    assert tables[0].read_bytes() == tables[1].read_bytes()  # the table is the same bytes
+    assert any(p.name.endswith("_ica.json") for p in wide.rglob("*_ica.json"))
     nemar = json.loads((wide / "desc-nemarica_signalJourney.json").read_text())["extensions"][
         "nemar"
     ]
@@ -523,15 +516,272 @@ def test_a_run_ended_by_sigterm_leaves_no_worker_alive(tmp_path):
             run.wait()
 
 
-def test_the_serving_copys_input_refuses_a_width_above_one_and_runs_one_at_a_time():
-    from nemar_process.nemar_ica import options
-    from recipe_support import make_context
+def test_a_run_of_fewer_recordings_than_the_width_runs_at_their_count():
+    canary = [(33, 262_250), (33, 116_750)]  # two recordings: the rule alone would give five
+    two = parallel.plan_for("auto", True, 11_264, canary)
+    assert (two.width, two.allocator_limit_mb) == (2, device.share_limit_mb(11_264, 2))
+    assert parallel.plan_for(3, False, None, canary).width == 2  # a number too
+    assert parallel.plan_for(3, False, None, [], count=1).width == 1
+    assert parallel.plan_for(3, False, None, [], count=0).width == 1  # never below one
 
-    identity = make_context().identity
-    zarr = RECIPE.reading("zarr")
-    for given in ({"ica_parallel": "auto"}, {"ica_parallel": 1}):
-        assert zarr.bind_options(given, identity) == given
-    with pytest.raises(ValueError, match="--ica-parallel"):
-        zarr.bind_options({"ica_parallel": 2}, identity)
-    assert zarr.width({"ica_parallel": "auto"}, {}, []) == 1
-    assert options.bind_zarr is zarr.bind_options
+
+def test_the_next_recording_waits_while_the_jobs_width_now_is_full():
+    # the gate reads the lane's width, which an event lowers below the width the run started at
+    assert parallel.K == 5
+    from nemar_process import cli as command
+
+    assert command.next_slot(1, 1, idle=2) is None  # width lowered to one: one runs, none starts
+    assert command.next_slot(0, 1, idle=2) == 2
+    assert command.next_slot(2, 3, idle=None) is None  # every worker busy
+    assert command.next_slot(2, 3, idle=0) == 0
+
+
+def test_the_index_gives_each_stores_channels_and_samples(served):  # noqa: F811
+    from nemar_process.common import zarr_input
+
+    source = zarr_input.ZarrSource(
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        fetch=z.StandIn(served.port).fetch,
+    )
+    source.open()
+    assert parallel.dimensions(source.index.store(z.EEG_ONE)) == (z.N_CHANNELS, z.N_SAMPLES)
+    assert parallel.dimensions(source.index.store(z.EMG)) is None  # no EEG group
+
+
+def test_a_workers_source_is_the_runs_index_unread_and_its_reads_are_capped(served):  # noqa: F811
+    from nemar_process.common import zarr_input
+
+    stand_in = z.StandIn(served.port)
+    source = zarr_input.ZarrSource(
+        z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT), fetch=stand_in.fetch
+    )
+    source.open()
+    asked = len(stand_in.urls)
+    handed = source.handoff()
+    worker = zarr_input.ZarrSource.adopt(handed, 3)
+    assert len(stand_in.urls) == asked  # the index was not read again
+    assert (worker.digest, worker.transport.bytes_read) == (source.digest, 0)
+    assert [worker.transport.max_reads, source.transport.max_reads] == [2, 8]
+    assert [zarr_input.reads_per_worker(w) for w in (1, 2, 3, 5, 8, 9)] == [8, 4, 2, 1, 1, 1]
+    with pytest.raises(zarr_input.SourceRefused):
+        zarr_input.ZarrSource.adopt(dataclasses.replace(handed, body=handed.body + b" "), 3)
+
+
+class Pool:
+    """A run's real worker processes on the three-recording dataset, waiting for recordings."""
+
+    def __init__(self, tmp_path: Path, size: int) -> None:
+        from nemar_process import cli as command
+        from nemar_process.common import determinism
+        from recipe_support import make_context
+
+        context = make_context()
+        options = RECIPE.option_values({"ica_max_iter": 5})
+        self.setup = command.WorkerSetup(
+            recipe_id="nemar-ica",
+            input="bids",
+            dataset_dir=dataset(tmp_path / "data" / "xx000001"),
+            identity=context.identity,
+            engine=determinism.engine_info(1, {}),
+            seeds=dict(context.seeds),
+            options=options,
+            out=tmp_path / "out",
+            parent=os.getpid(),
+            width=size,
+        )
+        self.workers = command.Workers(self.setup, size)
+
+    def pids(self) -> list[int]:
+        return [held[0].pid for held in self.workers._slots if held is not None]
+
+    def wait_ready(self, count: int) -> None:
+        while len(self.workers.ready) < count:
+            slot, message = self.workers.receive()
+            assert message == ("ready",), message
+            self.workers.ready.add(slot)
+
+
+def test_surplus_idle_workers_are_stopped_when_the_jobs_width_falls(tmp_path, monkeypatch):
+    for name in RUNNER_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    pool = Pool(tmp_path, 3)
+    try:
+        pool.workers.start()
+        pool.wait_ready(3)
+        before = pool.pids()
+        lane = device.Lane(width=3)
+        lane.take({}, [{"event": "cuda_oom", "path": "a"}, {"event": "cuda_oom", "path": "b"}])
+        pool.workers.shrink(lane.width)  # what the run does after it takes a worker's events
+        assert lane.width == 1
+        assert pool.workers.live() == 1
+        assert [pid for pid in before if alive(pid)] == pool.pids()
+        last = pool.workers.idle()
+        assert last is not None
+        pool.workers.busy[last] = 0  # the last one is busy: it is kept
+        pool.workers.shrink(0)
+        assert pool.workers.live() == 1
+    finally:
+        pool.workers.terminate()
+    assert not [pid for pid in before if alive(pid)]
+
+
+def test_a_worker_killed_mid_fit_fails_its_recording_and_is_replaced(tmp_path):
+    long = dict.fromkeys(SAMPLES, 60000)
+    data = dataset(tmp_path / "data" / "xx000001", long)
+    nemar_out = tmp_path / "out"
+    nemar_out.mkdir()
+    run = subprocess.Popen(
+        command(data, nemar_out, 2, max_iter=400),
+        env=environment(nemar_out),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 120
+        killed = None
+        while time.monotonic() < deadline and run.poll() is None:
+            try:
+                document = json.loads(progress.location(nemar_out).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                document = {"running": []}
+            workers = children(run.pid)
+            if (
+                document["running"]
+                and document["running"][0]["step"] == "ica"
+                and len(workers) == 2
+            ):
+                killed = workers[0]
+                os.kill(killed, signal.SIGKILL)  # both workers run a recording: one dies mid-fit
+                break
+            time.sleep(0.05)
+        assert killed is not None, "the workers were not seen at work"
+        _, err = run.communicate(timeout=600)
+        assert run.returncode == 0, err[-3000:]
+    finally:
+        if run.poll() is None:
+            run.kill()
+            run.wait()
+    lines = (nemar_out / "product" / "desc-nemarica_recordings.tsv").read_text().splitlines()
+    names = lines[0].split("\t")
+    rows = [dict(zip(names, line.split("\t"), strict=True)) for line in lines[1:]]
+    outcomes = sorted((row["status"], row["code"], row["detail"]) for row in rows)
+    # the killed worker's recording failed; the other two, one of them by the replacement, succeeded
+    assert outcomes == [
+        ("failed", "internal_error", "WorkerExited"),
+        ("succeeded", "n/a", "n/a"),
+        ("succeeded", "n/a", "n/a"),
+    ]
+    assert (nemar_out / "product" / "desc-nemarica_signalJourney.json").is_file()
+
+
+# ---- the serving copy at width W ----------------------------------------------------------------
+
+STANDIN_HOOK = """
+import os
+_port = os.environ.get("GC1_STANDIN_PORT")
+if _port:
+    import contextlib
+
+    import zarr_support
+    from nemar_process.common import zarr_hosts, zarr_input
+
+    # the external Zarr hosts, answered by the test's stand-in on the loopback address, which the
+    # socket fence refuses by design (the fence's own tests leave it on)
+    zarr_input.fetch_https = zarr_support.StandIn(int(_port)).fetch
+    zarr_hosts.fence = contextlib.nullcontext
+"""
+STORES = (z.EEG_ONE, z.EEG_TWO, z.EEG_MU)
+
+
+@pytest.fixture(scope="module")
+def zarr_runs(tmp_path_factory):
+    """``--input zarr`` at width three and at width one, in processes of their own (so are the
+    workers), reading three located stores of the local stand-in for NEMAR's Zarr hosts."""
+    base = tmp_path_factory.mktemp("zarr-parallel")
+    located = z.root_attributes(z.POSITIONS, "CapTrak", "mm")
+    stand_in = z.Served(base / "served", attributes=dict.fromkeys(STORES, located))
+    hook = base / "hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(STANDIN_HOOK, encoding="utf-8")
+    found = {}
+    try:
+        for width in (3, 1):
+            nemar_out = base / "w{}".format(width)
+            nemar_out.mkdir()
+            env = environment(nemar_out)
+            env["PYTHONPATH"] = os.pathsep.join(
+                str(p) for p in (hook, ROOT / "recipes", ROOT / "tests", ROOT / "tests" / "standin")
+            )
+            env["GC1_STANDIN_PORT"] = str(stand_in.port)
+            argv = [
+                sys.executable,
+                "-m",
+                "nemar_process",
+                "run",
+                "nemar-ica",
+                "--input",
+                "zarr",
+                "--zarr-base",
+                z.ORIGIN,
+                "--dataset-id",
+                z.DATASET,
+                "--dataset-version",
+                z.VERSION,
+                "--source-commit",
+                z.SOURCE_COMMIT,
+                "--run-id",
+                "gc1",
+                "--image-digest",
+                "sha256:" + "0" * 64,
+                "--out",
+                str(nemar_out / "product"),
+                "--ica-max-iter",
+                "5",
+                "--ica-parallel",
+                str(width),
+                *(argument for path in STORES for argument in ("--recording", path)),
+            ]
+            done = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+            assert done.returncode == 0, done.stderr[-3000:]
+            found[width] = nemar_out / "product"
+    finally:
+        stand_in.close()
+    return found
+
+
+def test_the_serving_copy_at_width_three_writes_the_product_of_width_one(zarr_runs):
+    wide, one = zarr_runs[3], zarr_runs[1]
+    same_but_for_the_run_facts(wide, one)
+    nemar = json.loads((wide / "desc-nemarica_signalJourney.json").read_text())["extensions"][
+        "nemar"
+    ]
+    single = json.loads((one / "desc-nemarica_signalJourney.json").read_text())["extensions"][
+        "nemar"
+    ]
+    # the input block, merged from the workers' reads, is a width-one run's: every byte, host and
+    # store digest, and the input digest over the stores in path order
+    assert nemar["input"] == single["input"]
+    assert nemar["input"]["bytes_read"] > 0
+    assert nemar["input"]["stores_unread"] == []
+    assert [row["path"] for row in nemar["input"]["stores_content"]] == sorted(STORES)
+    assert nemar["counts"]["succeeded"] == 3
+    assert (nemar["ica_run"]["parallel"]["width"], single["ica_run"]["parallel"]["width"]) == (3, 1)
+    # the sizes came from the index: eight channels
+    assert nemar["ica_run"]["parallel"]["r_bound"] == z.N_CHANNELS - 1
+
+
+def test_the_content_digest_leaves_the_width_facts_out_as_it_leaves_the_run_id():
+    from nemar_process.common import records
+
+    def record(**ica):
+        base = {"engine": "pamica-torch", "parallel_width": 1, "gpu_allocator_limit_mb": 11_264}
+        return {"extensions": {"nemar": {"run_id": "a", "ica": {**base, **ica}}}}
+
+    one = records.content_sha256(record())
+    assert records.content_sha256(record(parallel_width=5, gpu_allocator_limit_mb=1857)) == one
+    assert records.content_sha256(record(engine="amica15")) != one  # any other field still counts
+    assert records.WIDTH_FACTS == ("parallel_width", "gpu_allocator_limit_mb")
