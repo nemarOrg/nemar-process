@@ -260,10 +260,8 @@ ZARR_RECIPE = replace(
     options=(*options.OPTIONS, *zarr_recipe.OPTIONS),
     input="zarr",
     dataset_extras=zarr_dataset_extras,
-    bind_options=options.bind_zarr,
-    width=parallel.zarr_width,
 )
 """``nemar-ica --input zarr``: every EEG store of a dataset's Zarr serving copy (EEG resampled to
 250 Hz at most, 16 bit), not the archived recordings, and the records say so. It declares none of the
-serving index's options, so its ``bind_options`` takes its options as given, refusing only an
-``--ica-parallel`` above one: it runs one recording at a time (``parallel.py``)."""
+serving index's options, so the ``bind_options`` it keeps takes its options as given; its width is
+the same rule on the index's stores (``parallel.py``)."""

@@ -23,8 +23,9 @@ is the best of one to five fits at once there, and ``R_TABLE`` one fit's allocat
 On the CPU, and whenever the rule gives one, the run is today's run of one recording at a time.
 ``--ica-parallel N`` (1 to 8) takes ``N`` as asked, on the CPU too, for tests and manual runs; the
 registry never passes it. The width is the job's at its start; an out-of-memory error lowers it, and
-contention moves the job to the CPU (``tally.py``). The serving copy's own input (``--input zarr``)
-runs one recording at a time: its source keeps what it read in the process that read it.
+contention moves the job to the CPU (``tally.py``). The serving copy's input (``--input zarr``)
+runs at width W too: its recordings are the index's stores, whose channel and sample counts the
+index lists, and each worker reads through a source of its own (``zarr_input.ZarrSource.adopt``).
 """
 
 from __future__ import annotations
@@ -74,9 +75,7 @@ PARALLEL = Option(
     requested_width,
     AUTO,
     "recordings decomposed at once, recorded: auto (on the GPU, as many as its memory holds, at most "
-    "{}; on the CPU one) or a number from 1 to {}, taken as asked (dataset directories only)".format(
-        K, MAX_REQUESTED
-    ),
+    "{}; on the CPU one) or a number from 1 to {}, taken as asked".format(K, MAX_REQUESTED),
 )
 
 
@@ -136,14 +135,19 @@ def plan_for(
     on_gpu: bool,
     cap_mb: int | None,
     dimensions: Sequence[tuple[int, int] | None],
+    count: int | None = None,
 ) -> Plan:
     """The run's plan from what was asked, the device, the job's GPU memory ``M`` (None: not known)
     and each recording's (channels, samples).
 
     On the CPU ``auto`` is one and a number is taken as asked. On the GPU ``auto`` is the rule
     (``width_for``), and one when a recording's size or the GPU's memory is not known; a number is
-    taken as asked. The allocator limit is stated when the run splits the GPU between fits and its
-    memory is known (each worker works out its own share, ``tally.allocator_cap_mb``)."""
+    taken as asked. Either way the width is at most ``count``, the recordings the run will run
+    (at least one), so that a run of fewer recordings than the width gives each fit the larger
+    share and states the width it ran at. The allocator limit is stated when the run splits the GPU
+    between fits and its memory is known (each worker works out its own share,
+    ``tally.allocator_cap_mb``)."""
+    most = max(1, len(dimensions) if count is None else count)
     known = [found for found in dimensions if found is not None]
     rank = n_max = r = None
     if known and len(known) == len(dimensions):
@@ -151,11 +155,12 @@ def plan_for(
         n_max = max(samples for _, samples in known)
         r = r_mib(rank, n_max)
     if not on_gpu:
-        return Plan(requested, 1 if requested == AUTO else int(requested), None, rank, r)
+        return Plan(requested, min(most, 1 if requested == AUTO else int(requested)), None, rank, r)
     if requested == AUTO:
         chosen = 1 if r is None or cap_mb is None else width_for(r, cap_mb)
     else:
         chosen = int(requested)
+    chosen = min(most, chosen)
     limit = device.share_limit_mb(cap_mb, chosen) if chosen > 1 and cap_mb is not None else None
     return Plan(requested, chosen, limit, rank, r)
 
@@ -199,10 +204,22 @@ def _channels(recording: io.Recording) -> int:
     raise ValueError("no header reader for this format")
 
 
-def dimensions(recording: io.Recording) -> tuple[int, int] | None:
-    """A recording's channel count and sample count from its header, before any sample is read, or
-    None when the header does not say them: the count of values the header check works out
-    (``headers.read``) divided by the channels it declares."""
+def store_dimensions(store: Any) -> tuple[int, int] | None:
+    """A store of the serving copy's index: the channel and sample counts its one EEG group lists, or
+    None when it lists no EEG group or more than one (the Zarr input reads only such a store)."""
+    groups = [group for group in store.groups if group.modality.upper() == "EEG"]
+    if len(groups) != 1:
+        return None
+    return int(groups[0].n_channels), int(groups[0].n_samples)
+
+
+def dimensions(recording: Any) -> tuple[int, int] | None:
+    """A recording's channel count and sample count before any sample is read, or None when they are
+    not known: for a store of the serving copy's index, what the index lists (``store_dimensions``);
+    for a recording of a dataset directory, the count of values the header check works out
+    (``headers.read``) divided by the channels its header declares."""
+    if not isinstance(recording, io.Recording):
+        return store_dimensions(recording)
     try:
         values = headers.read(recording.abs_path, MAX_VALUES).values
         channels = _channels(recording)
@@ -262,28 +279,8 @@ def width(options: Mapping[str, Any], environ: Mapping[str, str], recordings: Se
             cap = None if total is None else max(1, total - GPU_RESERVE_MIB)
     if on_gpu or requested != AUTO:
         found = [dimensions(recording) for recording in recordings]
-    _PLAN = plan_for(requested, on_gpu, cap, found)
+    _PLAN = plan_for(requested, on_gpu, cap, found, count=len(recordings))
     return _PLAN.width
-
-
-def zarr_width(
-    options: Mapping[str, Any], environ: Mapping[str, str], recordings: Sequence[Any]
-) -> int:
-    """The serving copy's input runs one recording at a time (``bind_zarr`` refuses a number above
-    one); the plan says so."""
-    global _PLAN
-    _PLAN = Plan(options.get(PARALLEL.name) or AUTO, 1)
-    return 1
-
-
-def bind_zarr(given: Mapping[str, Any]) -> None:
-    """``--ica-parallel`` above one on the serving copy's input is a usage error (``ValueError``)."""
-    requested = given.get(PARALLEL.name)
-    if requested not in (None, AUTO, 1):
-        raise ValueError(
-            "--ica-parallel above 1 reads a dataset directory: --input zarr runs one recording at "
-            "a time"
-        )
 
 
 def facts() -> dict[str, Any] | None:

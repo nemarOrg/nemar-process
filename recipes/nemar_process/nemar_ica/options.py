@@ -110,13 +110,6 @@ SERVING_INDEX_DELTA_PATH = Option(
 SERVING_INDEX_OPTIONS = (SERVING_INDEX, SERVING_INDEX_COMMIT, SERVING_INDEX_DELTA_PATH)
 
 
-def bind_zarr(given: Mapping[str, Any], identity: Identity) -> dict[str, Any]:
-    """The options of a run of the serving copy (``--input zarr``): as given, with ``--ica-parallel``
-    above one refused (``parallel.bind_zarr``, a usage error)."""
-    parallel.bind_zarr(given)
-    return bind(given, identity)
-
-
 def bind(given: Mapping[str, Any], identity: Identity) -> dict[str, Any]:
     """The options a run takes (``Recipe.bind_options``): with ``--serving-index-commit``, the serving
     index bound to the caller's attestation that it was built at that commit for the version whose tag

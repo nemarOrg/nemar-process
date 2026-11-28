@@ -380,8 +380,9 @@ class Recipe:
       ``--source-commit``); raises ``ValueError`` when they contradict it, which the command reports
       as a usage error (exit 2) before anything is created. The default takes them as given.
     * ``width``: how many recordings the run processes at once, from the options, the environment
-      and the recordings it will run (``io.Recording``s, in discovery order), decided once before the
-      first. Above one, the command runs them in that many worker processes and keeps its table,
+      and the recordings it will run, in discovery order (``io.Recording``s of a dataset directory;
+      for the serving copy, its index's store entries, which list each store's size), decided once
+      before the first. Above one, the command runs them in that many worker processes and keeps its table,
       records and progress file as one at a time would (``cli.py``); one, the default, is the run of
       one recording at a time in the command's own process.
     """
