@@ -659,6 +659,13 @@ def test_a_worker_killed_mid_fit_fails_its_recording_and_is_replaced(tmp_path):
                 break
             time.sleep(0.05)
         assert killed is not None, "the workers were not seen at work"
+        # a replacement takes the killed worker's place while the run goes on
+        replaced = []
+        deadline = time.monotonic() + 120
+        while not replaced and time.monotonic() < deadline and run.poll() is None:
+            replaced = [pid for pid in children(run.pid) if pid not in workers]
+            time.sleep(0.05)
+        assert replaced, "no worker took the killed one's place"
         _, err = run.communicate(timeout=600)
         assert run.returncode == 0, err[-3000:]
     finally:
