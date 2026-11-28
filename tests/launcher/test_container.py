@@ -61,6 +61,18 @@ facts["can_write"] = {
 facts["process_count"] = len([n for n in os.listdir("/proc") if n.isdigit()])
 facts["mountinfo"] = open("/proc/self/mountinfo").read()
 facts["data_files"] = sorted(os.listdir("/data/nm000104"))
+# The host's resolver file, the one file the launcher binds: its length, and whether a write opens.
+try:
+    with open("/etc/resolv.conf") as resolver:
+        facts["resolv_length"] = len(resolver.read())
+except OSError:
+    facts["resolv_length"] = -1
+try:
+    with open("/etc/resolv.conf", "a"):
+        pass
+    facts["resolv_writable"] = True
+except OSError:
+    facts["resolv_writable"] = False
 with open(os.path.join(os.environ["NEMAR_OUT"], "facts.json"), "w") as handle:
     json.dump(facts, handle)
 """
@@ -243,6 +255,22 @@ def test_the_only_host_directories_mounted_are_the_work_the_tmp_the_code_and_the
     } - {"/"}
     assert host_mounts <= {"/work", "/tmp", "/code", "/data/nm000104"}
     assert {"/work", "/code", "/data/nm000104"} <= host_mounts
+
+
+def test_the_hosts_resolver_file_is_inside_not_empty_and_read_only(probed):
+    _rig, _launch, facts = probed
+    # Not the empty file the isolation flags alone leave, and the container cannot write it.
+    assert facts["resolv_length"] > 0
+    assert facts["resolv_writable"] is False
+    # The top mount at /etc/resolv.conf (mountinfo lists mounts in the order they were made) is
+    # read-only in its per-mount options (the sixth field): the bind's `:ro`, not only the file's mode.
+    at_resolver = [
+        line.split()
+        for line in facts["mountinfo"].splitlines()
+        if line.split()[4:5] == ["/etc/resolv.conf"]
+    ]
+    assert at_resolver, "nothing is mounted at /etc/resolv.conf"
+    assert "ro" in at_resolver[-1][5].split(",")
 
 
 def test_what_the_container_wrote_is_where_the_launcher_hashes_it(probed):
