@@ -160,10 +160,14 @@ AMICA15_SHA256 = "ada316d3cd8819a5e506b51b48eb464eccba133b81d4efbf63f977e680bb6b
 ASR_MAXMEM_DETAIL = "asr_maxmem"
 # ASR's output may not exceed ASR_GAIN_LIMIT times the largest absolute value of its input, nor hold a
 # value that is not finite: past it the recording ends at `asr` with ASR_UNSTABLE_DETAIL, before the
-# fit reads data no recording holds. Measured on 240 recordings of a public dataset with eegprep 0.5.0:
-# the reconstruction's norm was at most 16.5 on the 232 sound ones, and about 1e13 on the 8 whose
-# update inverted a structurally zero singular value. The limit is a check, not a parameter of the
-# product: a recording under it gives the same files.
+# fit reads data no recording holds. Derived from a measurement on 240 recordings of a public dataset
+# with eegprep 0.5.0: the 2-norm of ASR's reconstruction matrix was at most 16.5 on the 232 sound ones
+# and about 1e13 on the 8 whose update inverted a structurally zero singular value. The ratio of peaks
+# this checks is at most that norm times sqrt(channels): about 86 at 27 channels, about 528 at the
+# 1,024-channel cap. Unlike the constants above, the limit and the two details below do not stand for
+# RECIPE_VERSION: they only reclassify a recording that already failed and wrote nothing (from
+# `step_failed` at `ica` with `ValueError`), and a passing recording's files are unchanged
+# (docs/recipes.md, the versions section).
 ASR_GAIN_LIMIT = 1000
 ASR_UNSTABLE_DETAIL = "asr_unstable"
 # A decomposition that comes back with fewer components (rows of its weights) than the rank the recipe
