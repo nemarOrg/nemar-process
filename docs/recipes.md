@@ -932,6 +932,10 @@ Declared positions only: no template is applied, so a store without positions fa
 
 The derivative key names eegprep alone (the engine stamp's `<package>@<version>`), so the recipe's version is what tells two products apart.
 A change of the pamica pin, of the CUDA flavor's torch (`2.12.1+cu129`) or of the `amica15` binary (`ada316d3...`) is a new `RECIPE_VERSION`; `tests/recipes/test_nemar_ica.py` fails when `uv.lock` or the Dockerfiles differ from the constants in `nemar_ica/steps.py`.
+A move of eegprep's commit is not a new `RECIPE_VERSION`, of this recipe or of the floor: the engine string, and so the derivative key, carries the commit (`eegprep@0.5.0+<commit>`), which already tells the two products apart.
+Such a move can still change what the recipe reports.
+At the move to the commit of sccn/eegprep#832 ([upstream.md](upstream.md)), ICLabel's top class, and with it nemar-quality's share of brain components (`pct_brain_components`), may change for a recording whose first decomposed channel has no position (its theta or radius not one finite number), because `topoplot` now leaves such a channel out before it scales the head.
+On the public dataset of 240 recordings behind `steps.ASR_GAIN_LIMIT`, every channel typed EEG in every recording has a position, so none of them is such a recording.
 
 ## Known limits
 
