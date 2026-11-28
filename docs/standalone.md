@@ -95,6 +95,7 @@ For the whole run (the progress thread, the container phase, the read-back and t
 - every socket, every name and reverse lookup, and every `urllib` request;
 - every program but the container runtime resolved before the run, by real path (a file named `docker` elsewhere is refused), with the verbs the launcher uses (`--version`, `buildcfg`, `exec`, `info`, `image inspect`, `container inspect`, `rm`, and `run` with `--pull=never`);
 - an `apptainer exec` with any option but the launcher's own, with `://` in an option or in the image position, or naming any image but the file the run pinned; the job's own arguments after the image are free text (a DOI link is fine);
+- an `apptainer exec` with a `--bind` the launcher does not write: there is exactly one file bind, `/etc/resolv.conf:/etc/resolv.conf:ro` ([the container](launcher.md#the-container)), every other `--bind` source must be a real directory (checked with `lstat`, so a link is refused), and a value holding a comma (a second bind) or any option other than `ro` is refused;
 - a program started under another name than its argument vector shows (`executable=`); `os.posix_spawn` is judged like `subprocess` (Python takes it on Linux with glibc 2.34 or later);
 - `os.system`, `os.exec*`, `os.spawn*`, `os.fork` and `os.forkpty`; `ctypes` symbol lookups other than `prctl`; and importing `multiprocessing` or `concurrent.futures.process`, which start interpreters no hook of this process sees.
 
