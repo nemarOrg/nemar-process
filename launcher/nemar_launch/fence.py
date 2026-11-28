@@ -17,6 +17,8 @@ included), it refuses:
   opened, and only with the verbs the launcher uses (``--version``, ``buildcfg``, ``exec``, ``info``,
   ``image inspect``, ``container inspect``, ``rm``, and ``run`` carrying ``--pull=never`` and no other
   ``--pull``); an ``apptainer exec`` must use only the launcher's own options, none holding ``://``,
+  with each ``--bind`` a real directory (``lstat``: not a link) or exactly the one file bind
+  ``/etc/resolv.conf:/etc/resolv.conf:ro`` (``run.resolv_bind``),
   and name exactly the image file the run pinned (the job's own arguments after it are free text); the
   program run must be the vector's own ``argv[0]`` (an ``executable=`` naming another program is
   refused); ``os.posix_spawn`` is judged by the same rules (subprocess takes it where it can, Linux with
@@ -56,6 +58,7 @@ import contextlib
 import ipaddress
 import os
 import socket
+import stat
 import sys
 import threading
 import urllib.parse
@@ -101,18 +104,38 @@ class FenceError(Exception):
 # or without a value: anything else before the image is refused.
 _APPTAINER_FLAGS = ("--containall", "--cleanenv", "--no-home", "--nv")
 _APPTAINER_VALUED = ("--no-mount", "--pwd", "--bind", "--env", "--cpus", "--memory")
+# The one file the launcher binds (run.resolv_bind, which checks its source); every other bind source is
+# a directory.
+RESOLV_BIND = "/etc/resolv.conf:/etc/resolv.conf:ro"
+
+
+def _bind_allowed(value: str) -> bool:
+    """One ``--bind`` value as the launcher writes it: exactly ``RESOLV_BIND``, or ``<source>:<dest>``
+    with an optional ``:ro`` whose source is a real directory (``lstat``: a link is refused, as
+    ``run.check_bind_sources`` refuses it). A comma would carry a second bind, so it is refused."""
+    if value == RESOLV_BIND:
+        return True
+    parts = value.split(":")
+    if "," in value or len(parts) not in (2, 3) or parts[2:] not in ([], ["ro"]):
+        return False
+    try:
+        return stat.S_ISDIR(os.lstat(parts[0]).st_mode)
+    except OSError:
+        return False
 
 
 def _apptainer_exec_allowed(rest: Sequence[str], image: str | None) -> bool:
-    """``exec`` with the launcher's own options, none holding a URI, then the image: a path, never a
-    URI, and exactly ``image`` when the run pinned one. What follows the image is the job's own
-    command line, free text."""
+    """``exec`` with the launcher's own options, none holding a URI and each bind a real directory or
+    the resolver file (``_bind_allowed``), then the image: a path, never a URI, and exactly ``image``
+    when the run pinned one. What follows the image is the job's own command line, free text."""
     i = 1
     while i < len(rest) and rest[i].startswith("-"):
         if rest[i] in _APPTAINER_FLAGS:
             i += 1
         elif rest[i] in _APPTAINER_VALUED and i + 1 < len(rest):
             if "://" in rest[i + 1]:
+                return False
+            if rest[i] == "--bind" and not _bind_allowed(rest[i + 1]):
                 return False
             i += 2
         else:
