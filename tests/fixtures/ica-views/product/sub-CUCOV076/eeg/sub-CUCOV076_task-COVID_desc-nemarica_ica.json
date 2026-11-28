@@ -306,7 +306,7 @@
     "threshold_uv": 1e-08
   },
   "best_iter": 4,
-  "best_ll": -2.744990012447326,
+  "best_ll": -2.7449900152741793,
   "bit_reproducible": true,
   "block_size": 131072,
   "browser_transform": {
@@ -497,7 +497,7 @@
   "engine": "pamica-torch",
   "engine_input_dtype": "float64",
   "fallback": false,
-  "final_ll": -2.744990012447326,
+  "final_ll": -2.7449900152741793,
   "good_channels": [
     "Fp1",
     "Fp2",
@@ -540,7 +540,7 @@
   "pamica": {
     "backend": "AMICATorchNG",
     "best_iter": 4,
-    "best_ll": -2.744990012447326,
+    "best_ll": -2.7449900152741793,
     "block_size": 131072,
     "device": "cpu",
     "did_converge": false,
@@ -549,7 +549,7 @@
     "do_reject": false,
     "do_sphere": true,
     "dtype": "float64",
-    "final_ll": -2.744990012447326,
+    "final_ll": -2.7449900152741793,
     "invsigmax": 100.0,
     "invsigmin": 1e-05,
     "iterations": 5,
@@ -615,7 +615,7 @@
   "torch_cuda": null,
   "torch_version": "2.12.1",
   "versions": {
-    "eegprep": "0.5.0+871bc7f8a03b6d925330c598e8dcd18b835614d3",
+    "eegprep": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
     "onnxruntime": "1.32.0",
     "pamica": "0.4.0",
     "torch": "2.12.1"
