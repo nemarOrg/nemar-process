@@ -28,6 +28,7 @@ from __future__ import annotations
 import gc
 import os
 import re
+import sys
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -452,6 +453,17 @@ def gpu_memory_mib() -> int:
 
     _, total = torch.cuda.mem_get_info(0)
     return int(total) // MIB
+
+
+def release_after_fit() -> None:
+    """Hand back the GPU memory torch cached in this process, if it ever initialized CUDA: a worker of
+    a run of several recordings at once calls it after each recording, so that an idle worker holds
+    its context only, never a finished fit's cache that its siblings' fits or the contention reading
+    would then meet. A process that never initialized CUDA is left alone."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return
+    release_cached_memory()
 
 
 def release_cached_memory() -> None:

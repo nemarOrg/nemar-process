@@ -810,7 +810,12 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         runnable = [
             target for _, target in items if isinstance(target, io.Recording) and target.supported
         ]
-        width = recipe.width(context.options, os.environ, runnable)
+        # the serving copy's recordings are its index's stores, whose sizes the index lists
+        width = recipe.width(
+            context.options,
+            os.environ,
+            runnable if source is None else [source.index.store(r.path) for r in runnable],
+        )
         # the local progress file the launcher reports live progress from (ADR 0134); it stays through
         # finalize (the `finally` below) and is removed once the dataset record is written or refused
         tracker = progress.begin(recipe, out, table_path)
@@ -820,17 +825,25 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
                     if tracker is not None:
                         tracker.discovered(len(items))  # every item gets exactly one row
                     if width > 1:
-                        run_at_once(
-                            recipe, items, context, out, width, seen, budget, writer, tracker
-                        )
-                    for counter, (path, target) in enumerate(items if width <= 1 else ()):
-                        if tracker is not None:
-                            tracker.started(path)
-                        row = run_one(recipe, target, path, context, out, counter, seen, budget)
-                        writer.append(row)
-                        if tracker is not None:
-                            tracker.ended()
-                        report(path, row)
+                        try:
+                            run_at_once(
+                                recipe, items, context, out, width, seen, budget, writer, tracker
+                            )
+                        except WorkerFailed as error:
+                            print(
+                                "internal_error: WorkerFailed {}".format(error.word),
+                                file=sys.stderr,
+                            )
+                            return EXIT_INTERNAL
+                    else:
+                        for counter, (path, target) in enumerate(items):
+                            if tracker is not None:
+                                tracker.started(path)
+                            row = run_one(recipe, target, path, context, out, counter, seen, budget)
+                            writer.append(row)
+                            if tracker is not None:
+                                tracker.ended()
+                            report(path, row)
             except OSError as error:
                 print(
                     "the table cannot be written: {}".format(type(error).__name__),
@@ -914,13 +927,19 @@ WORKER_EXITED = "WorkerExited"
 
 
 class WorkerFailed(Exception):
-    """A worker could not start serving recordings: the run ends as an internal error."""
+    """A worker could not start serving recordings (it ended, or reported a failure, before it was
+    ready): the run ends as an internal error, naming the class the worker ended with."""
+
+    def __init__(self, word: str) -> None:
+        super().__init__(word)
+        self.word = word
 
 
 @dataclass(frozen=True)
 class WorkerSetup:
     """What every worker of a run is given once: enough to rebuild the run's context in its own
-    process (the validator is built there again), and the run's own process id."""
+    process (the validator is built there again; a Zarr source from the verified index the run
+    read, ``zarr_input.ZarrSource.adopt``), the run's starting width and its own process id."""
 
     recipe_id: str
     input: str
@@ -931,6 +950,8 @@ class WorkerSetup:
     options: dict[str, Any]
     out: Path
     parent: int
+    width: int
+    source: zarr_input.Handoff | None = None
 
 
 @dataclass(frozen=True)
@@ -957,10 +978,10 @@ def die_with_parent(parent: int) -> None:
 
 
 def worker_main(task_fd: str, result_fd: str) -> None:
-    """A worker process: rebuild the run's context, then run each recording it is handed in its
-    failure boundary's first half (``stage_recording``), sending each step start and each result
-    to the run's process. It pins its threads, quiets eegprep and fences the network as the run
-    does, and never moves a file into the product."""
+    """A worker process: rebuild the run's context, say it is ready, then run each recording it is
+    handed in its failure boundary's first half (``stage_recording``), sending each step start and
+    each result to the run's process. It pins its threads, quiets eegprep and installs the network
+    fence before anything is read, as the run does, and never moves a file into the product."""
     from multiprocessing.connection import Connection
 
     tasks = Connection(int(task_fd), writable=False)
@@ -976,6 +997,9 @@ def worker_main(task_fd: str, result_fd: str) -> None:
             network_fence(recipe),
         ):
             recipe.preflight(options)
+            source = None
+            if setup.source is not None:
+                source = zarr_input.ZarrSource.adopt(setup.source, setup.width)
             context = RunContext(
                 setup.dataset_dir,
                 setup.identity,
@@ -983,7 +1007,9 @@ def worker_main(task_fd: str, result_fd: str) -> None:
                 setup.seeds,
                 sj.validator(),
                 frozen(options),
+                source=source,
             )
+            results.send(("ready",))
             while True:
                 try:
                     task: Task | None = tasks.recv()
@@ -1000,8 +1026,10 @@ def worker_main(task_fd: str, result_fd: str) -> None:
 def serve(
     recipe: Recipe, context: RunContext, out: Path, task: Task, results: Any
 ) -> tuple[Any, ...]:
-    """Run one recording in a worker: its row, the files to move, and the device counts and events
-    it added (``common/device.py``'s lane), which the run's process takes into the job's."""
+    """Run one recording in a worker: its row, the files to move, the device counts and events it
+    added (``common/device.py``'s lane), which the run's process takes into the job's, and for the
+    serving copy what its source read (``zarr_input.ZarrSource.report``). The GPU memory torch cached
+    for the fit is handed back after it, so an idle worker holds none."""
     from collections import Counter
 
     from nemar_process.common import device
@@ -1009,18 +1037,22 @@ def serve(
     device.enter_lane(task.width, task.moved)
     lane = device.lane()
     counted, listed = Counter(lane.devices), len(lane.fallbacks)
+    source = context.source
+    mark = None if source is None else source.mark()
     progress.relay(lambda step: results.send(("step", task.counter, step)))
     try:
         own = replace(context, options=frozen(context.options))
         row, written = stage_recording(recipe, task.recording, own, out, task.counter)
     finally:
         progress.relay(None)
+        device.release_after_fit()
     added = dict(lane.devices - counted)
     events = [
         {key: value for key, value in entry.items() if key not in ("width_before", "width_after")}
         for entry in lane.fallbacks[listed:]
     ]
-    return ("done", task.counter, row, written, added, events)
+    read = None if mark is None else source.report(task.recording.path, mark)
+    return ("done", task.counter, row, written, added, events, read)
 
 
 class Workers:
@@ -1030,7 +1062,10 @@ class Workers:
         self._setup = setup
         self._slots: list[tuple[subprocess.Popen[bytes], Any, Any] | None] = [None] * size
         self.busy: dict[int, int] = {}  # slot -> the counter of the recording it runs
-        for slot in range(size):
+        self.ready: set[int] = set()  # slots whose worker rebuilt the run's context
+
+    def start(self) -> None:
+        for slot in range(len(self._slots)):
             self._start(slot)
 
     def _start(self, slot: int) -> None:
@@ -1048,6 +1083,10 @@ class Workers:
                 env=environment,
                 stdin=subprocess.DEVNULL,
             )
+        except BaseException:
+            os.close(task_write)
+            os.close(result_read)
+            raise
         finally:
             os.close(task_read)
             os.close(result_write)
@@ -1056,10 +1095,14 @@ class Workers:
         self._slots[slot] = (process, tasks, results)
         tasks.send(self._setup)
 
+    def live(self) -> int:
+        """How many workers the run has now."""
+        return sum(1 for held in self._slots if held is not None)
+
     def idle(self) -> int | None:
         """The first worker that runs nothing, or None."""
-        for slot in range(len(self._slots)):
-            if slot not in self.busy and self._slots[slot] is not None:
+        for slot, held in enumerate(self._slots):
+            if held is not None and slot not in self.busy:
                 return slot
         return None
 
@@ -1076,6 +1119,8 @@ class Workers:
         by_connection: dict[Any, int] = {
             held[2]: slot for slot, held in enumerate(self._slots) if held
         }
+        if not by_connection:
+            raise WorkerFailed("no_worker")
         while True:
             for ready in wait(list(by_connection), timeout=1.0):
                 slot = by_connection[ready]
@@ -1086,12 +1131,34 @@ class Workers:
                     return slot, ("exited",)
 
     def restart(self, slot: int) -> None:
+        """End the worker of ``slot`` and start another in its place."""
         self._end(slot, terminate=True)
-        self.busy.pop(slot, None)
         self._start(slot)
+
+    def retire(self, slot: int) -> None:
+        """Ask the idle worker of ``slot`` to stop, wait for it, and keep its place empty."""
+        held = self._slots[slot]
+        if held is not None:
+            with contextlib.suppress(OSError):
+                held[1].send(None)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                held[0].wait(timeout=STOP_WAIT_S)
+        self._end(slot, terminate=True)
+
+    def shrink(self, width: int) -> None:
+        """Stop idle workers until no more are left than ``width`` (the job's width after an event
+        lowered it, or one on the CPU): a surplus worker holds its CUDA context, which the width's
+        allocator shares no longer count. A busy one is stopped once its recording ends."""
+        while self.live() > width:
+            slot = self.idle()
+            if slot is None:
+                return
+            self.retire(slot)
 
     def _end(self, slot: int, terminate: bool) -> None:
         held = self._slots[slot]
+        self.busy.pop(slot, None)
+        self.ready.discard(slot)
         if held is None:
             return
         process, tasks, results = held
@@ -1126,6 +1193,15 @@ class Workers:
             self._end(slot, terminate=True)
 
 
+def next_slot(running: int, width: int, idle: int | None) -> int | None:
+    """The worker the next recording is handed to: none while ``running`` recordings already fill the
+    job's width now (the lane's, which an event lowers, never the width the run started at), else the
+    first idle worker, if any."""
+    if running >= width:
+        return None
+    return idle
+
+
 def run_at_once(
     recipe: Recipe,
     items: list[tuple[str, io.Recording | RecordingError]],
@@ -1144,10 +1220,16 @@ def run_at_once(
     duplicate, then the time budget when it would start, measured by this process's clock from its
     start to its end). A row is written in discovery order: one that ends before an earlier
     recording's is held until the earlier ones are written. The workers stage each recording's
-    files, and this process moves them into place one recording at a time. The progress file names
-    the earliest started recording still running. The device events of the workers become the
-    job's here (``device.Lane.take``): the width the next recordings are handed with, and the move
-    to the CPU. Every worker is ended when this returns or raises.
+    files, and this process moves them into place one recording at a time; for the serving copy it
+    takes in what each worker read, so that the dataset record states every byte, host and store
+    digest. The progress file names the earliest started recording still running. The device events
+    of the workers become the job's here (``device.Lane.take``): the width the next recordings are
+    handed with (``next_slot``), the move to the CPU, and the workers kept (``Workers.shrink``).
+
+    A worker that ends, or reports a failure, after it was ready fails the recording it ran (``failed``,
+    ``internal_error``, the class or ``WorkerExited``) and is replaced, and the run goes on to its
+    dataset record; one that does so before it was ready ends the run (``WorkerFailed``). Every worker
+    is ended when this returns or raises.
     """
     from nemar_process.common import device
 
@@ -1156,6 +1238,7 @@ def run_at_once(
     runnable = sum(
         1 for _, target in items if isinstance(target, io.Recording) and target.supported
     )
+    source = context.source
     setup = WorkerSetup(
         recipe_id=recipe.id,
         input=recipe.input,
@@ -1166,10 +1249,13 @@ def run_at_once(
         options=dict(context.options),
         out=out,
         parent=os.getpid(),
+        width=width,
+        source=None if source is None else source.handoff(),
     )
     (out / PARTIAL).mkdir(parents=True, exist_ok=True)
     workers = Workers(setup, min(width, runnable))
     try:
+        workers.start()
         hold: dict[int, dict[str, Any]] = {}  # rows that ended, by position, not yet written
         running: dict[int, float] = {}  # position -> when it started
         waiting: tuple[int, io.Recording] | None = None  # passed the checks, not yet started
@@ -1188,8 +1274,8 @@ def run_at_once(
                         hold[position] = skipped
                     position += 1
                     continue
-                slot = workers.idle()
-                if len(running) >= lane.width or slot is None:
+                slot = next_slot(len(running), lane.width, workers.idle())
+                if slot is None:
                     break
                 number, recording = waiting
                 waiting = None
@@ -1209,32 +1295,38 @@ def run_at_once(
                 break
             slot, message = workers.receive()
             kind = message[0]
-            if kind == "step":
+            if kind == "ready":
+                workers.ready.add(slot)
+            elif kind == "step":
                 _, number, step = message
                 if number in running and tracker is not None:
                     tracker.step_of(items[number][0], step)
             elif kind == "done":
-                _, number, row, staged, added, events = message
+                _, number, row, staged, added, events, read = message
                 workers.busy.pop(slot, None)
                 hold[number] = place_recording(out, number, items[number][0], row, staged)
                 budget.finished(CLOCK() - running.pop(number))
                 lane.take(added, events)
+                if read is not None and source is not None:
+                    source.take(read)
                 if tracker is not None:
                     tracker.ended(items[number][0])
-            elif kind == "exited":
+                workers.shrink(lane.width)
+            else:  # "exited" or "fatal": the worker is gone, or going
+                word = WORKER_EXITED if kind == "exited" else str(message[1])
+                if slot not in workers.ready:
+                    raise WorkerFailed(word)  # it never started serving recordings
                 number = workers.busy.get(slot)
-                if number is None:
-                    raise WorkerFailed(WORKER_EXITED)  # it ended before it ran anything
-                hold[number] = row_for(
-                    items[number][0], "failed", INTERNAL_ERROR, None, WORKER_EXITED
-                )
-                shutil.rmtree(out / PARTIAL / str(number), ignore_errors=True)
-                budget.finished(CLOCK() - running.pop(number))
-                if tracker is not None:
-                    tracker.ended(items[number][0])
-                workers.restart(slot)
-            else:  # fatal: the worker could not serve recordings
-                raise WorkerFailed(str(message[1]) if len(message) > 1 else kind)
+                if number is not None:
+                    hold[number] = row_for(items[number][0], "failed", INTERNAL_ERROR, None, word)
+                    shutil.rmtree(out / PARTIAL / str(number), ignore_errors=True)
+                    budget.finished(CLOCK() - running.pop(number))
+                    if tracker is not None:
+                        tracker.ended(items[number][0])
+                if workers.live() <= lane.width:
+                    workers.restart(slot)
+                else:
+                    workers.retire(slot)
     except BaseException:
         workers.terminate()
         raise
