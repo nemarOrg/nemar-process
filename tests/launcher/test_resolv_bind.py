@@ -51,6 +51,15 @@ def regular(path: Path, mode: int = 0o644) -> Path:
     return path
 
 
+def my_account() -> str:
+    """The test user's account name, which stands in for ``systemd-resolve`` (a uid with no account
+    entry, as in some containers, cannot)."""
+    try:
+        return pwd.getpwuid(ME).pw_name
+    except KeyError:
+        pytest.skip("the test user's uid has no account entry to look up by name")
+
+
 def root_owned_host_file() -> str:
     """A regular file on this host owned by root and writable by root alone (the account files)."""
     for candidate in ("/etc/passwd", "/etc/group", "/etc/hosts"):
@@ -84,7 +93,9 @@ def test_the_resolver_is_bound_read_only_once_right_after_the_directory_binds(na
 
 def test_the_resolver_is_bound_even_with_no_directory_bind():
     argv = run.build_argv("apptainer", parsed_spec(), "/s/i.sif", [])
-    assert argv[9:11] == ["--bind", RESOLV]  # after --pwd /work, before the environment
+    at = argv.index(RESOLV)
+    assert argv[at - 3 : at] == ["--pwd", "/work", "--bind"]  # right after the working directory
+    assert argv[at + 1 : at + 3] == ["--env", "NEMAR_OUT=/work/outputs"]  # before the environment
 
 
 def test_build_argv_checks_the_resolver_before_it_binds_it(tmp_path, monkeypatch):
@@ -100,12 +111,10 @@ def test_build_argv_takes_the_owner_from_the_resolver_account_by_name(tmp_path, 
     link = tmp_path / "resolv.conf"
     link.symlink_to(target)
     monkeypatch.setattr(run, "RESOLV_CONF", str(link))
-    monkeypatch.setattr(run, "RESOLV_ACCOUNT", pwd.getpwuid(ME).pw_name)
+    monkeypatch.setattr(run, "RESOLV_ACCOUNT", my_account())
     argv = run.build_argv("apptainer", parsed_spec(), "/s/i.sif", [])
-    assert argv[9:11] == [
-        "--bind",
-        "{0}:{0}:ro".format(link),
-    ]  # the link, as the runtime resolves it
+    bind = "{0}:{0}:ro".format(link)  # the link, as the runtime resolves it
+    assert argv[argv.index(bind) - 1] == "--bind"
     monkeypatch.setattr(run, "RESOLV_ACCOUNT", "nemar-no-such-account")
     with pytest.raises(Failure) as caught:
         run.build_argv("apptainer", parsed_spec(), "/s/i.sif", [])
@@ -217,7 +226,7 @@ def test_a_file_owned_by_the_resolver_account_is_accepted(tmp_path):
 
 
 def test_the_owners_are_root_and_the_named_account_or_root_alone_without_it():
-    assert run.resolv_owners(pwd.getpwuid(ME).pw_name) == (0, ME)
+    assert run.resolv_owners(my_account()) == (0, ME)
     assert run.resolv_owners("nemar-no-such-account") == (0,)
 
 
