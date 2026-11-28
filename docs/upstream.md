@@ -114,6 +114,8 @@ sccn/eegprep#832 pseudo-inverts only the kept rows, the same matrix in exact ari
 `test_an_update_whose_rejected_row_pinv_would_invert_stays_bounded_through_the_recipes_asr` (`tests/recipes/test_nemar_ica.py`) runs the recipe's ASR call on a synthetic recording of 27 channels whose bursts each make ASR reject one direction.
 With the OpenBLAS of NumPy's macOS arm64 wheel, 20 of its updates have a zero row's singular value above the cutoff: the call failed `asr_unstable` at `871bc7f8` (largest reconstruction norm 5.9e13) and returns at this commit (largest norm 2.7).
 Where the LAPACK computes such a value well under the cutoff (Apple's Accelerate, NumPy's default on arm64 macOS, at most 0.14 of it), the case cannot arise and the test is skipped with that reason.
+CI's `recipes` job (Linux x86-64, NumPy's OpenBLAS wheel) runs it: its summary, which lists every skipped test, names only the two network tests, so the test guards the pin there.
+sccn/eegprep#832's own tests hold the kept-rows form to the closed form `B' (B B')^-1` of the kept rows `B` on any LAPACK.
 The first recording that showed the fault, read from the public Zarr copy on the CPU with that OpenBLAS (60 iterations), ends `asr_unstable` at `871bc7f8` and succeeds at this commit with the rank it asks for.
 The check on ASR's output and `rank_collapsed` stay: they read the data and change nothing.
 
