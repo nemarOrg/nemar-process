@@ -691,16 +691,52 @@ STANDIN_HOOK = """
 import os
 _port = os.environ.get("GC1_STANDIN_PORT")
 if _port:
-    import contextlib
-
     import zarr_support
     from nemar_process.common import zarr_hosts, zarr_input
 
-    # the external Zarr hosts, answered by the test's stand-in on the loopback address, which the
-    # socket fence refuses by design (the fence's own tests leave it on)
-    zarr_input.fetch_https = zarr_support.StandIn(int(_port)).fetch
-    zarr_hosts.fence = contextlib.nullcontext
+    class LoopbackFence(zarr_hosts.Fence):
+        # the recipe's own socket fence, with the stand-in's loopback address admitted beside the
+        # allowlist: every other lookup and connection is refused as in a real run
+        def __init__(self):
+            super().__init__((*zarr_hosts.ALLOWED_HOSTS, "127.0.0.1"))
+
+        def check_connect(self, address):
+            if isinstance(address, tuple) and address and address[0] == "127.0.0.1":
+                return
+            super().check_connect(address)
+
+    def fenced(what):
+        # the process (the run's or a worker's) has a fence open, or nothing may be read
+        if not zarr_hosts._open:
+            raise RuntimeError(what + " outside the network fence")
+
+    _stand_in = zarr_support.StandIn(int(_port))
+
+    def fetch(*args, **kwargs):
+        fenced("a read")
+        return _stand_in.fetch(*args, **kwargs)
+
+    _adopt = zarr_input.ZarrSource.adopt.__func__
+
+    def adopt(cls, handed, width):
+        fenced("a worker's source")  # the fence comes before the worker's source is built
+        return _adopt(cls, handed, width)
+
+    # the external Zarr hosts, answered by the test's stand-in on the loopback address
+    zarr_input.fetch_https = fetch
+    zarr_hosts.fence = LoopbackFence
+    zarr_input.ZarrSource.adopt = classmethod(adopt)
 """
+
+
+def hooked(base: Path) -> Path:
+    """A directory holding the test's ``sitecustomize``, which the run and its workers load."""
+    hook = base / "hook"
+    hook.mkdir(exist_ok=True)
+    (hook / "sitecustomize.py").write_text(STANDIN_HOOK, encoding="utf-8")
+    return hook
+
+
 STORES = (z.EEG_ONE, z.EEG_TWO, z.EEG_MU)
 
 
@@ -711,9 +747,7 @@ def zarr_runs(tmp_path_factory):
     base = tmp_path_factory.mktemp("zarr-parallel")
     located = z.root_attributes(z.POSITIONS, "CapTrak", "mm")
     stand_in = z.Served(base / "served", attributes=dict.fromkeys(STORES, located))
-    hook = base / "hook"
-    hook.mkdir()
-    (hook / "sitecustomize.py").write_text(STANDIN_HOOK, encoding="utf-8")
+    hook = hooked(base)
     found = {}
     try:
         for width in (3, 1):
