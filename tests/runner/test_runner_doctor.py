@@ -222,4 +222,4 @@ def test_the_command_line_reports_its_version():
         env={"PYTHONPATH": str(ROOT / "runner"), "PATH": os.environ.get("PATH", "")},
         check=False,
     )
-    assert done.stdout.strip() == "nemar-runner/0.1.0"
+    assert done.stdout.strip() == "nemar-runner/0.1.1"
