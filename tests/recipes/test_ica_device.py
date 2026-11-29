@@ -254,7 +254,10 @@ def test_an_out_of_memory_under_auto_moves_that_recording_and_the_rest_of_the_jo
         "cuda_oom",
         True,
     )
-    assert tally.fallbacks() == [{"event": "cuda_oom", "path": first}]
+    # a job of one recording at a time is at width one before and after (a wider job lowers it)
+    assert tally.fallbacks() == [
+        {"event": "cuda_oom", "path": first, "width_before": 1, "width_after": 1}
+    ]
     # a later recording that resolves to the GPU runs on the CPU, with the move's event as its reason
     second = "sub-02/eeg/sub-02_task-rest_eeg.set"
     later = tally.begin(GPU_IDLE)
@@ -290,6 +293,8 @@ def test_contention_under_auto_moves_the_job_and_lists_both_readings(fresh_tally
         "others_bytes": 656 * MIB + 1,
         "baseline_mib": 400.0,
         "others_mib": 656.0,
+        "width_before": 1,
+        "width_after": 1,
     }
     # the whole bytes check against the threshold exactly, where the mebibytes are rounded
     assert entry["others_bytes"] - entry["baseline_bytes"] > device.CONTENTION_MIB * MIB
@@ -322,7 +327,9 @@ def test_the_dataset_record_lists_every_move_and_states_the_contention_threshold
     tally.after_failure(path, tally.begin(GPU_IDLE), out_of_memory())
     facts = ica_recipe.run_facts(context)
     # recorded when the move is made, so a recording that then fails keeps it in the list
-    assert facts["fallbacks"] == [{"event": "cuda_oom", "path": path}]
+    assert facts["fallbacks"] == [
+        {"event": "cuda_oom", "path": path, "width_before": 1, "width_after": 1}
+    ]
     assert facts["devices"] == {}  # nothing wrote a product yet
     assert facts["gpu_contention_mib"] == 256
     tally.reset()
@@ -463,9 +470,12 @@ def test_a_runners_cpu_decision_is_stated_in_every_record_and_the_stamp_is_the_c
             block["fallback"],
         ) == ("auto", "cpu", "gpu_reserved", True)
         assert block["gpu_memory_cap_mb"] is None  # no cap applies on the CPU
-        assert block["gpu_allocator_limit_mb"] is None
         assert block["gpu_name"] is None
         assert block["bit_reproducible"] is True
+    # the width facts are the record's alone: _ica.json is the same bytes at every width
+    assert record["extensions"]["nemar"]["ica"]["gpu_allocator_limit_mb"] is None
+    assert record["extensions"]["nemar"]["ica"]["parallel_width"] == 1
+    assert not {"gpu_allocator_limit_mb", "parallel_width"} & set(ica_file)
     (row,) = table_of(reserved)
     assert (row["status"], row["device"], row["device_reason"], row["fallback"]) == (
         "succeeded",

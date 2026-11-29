@@ -1803,6 +1803,27 @@ def test_iclabel_needs_two_distinct_located_channels(fixture_fit):
     pipeline.check_locations(two)
 
 
+def test_a_first_channel_with_no_position_adds_nothing_to_iclabels_scalp_maps(fixture_fit):
+    """ICLabel maps each component with eegprep's ``topoplot(..., noplot='on', gridscale=32)``. A
+    channel with no position, as the loaders give it (an empty array in every position field), is
+    left out before the head is scaled wherever it stands, first included, as EEGLAB's ``readlocs``
+    leaves it out, so a component's map is the map of the located channels alone. eegprep up to
+    871bc7f8 kept such a channel when it came first, which set the plotting and interpolation radii to
+    1 and drew another map (docs/upstream.md)."""
+    from eegprep import topoplot
+
+    eeg = copy.deepcopy(fixture_fit.eeg)
+    chanlocs = [eeg["chanlocs"][index] for index in eeg["icachansind"]]
+    assert math.isfinite(float(np.asarray(chanlocs[0]["radius"]).reshape(-1)[0]))
+    for key in qc.POSITION_FIELDS:
+        chanlocs[0][key] = np.empty(0)
+    winv = np.asarray(eeg["icawinv"])
+    for component in range(winv.shape[1]):
+        _, mapped, *_ = topoplot(winv[:, component], chanlocs, noplot="on", gridscale=32)
+        _, located, *_ = topoplot(winv[1:, component], chanlocs[1:], noplot="on", gridscale=32)
+        np.testing.assert_array_equal(mapped, located)
+
+
 def test_a_channel_with_nan_coordinates_has_no_place_in_the_layout():
     """A channel whose coordinates are NaN reaches RANSAC with no position (``qc.unlocated_cleared``)
     and keeps none after it: its row of ``_chanlocs.tsv`` is ``n/a`` in every place, never a theta and

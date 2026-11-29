@@ -114,6 +114,8 @@ def test_the_exec_arguments_and_the_bind_table_are_exactly_these(rig):
         scratch_run + ":/code:ro",
         "--bind",
         data_src + ":/data/nm000104:ro",
+        "--bind",
+        "/etc/resolv.conf:/etc/resolv.conf:ro",  # the one host file: name resolution, read-only
         "--env",
         "OMP_NUM_THREADS=4",
         "--env",
@@ -137,7 +139,8 @@ def test_the_launcher_directory_is_never_in_the_arguments(rig):
         assert item != str(rig.out)
         assert not item.startswith(str(rig.out) + ":")
     sources = [b.split(":")[0] for i, b in enumerate(argv) if i and argv[i - 1] == "--bind"]
-    assert all(s.startswith((str(rig.out / "work"), str(rig.scratch))) for s in sources)
+    assert sources[-1] == "/etc/resolv.conf"  # the one host file, checked (test_resolv_bind.py)
+    assert all(s.startswith((str(rig.out / "work"), str(rig.scratch))) for s in sources[:-1])
 
 
 def test_gpus_add_nv_and_no_gpus_do_not(rig):

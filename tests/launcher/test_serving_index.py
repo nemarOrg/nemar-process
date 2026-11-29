@@ -80,7 +80,8 @@ def test_the_directory_is_bound_read_only_after_the_datasets_and_nowhere_else(ri
     assert (dest, mode) == ("/data/serving-index", "ro")
     assert source.startswith(str(rig.scratch))  # node-local scratch, never the archived directory
     assert str(rig.out) not in source
-    assert binds[-1] == index_binds[0]
+    # the last directory bind; only the host's resolver file follows it (test_resolv_bind.py)
+    assert binds[-2:] == [index_binds[0], "/etc/resolv.conf:/etc/resolv.conf:ro"]
 
 
 def test_a_specification_without_the_member_asks_nothing_and_binds_nothing(rig):

@@ -10,11 +10,13 @@ fallback engine's checks, its refusals and its record shape are tested, and no e
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
+import math
 import re
 import tomllib
-from importlib import metadata
+from importlib import import_module, metadata
 from pathlib import Path
 
 import numpy as np
@@ -150,6 +152,7 @@ def test_the_recipe_is_one_recipe_with_two_inputs_and_the_options_the_card_names
         "--ica-device": "auto",
         "--ica-threads": 1,
         "--ica-max-iter": 4000,
+        "--ica-parallel": "auto",
         "--time-budget-s": None,
         "--serving-index": None,
         "--serving-index-commit": None,
@@ -663,6 +666,228 @@ def test_a_degenerate_decomposition_fails_the_recording_with_the_engines_class_a
         "PamicaFitError",
     )
     assert not list(tmp_path.rglob("*"))
+
+
+def asr_that_bursts(monkeypatch, burst) -> None:
+    """eegprep's real ``clean_asr``, then ``burst`` applied to the data it returns: the fault of
+    eegprep's reconstruction, which on rare updates inverts a structurally zero singular value and
+    multiplies a span of its output by about 1e13. Nothing of the recipe is replaced, and the wrapper
+    keeps the real signature, which the recipe reads for the parameters it records."""
+    import eegprep
+
+    real = eegprep.clean_asr
+
+    @functools.wraps(real)
+    def bursting(eeg, *args, **kwargs):
+        repaired, state = real(eeg, *args, **kwargs)
+        repaired["data"] = burst(np.array(repaired["data"], dtype=np.float64))
+        return repaired, state
+
+    monkeypatch.setattr(eegprep, "clean_asr", bursting)
+
+
+def burst_span(data: np.ndarray, gain: float) -> np.ndarray:
+    """The data with 123 samples of the middle of the recording multiplied by ``gain`` (the span of
+    the burst measured on a real recording)."""
+    middle = data.shape[1] // 2
+    data[:, middle : middle + 123] *= gain
+    return data
+
+
+def test_an_asr_output_past_the_gain_limit_fails_asr_unstable_and_writes_nothing(
+    monkeypatch, tmp_path
+):
+    """ASR's output may not exceed ``ASR_GAIN_LIMIT`` times the largest absolute value of its input:
+    a burst of 1e13 ends the recording at ``asr`` with ``asr_unstable``, before anything reads it."""
+    asr_that_bursts(monkeypatch, lambda data: burst_span(data, 1e13))
+    (recording,) = io.discover(DATASET)
+    with pytest.raises(RecordingError) as raised, determinism.pinned_threads():
+        outputs.produce(recording, run_context(**TINY), tmp_path, cut_fixture(), profile="archive")
+    assert (raised.value.code, raised.value.step, raised.value.detail) == (
+        "step_failed",
+        "asr",
+        "asr_unstable",
+    )
+    assert not list(tmp_path.rglob("*"))
+
+
+def test_an_asr_output_that_is_not_finite_fails_asr_unstable(monkeypatch, tmp_path):
+    def poisoned(data: np.ndarray) -> np.ndarray:
+        data[0, data.shape[1] // 2] = np.nan
+        return data
+
+    asr_that_bursts(monkeypatch, poisoned)
+    (recording,) = io.discover(DATASET)
+    with pytest.raises(RecordingError) as raised, determinism.pinned_threads():
+        outputs.produce(recording, run_context(**TINY), tmp_path, cut_fixture(), profile="archive")
+    assert (raised.value.step, raised.value.detail) == ("asr", "asr_unstable")
+
+
+def test_the_asr_gain_limit_is_a_thousand_times_the_inputs_largest_absolute_value():
+    """The bound itself: an output of exactly the limit passes, the next float above it fails, and
+    the sign of the largest value does not matter."""
+    assert steps.ASR_GAIN_LIMIT == 1000
+    before = np.array([[1.0, -4.0, 2.0], [3.0, 0.5, -1.0]])
+    pipeline.check_asr_output(before, before * steps.ASR_GAIN_LIMIT)
+    over = before * steps.ASR_GAIN_LIMIT
+    over[1, 2] = -np.nextafter(4.0 * steps.ASR_GAIN_LIMIT, np.inf)
+    with pytest.raises(RecordingError) as raised:
+        pipeline.check_asr_output(before, over)
+    assert (raised.value.code, raised.value.step, raised.value.detail) == (
+        "step_failed",
+        "asr",
+        "asr_unstable",
+    )
+    infinite = before.copy()
+    infinite[0, 0] = np.inf
+    with pytest.raises(RecordingError):
+        pipeline.check_asr_output(before, infinite)
+
+
+# The 2-norm of one update's reconstruction matrix: at most 16.5 on the 232 sound recordings of the
+# measurement behind ASR_GAIN_LIMIT, and about 1e13 where an update inverted a rejected row.
+MAX_RECONSTRUCTION_NORM = 100.0
+
+
+def one_direction_bursts(seed: int = 4) -> dict:
+    """27 channels, 120 s at 250 Hz: white noise through a mixing whose singular values spread by
+    15, as a real recording's channels do, and 40 bursts of 0.4 s, each along one random direction,
+    so that each burst's updates make ASR reject that direction and keep the other 26.
+
+    The scale puts the largest singular value of ASR's calibrated mixing matrix near 29.7, under 32,
+    the top of its power of two, where pinv's cutoff (27 times the spacing of floats there) is
+    smallest beside it."""
+    from eegprep import eeg_emptyset
+
+    channels, srate, seconds = 27, 250.0, 120.0
+    rng = np.random.default_rng(seed)
+    samples = int(srate * seconds)
+    left, _ = np.linalg.qr(rng.standard_normal((channels, channels)))
+    right, _ = np.linalg.qr(rng.standard_normal((channels, channels)))
+    mixing = (left * np.geomspace(15.0, 1.0, channels)) @ right.T
+    data = mixing @ rng.standard_normal((channels, samples))
+    length = int(0.4 * srate)
+    for _ in range(40):
+        start = int(rng.integers(int(10 * srate), samples - int(2 * srate)))
+        direction = rng.standard_normal(channels)
+        direction /= np.linalg.norm(direction)
+        data[:, start : start + length] += (
+            120.0 * direction[:, None] * rng.standard_normal(length)[None, :]
+        )
+    eeg = eeg_emptyset()
+    eeg.update(
+        data=0.92 * data,
+        nbchan=channels,
+        pnts=samples,
+        trials=1,
+        srate=srate,
+        xmin=0.0,
+        xmax=(samples - 1) / srate,
+        chanlocs=[{"labels": "E{}".format(number), "type": "EEG"} for number in range(1, 28)],
+    )
+    return eeg
+
+
+def test_an_update_whose_rejected_row_pinv_would_invert_stays_bounded_through_the_recipes_asr(
+    monkeypatch,
+):
+    """The fault the measurement behind ASR_GAIN_LIMIT found, on synthetic data: an ASR update that
+    keeps C - 1 directions builds ``keep .* (V' * M)`` with one zero row, whose singular value is 0 in
+    exact arithmetic; where the LAPACK computes it above pinv's cutoff, ``max(m, n) * eps(s_max)``,
+    eegprep up to 871bc7f8 inverted it, that update's reconstruction reached about 1e13, and the
+    recipe's ASR call failed ``asr_unstable``. From sccn/eegprep#832 eegprep inverts the kept rows
+    alone, so every update stays bounded and the call returns. Each update is observed as eegprep's ASR
+    makes it, and nothing it computes is changed. Where no update can invert a zero row (a LAPACK that
+    computes such a value well under the cutoff, as Apple's Accelerate does), the case cannot arise
+    and the test is skipped with that reason; with the OpenBLAS of NumPy's macOS arm64 wheel, 20
+    updates of this recording can."""
+    asr_process = import_module("eegprep.plugins.clean_rawdata.asr_process")
+    real = asr_process.asr_subspace_reconstruction
+    updates = []
+
+    def observed(mixing, basis, keep):
+        reconstruction = real(mixing, basis, keep)
+        updates.append(
+            (np.array(mixing), np.array(basis), np.array(keep, dtype=bool), reconstruction)
+        )
+        return reconstruction
+
+    monkeypatch.setattr(asr_process, "asr_subspace_reconstruction", observed)
+    eeg = one_direction_bursts()
+    repaired, _ = pipeline.asr_repair(eeg)
+
+    channels = eeg["nbchan"]
+    largest_ratio = 0.0
+    inverted = 0
+    for mixing, basis, keep, _ in updates:
+        if np.count_nonzero(keep) != channels - 1:
+            continue
+        masked = (basis.T @ mixing) * keep[:, None]
+        singular = np.linalg.svd(masked, full_matrices=False)[1]  # the call inside eegprep's pinv
+        cutoff = max(masked.shape) * np.spacing(singular[0])
+        largest_ratio = max(largest_ratio, singular[-1] / cutoff)
+        inverted += singular[-1] > cutoff
+    if not inverted:
+        pytest.skip(
+            "this NumPy's LAPACK computes every zero row's singular value at or under pinv's cutoff "
+            "(at most {:.2f} of it), so no update here can invert one".format(largest_ratio)
+        )
+    norms = [np.linalg.norm(reconstruction, 2) for *_, reconstruction in updates]
+    assert max(norms) < MAX_RECONSTRUCTION_NORM, (inverted, max(norms))
+    assert np.all(np.isfinite(repaired["data"]))
+
+
+def test_a_decomposition_with_fewer_components_than_the_rank_fails_rank_collapsed_not_valueerror(
+    monkeypatch, tmp_path
+):
+    """The other half of what a real recording showed: an ASR output whose burst dominates the
+    covariance (an eigen-spread far past 1e12) leaves the decomposition input of numerical rank 1,
+    pAMICA keeps one component (its numerical rank, correct for that input), and the recipe asked
+    for six. The recording ends at ``ica`` with ``rank_collapsed`` and not with ``eeg_pvaf``'s
+    ``ValueError``. The ASR guard is lifted so the input reaches the fit, as it would for any
+    collapse that ASR's gain does not explain."""
+    monkeypatch.setattr(steps, "ASR_GAIN_LIMIT", math.inf)
+    direction = np.random.default_rng(7).standard_normal(len(CUT_CHANNELS) - 1)
+
+    def collapsing(data: np.ndarray) -> np.ndarray:
+        middle = data.shape[1] // 2
+        data[:, middle : middle + 123] += 1e15 * direction[:, None]
+        return data
+
+    asr_that_bursts(monkeypatch, collapsing)
+    (recording,) = io.discover(DATASET)
+    with pytest.raises(RecordingError) as raised, determinism.pinned_threads():
+        outputs.produce(recording, run_context(**TINY), tmp_path, cut_fixture(), profile="archive")
+    assert (raised.value.code, raised.value.step, raised.value.detail) == (
+        "step_failed",
+        "ica",
+        "rank_collapsed",
+    )
+    assert not list(tmp_path.rglob("*"))
+
+
+def test_a_sound_recording_passes_the_guards_and_gives_the_product_of_the_asr_guard_lifted(
+    tiny, tmp_path, monkeypatch
+):
+    """The guards read the data and change nothing: the tiny recording passes both, and run again
+    with the ASR limit lifted it gives the same files byte for byte. This compares the guard at its
+    default with the guard disabled, not with the code before the guards. The record aside, whose execution times and engine
+    stamp's thread pools (the first run of a process stamps none, as torch's OpenMP is not loaded yet)
+    differ between any two runs; with those removed it is the same too."""
+    directory, fit, _, _ = tiny
+    assert fit.rank == len(np.atleast_2d(fit.eeg["icaweights"]))
+    monkeypatch.setattr(steps, "ASR_GAIN_LIMIT", math.inf)
+    tiny_run(tmp_path)
+    written = sorted(p.relative_to(directory) for p in directory.rglob("*") if p.is_file())
+    assert written == sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file())
+    volatile = re.compile(
+        rb'"(executionDate|executionDateTime)": "[^"]*"|"threadpools": \[[^\]]*\]'
+    )
+    for name in written:
+        first, second = (directory / name).read_bytes(), (tmp_path / name).read_bytes()
+        if name.name.endswith("_signalJourney.json"):
+            first, second = volatile.sub(b"", first), volatile.sub(b"", second)
+        assert first == second, name
 
 
 def test_a_recording_with_too_few_channels_for_a_decomposition_is_skipped_not_failed(tmp_path):
@@ -1305,6 +1530,16 @@ def test_the_dataset_record_states_the_run_and_the_recordings_per_device(cli, tm
         "device_requested": "auto",
         "threads": 1,
         "max_iter": 5,
+        # on the CPU auto runs one recording at a time, and reads no header for the rule
+        "parallel": {
+            "requested": "auto",
+            "width": 1,
+            "k": 5,
+            "allocator_limit_mb": None,
+            "context_mib": 494,
+            "r_bound": None,
+            "r_mib": None,
+        },
     }
     record = json.loads((tmp_path / "o" / "desc-nemarica_signalJourney.json").read_text("utf-8"))
     assert [s["stepId"] for s in record["processingSteps"]][-4:] == list(steps.STEP_ORDER)

@@ -160,6 +160,7 @@ def main() -> int:
     if resolution.device == "cuda":
         import torch
 
+        torch.cuda.init()  # torch 2.12 refuses the reset below on a device not yet initialized
         torch.cuda.reset_peak_memory_stats(0)
     with determinism.pinned_threads(settings.threads), iteration_clock() as marks:
         began = time.perf_counter()

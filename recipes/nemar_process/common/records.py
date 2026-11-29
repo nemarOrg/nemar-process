@@ -224,15 +224,23 @@ def add_extras(nemar: dict[str, Any], extra: Mapping[str, Any] | None) -> None:
         nemar[name] = value
 
 
+# The run facts of ``extensions.nemar.ica`` that depend on how many recordings the job decomposed at
+# once (docs/recipes.md, "Recordings at once"): the width the recording started under, and the
+# allocator limit of its fit, which is the job's cap at width one and the fit's share of it above.
+WIDTH_FACTS = ("parallel_width", "gpu_allocator_limit_mb")
+
+
 def content_sha256(record: Mapping[str, Any]) -> str:
-    """The SHA-256 of a record's content with the clock and the run id left out.
+    """The SHA-256 of a record's content with the clock, the run id and the width facts left out.
 
     A record holds the time it was written and the id of the run (``executionDate``, every
-    ``executionDateTime``, ``extensions.nemar.run_id``, and the report's start and finish), which
-    are the only things that differ between two runs of the same recipe on the same data. Hashing
-    what is left gives a record an identity that two such runs share, so the recordings table, which
-    carries it, is byte-identical between them. It is not the hash of the file's bytes: the
-    launcher's manifest holds that.
+    ``executionDateTime``, ``extensions.nemar.run_id``, and the report's start and finish), and a
+    ``nemar-ica`` record the facts that depend on how many recordings its job decomposed at once
+    (``WIDTH_FACTS`` under ``extensions.nemar.ica``). Those are the only things that differ between
+    two runs of the same recipe on the same data and the same device, one at a time or several at
+    once. Hashing what is left gives a record an identity that such runs share, so the recordings
+    table, which carries it, is byte-identical between them. It is not the hash of the file's bytes:
+    the launcher's manifest holds that.
     """
     stripped = copy.deepcopy(dict(record))
     stripped.get("pipelineInfo", {}).pop("executionDate", None)
@@ -242,6 +250,10 @@ def content_sha256(record: Mapping[str, Any]) -> str:
     nemar.pop("run_id", None)
     for key in ("started_utc", "finished_utc"):
         nemar.get("report", {}).pop(key, None)
+    ica = nemar.get("ica")
+    if isinstance(ica, dict):
+        for key in WIDTH_FACTS:
+            ica.pop(key, None)
     return hashlib.sha256(canonical_json(stripped).encode("utf-8")).hexdigest()
 
 

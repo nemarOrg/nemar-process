@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-from nemar_launch import fence
+from nemar_launch import fence, run
 from server import Response, StandinServer
 
 COSIGN_VERSION = ["cosign", "version", "--json"]
@@ -322,13 +322,84 @@ def test_an_apptainer_uri_option_or_another_image_is_refused_while_closed(argv):
             "curl",
             "https://doi.org/x",
         ],
-        ["apptainer", "exec", "--bind", "/a:/data/x:ro", "--nv", "image.sif", "python", "-c", "x"],
+        [
+            "apptainer",
+            "exec",
+            "--bind",
+            "<dir>:/data/x:ro",
+            "--nv",
+            "image.sif",
+            "python",
+            "-c",
+            "x",
+        ],
         ["apptainer", "--version"],
     ],
 )
-def test_the_jobs_own_arguments_are_free_text(argv):
+def test_the_jobs_own_arguments_are_free_text(argv, tmp_path):
+    argv = [a.replace("<dir>", str(tmp_path)) for a in argv]  # a bind source is a real directory
     assert fence.runtime_verb_allowed(argv, "image.sif")
     assert fence.runtime_verb_allowed(argv)  # no image pinned: any path, never a URI
+
+
+# ---- the bind sources: real directories, and the one resolver file -------------------------------------
+
+
+def exec_with_binds(*values: str) -> list[str]:
+    argv = ["apptainer", "exec", "--containall"]
+    for value in values:
+        argv += ["--bind", value]
+    return [*argv, "image.sif", "python"]
+
+
+def test_the_fence_and_the_launcher_name_the_same_resolver_bind():
+    assert fence.RESOLV_BIND == "/etc/resolv.conf:/etc/resolv.conf:ro"
+    assert run.Bind(run.RESOLV_CONF, run.RESOLV_CONF, True).argument() == fence.RESOLV_BIND
+
+
+def test_directory_binds_and_the_resolver_file_bind_pass_a_closed_fence(fenced, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    argv = exec_with_binds(
+        "{}:/work".format(work), "{}:/data/x:ro".format(tmp_path), fence.RESOLV_BIND
+    )
+    assert fence.runtime_verb_allowed(argv, "image.sif")
+    path = program(tmp_path, "apptainer")
+    with fenced.run():
+        assert starts([path, *argv[1:]])
+    assert fenced.refusals == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "<file>:/data/x:ro",  # any other file bind
+        "<file>:/etc/resolv.conf:ro",  # another file at the resolver's place
+        "/etc/resolv.conf:/etc/resolv.conf",  # the resolver, writable
+        "/etc/resolv.conf:/etc/other:ro",  # the resolver, elsewhere
+        "<link>:/data/x:ro",  # a link to a directory
+        "<missing>:/data/x:ro",
+        "<dir>:/data/x:ro,<file>:/data/y:ro",  # a second bind hidden in the value
+        "<dir>:/data/x,<file>",  # a second bind of a host file at its own path, after a comma
+        "<dir>:/data/x:rw",
+    ],
+)
+def test_any_other_file_bind_or_a_link_is_refused_while_closed(fenced, tmp_path, value):
+    directory = tmp_path / "dir"
+    directory.mkdir()
+    file = tmp_path / "file"
+    file.write_text("x", encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(directory)
+    for name, path in (("dir", directory), ("file", file), ("link", link)):
+        value = value.replace("<{}>".format(name), str(path))
+    value = value.replace("<missing>", str(tmp_path / "missing"))
+    argv = exec_with_binds("{}:/work".format(directory), value)
+    assert not fence.runtime_verb_allowed(argv, "image.sif")
+    path = program(tmp_path, "apptainer")
+    with fenced.run():
+        assert not starts([path, *argv[1:]])
+    assert fenced.refusals == ["process_refused"]
 
 
 def test_the_window_still_allows_the_exact_pull_with_its_uri(fenced, tmp_path):
