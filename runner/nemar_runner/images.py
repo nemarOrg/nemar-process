@@ -322,11 +322,10 @@ def first_sif(sif_root: str) -> str | None:
 
 # Why a probe said no, one word each (the `limits_probe_failed` log line, and doctor's note):
 PROBE_NOT_RUN = "not_run"  # the runtime could not be started, or timed out
-PROBE_NO_SHELL = "no_shell"  # the runtime failed and said the image has no /bin/sh to run
+PROBE_NO_SHELL = "no_shell"  # the runtime failed and said the image's /bin/sh is missing
 PROBE_EXIT = "runtime_failed"  # the runtime exited non-zero for another reason
-PROBE_NO_OUTPUT = (
-    "no_output"  # exit 0 and no number: no `cat`, or the container's group not visible
-)
+# exit 0 and no number: no `cat`, or the container's group not visible
+PROBE_NO_OUTPUT = "no_output"
 PROBE_NOT_LIMITED = "not_limited"  # numbers, but the lowest is not the 64 MiB asked for
 
 
@@ -360,11 +359,19 @@ def run_probe(binary: str, sif: str, tuning: Tuning, home: str) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return PROBE_NOT_RUN
     if done.returncode != 0:
-        said = done.stderr.decode("utf-8", "replace")
-        return PROBE_NO_SHELL if "/bin/sh" in said else PROBE_EXIT
+        return PROBE_NO_SHELL if _shell_missing(done.stderr) else PROBE_EXIT
     if limit_applied(done.stdout):
         return None
     return PROBE_NOT_LIMITED if _numbers(done.stdout) else PROBE_NO_OUTPUT
+
+
+def _shell_missing(stderr: bytes) -> bool:
+    """Whether the runtime's error says `/bin/sh` is missing: a line naming it together with "no such
+    file" or "not found" (case-insensitive). A line that only echoes the command is not enough."""
+    for line in stderr.decode("utf-8", "replace").lower().splitlines():
+        if "/bin/sh" in line and ("no such file" in line or "not found" in line):
+            return True
+    return False
 
 
 def _numbers(output: bytes) -> list[int]:
@@ -387,7 +394,8 @@ class Limits:
     (`limits_probe_failed`). A yes holds only while the cgroup environment the probe was given
     (`containers.cgroup_environment`: the checked runtime directory and the session bus) is unchanged:
     it is re-read at each launch, and when it differs the launch runs unenforced
-    (`limits_environment_changed`) and the next launch probes again.
+    (`limits_environment_changed`) and the next launch probes again. A no is re-probed at once when
+    that environment differs from the one it was probed with (the bus appeared after start).
     """
 
     def __init__(self, config: Config, tuning: Tuning, log: Log) -> None:
@@ -405,11 +413,14 @@ class Limits:
             return False
         with self._lock:
             now = containers.cgroup_environment()
-            if self._answer is True and now != self._probed_with:
-                # the runtime directory or the bus went away (or changed) after the yes: not proven now
-                self._log.warn("limits_environment_changed")
+            if self._answer is not None and now != self._probed_with:
+                # the runtime directory or the bus changed since the answer: after a yes, not proven
+                # for this launch (the next one probes again); after a no, probe again now
+                self._log.warn("limits_environment_changed", was=self._answer)
+                was = self._answer
                 self._answer = None
-                return False
+                if was:
+                    return False
             if self._answer is None:
                 binary = runtime_binary(self._config, self._tuning)
                 why = (

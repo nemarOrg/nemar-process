@@ -309,6 +309,9 @@ def test_doctors_limits_line_says_why(tmp_path, runtime_dir):
             images.PROBE_NO_SHELL,
         ),
         ("255", "", "FATAL: cannot use cgroups\n", images.PROBE_EXIT),
+        ("255", "", "/bin/sh: 1: Syntax error: end of file unexpected\n", images.PROBE_EXIT),
+        ("255", "", "running /bin/sh -c ...\nFATAL: cannot use cgroups\n", images.PROBE_EXIT),
+        ("255", "", "/bin/sh: Not Found\n", images.PROBE_NO_SHELL),
         ("0", "", None, images.PROBE_NO_OUTPUT),
         ("0", "max\nmax", None, images.PROBE_NO_OUTPUT),
         ("0", "134217728", None, images.PROBE_NOT_LIMITED),
@@ -367,6 +370,23 @@ def test_a_yes_does_not_outlive_the_bus_it_was_proven_with(limits_rig, runtime_d
     try:
         assert limits.proven("/x.sif", "/h") is True  # the next launch probes again
         assert probes(rig) == 2
+    finally:
+        held.close()
+
+
+def test_a_no_is_probed_again_once_the_bus_appears(limits_rig, runtime_dir):
+    rig = limits_rig
+    limits = images.Limits(rig.config, rig.tuning, rig.log)
+    (rig.bin / "exec.memory_max").write_text("max\n")  # no bus yet: the limit is not applied
+    assert limits.proven("/x.sif", "/h") is False
+    assert limits.proven("/x.sif", "/h") is False
+    assert probes(rig) == 1  # a no in an unchanged environment is not probed again
+    (rig.bin / "exec.memory_max").unlink()  # with the bus, the runtime applies it
+    held = bind_socket(runtime_dir / "bus")
+    try:
+        assert limits.proven("/x.sif", "/h") is True  # this very launch probes again
+        assert probes(rig) == 2
+        assert rig.events("limits_environment_changed")[0]["was"] is False
     finally:
         held.close()
 
