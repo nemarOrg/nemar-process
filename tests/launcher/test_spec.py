@@ -471,25 +471,33 @@ def test_a_provenance_without_a_device_still_validates():
     assert holds(PROVENANCE, "provenance")
 
 
+def cuda(index: int = 1, memory_mb: int = 12288) -> dict:
+    return Device("cuda", "gpu_idle", "GPU-0", index, memory_mb).record()
+
+
+# Each refused device beside its twin, the same device without the one bad change, which passes: the
+# refusal is then the device branch's own rule, not a schema that refuses any device at all.
 @pytest.mark.parametrize(
-    "device",
+    ("good", "bad"),
     [
-        dict(CUDA_RECORD, gpu_id="GPU-0"),  # an unknown key: the identifier the record leaves out
-        dict(CPU_RECORD, surprise=1),
-        dict(CUDA_RECORD, reason="gpu_busy"),  # a cpu reason on a cuda decision
-        dict(CPU_RECORD, reason="gpu_idle"),  # the cuda reason on a cpu decision
-        dict(CPU_RECORD, gpu_index=0),
-        dict(CPU_RECORD, memory_mb=1024),
-        dict(CUDA_RECORD, gpu_index=None),
-        dict(CUDA_RECORD, gpu_index=1000),
-        dict(CUDA_RECORD, memory_mb=0),
-        dict(CUDA_RECORD, memory_mb=1_000_000_000),
-        dict(CUDA_RECORD, device="gpu"),
-        {k: v for k, v in CUDA_RECORD.items() if k != "memory_mb"},
+        (CUDA_RECORD, dict(CUDA_RECORD, gpu_id="GPU-0")),  # the identifier the record leaves out
+        (CPU_RECORD, dict(CPU_RECORD, surprise=1)),
+        (CUDA_RECORD, dict(CUDA_RECORD, reason="gpu_busy")),  # a cpu reason on a cuda decision
+        (CPU_RECORD, dict(CPU_RECORD, reason="gpu_idle")),  # the cuda reason on a cpu decision
+        (CPU_RECORD, dict(CPU_RECORD, gpu_index=0)),
+        (CPU_RECORD, dict(CPU_RECORD, memory_mb=1024)),
+        (cuda(index=0), dict(cuda(index=0), gpu_index=None)),
+        (cuda(index=999), cuda(index=1000)),
+        (cuda(index=0), cuda(index=-1)),
+        (cuda(memory_mb=1), cuda(memory_mb=0)),
+        (cuda(memory_mb=999_999_999), cuda(memory_mb=1_000_000_000)),
+        (CUDA_RECORD, dict(CUDA_RECORD, device="gpu")),
+        (CUDA_RECORD, {k: v for k, v in CUDA_RECORD.items() if k != "memory_mb"}),
     ],
 )
-def test_a_provenance_with_an_invalid_device_is_refused(device):
-    assert not holds(dict(PROVENANCE, device=device), "provenance")
+def test_a_provenance_with_an_invalid_device_is_refused(good, bad):
+    assert holds(dict(PROVENANCE, device=good), "provenance")
+    assert not holds(dict(PROVENANCE, device=bad), "provenance")
 
 
 def test_the_result_document_ties_each_code_to_its_exit_number():
