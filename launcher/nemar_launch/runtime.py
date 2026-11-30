@@ -121,6 +121,7 @@ from .codes import (
 )
 from .provenance import Log, image_missing, pull_failure
 from .run import (
+    ENV_RUNTIME_DIR,
     TERM_GRACE_SECONDS,
     Bind,
     check_bind_sources,
@@ -128,6 +129,7 @@ from .run import (
     entry_argv,
     runtime_environment,
 )
+from .run import private_dir as _private_dir
 from .settings import Device, Limits, check_device
 
 APPTAINER = "apptainer"
@@ -165,7 +167,6 @@ PREVENTION_HOOKS = "hooks.d"
 DEFAULT_MOUNTS_FILE = "/dev/null"
 ENV_CONTAINERS_CONF = "CONTAINERS_CONF"
 ENV_HOME = "HOME"
-ENV_RUNTIME_DIR = "XDG_RUNTIME_DIR"
 # How long Podman may take to create and to initialize a container whose image is present, and the
 # most the launcher reads of `container inspect` and of the OCI configuration (`config.json`).
 CREATE_SECONDS = 120
@@ -244,21 +245,6 @@ class Prevention(NamedTuple):
 
 def _podman_refused(why: str) -> Failure:
     return _refused("runtime_unusable", why)
-
-
-def _private_dir(path: str) -> bool:
-    """An absolute path to a directory (not a link) the user owns with mode 0700."""
-    if not os.path.isabs(path):
-        return False
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    return (
-        stat.S_ISDIR(info.st_mode)
-        and info.st_uid == os.getuid()
-        and stat.S_IMODE(info.st_mode) == 0o700
-    )
 
 
 def user_runtime_dir(env: Env) -> str | None:
@@ -387,7 +373,8 @@ class Engine(NamedTuple):
     def environment(self, env: Env) -> dict[bytes, bytes]:
         """The engine process's environment: ``run.runtime_environment``'s allowlist; for Podman,
         checked right before the call (``check_prevention``), with ``HOME``, ``XDG_RUNTIME_DIR`` and
-        ``CONTAINERS_CONF`` set from the prevention and nothing else added."""
+        ``CONTAINERS_CONF`` set from the prevention and nothing else added (the allowlist's
+        ``DBUS_SESSION_BUS_ADDRESS`` is derived from the same checked ``XDG_RUNTIME_DIR``)."""
         environment = runtime_environment(env)
         prevention = self._prevention()
         if prevention is not None:

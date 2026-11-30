@@ -98,7 +98,8 @@ _CUDA_VALUE = re.compile(r"[A-Za-z0-9,:_.-]{1,128}")
 # What Python runs inside the image for `runtime: python`. The image provides it on its PATH.
 IMAGE_PYTHON = "python"
 # The host variables the container runtime process is given. Nothing else of the launcher's
-# environment reaches it (in particular no *ENV_* or *_BIND variable that would be passed on).
+# environment reaches it (in particular no *ENV_* or *_BIND variable that would be passed on), except
+# ``DBUS_SESSION_BUS_ADDRESS``, derived from ``XDG_RUNTIME_DIR`` (``session_bus_address``).
 HOST_PASSTHROUGH = (
     "PATH",
     "HOME",
@@ -110,6 +111,11 @@ HOST_PASSTHROUGH = (
     "TMPDIR",
     "XDG_RUNTIME_DIR",
 )
+ENV_RUNTIME_DIR = "XDG_RUNTIME_DIR"
+# Never passed through: derived from the checked ``XDG_RUNTIME_DIR`` (``session_bus_address``).
+ENV_SESSION_BUS = "DBUS_SESSION_BUS_ADDRESS"
+# The bytes a D-Bus address may carry unescaped (a subset of the specification's optional set).
+_BUS_PATH = re.compile(r"[-0-9A-Za-z_/.]+")
 RUNTIME_BINARIES = ("apptainer", "singularity")
 _LOG_LIMIT = 100
 
@@ -184,14 +190,55 @@ def runtime_version(
     return "".join(c for c in text if " " <= c <= "~")[:128] or "unknown"
 
 
+def private_dir(path: str) -> bool:
+    """An absolute path to a directory (not a link) the user owns with mode 0700."""
+    if not os.path.isabs(path):
+        return False
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and stat.S_IMODE(info.st_mode) == 0o700
+    )
+
+
+def session_bus_address(env: Env) -> str | None:
+    """``unix:path=<XDG_RUNTIME_DIR>/bus`` when ``XDG_RUNTIME_DIR`` is a directory (not a link) the user
+    owns with mode 0700 and ``bus`` in it is a socket (not a link) the user owns, else None. Rootless
+    Apptainer (and Podman) apply ``--memory`` and ``--cpus`` under cgroup v2 through the user's systemd
+    instance, reached over this bus. The value is derived, never read: an inherited
+    ``DBUS_SESSION_BUS_ADDRESS`` is ignored, and a path a D-Bus address would need escaped is refused."""
+    runtime_dir = env.get(ENV_RUNTIME_DIR)
+    if not runtime_dir or not private_dir(runtime_dir):
+        return None
+    path = os.path.join(runtime_dir, "bus")
+    if _BUS_PATH.fullmatch(path) is None:
+        return None
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        return None
+    return "unix:path=" + path
+
+
 def runtime_environment(env: Env) -> dict[bytes, bytes]:
-    """The environment of the runtime PROCESS: a short allowlist of host variables, nothing else."""
+    """The environment of the runtime PROCESS: a short allowlist of host variables, and
+    ``DBUS_SESSION_BUS_ADDRESS`` only as ``session_bus_address`` derives it; nothing else."""
     mapping = env.mapping()
-    return {
+    environment = {
         name.encode(): mapping[name.encode()]
         for name in HOST_PASSTHROUGH
         if name.encode() in mapping
     }
+    bus = session_bus_address(env)
+    if bus is not None:
+        environment[ENV_SESSION_BUS.encode()] = bus.encode()
+    return environment
 
 
 # ---- the command line -----------------------------------------------------------------------------
