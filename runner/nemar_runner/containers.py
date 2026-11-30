@@ -82,6 +82,44 @@ def user_runtime_dir(environ: Mapping[str, str] | None = None) -> str | None:
     return value
 
 
+# The bytes a D-Bus address may carry unescaped (a subset of the specification's optional set).
+_BUS_PATH = re.compile(r"[-0-9A-Za-z_/.]+")
+
+
+def session_bus_address(runtime_dir: str | None) -> str | None:
+    """`unix:path=<runtime_dir>/bus` when `runtime_dir` (a checked `user_runtime_dir`) holds a `bus`
+    that is a socket (not a link) the user owns, else None. Derived, never read: an inherited
+    `DBUS_SESSION_BUS_ADDRESS` is ignored, and a path a D-Bus address would need escaped is refused.
+    The launcher's `run.session_bus_address` is the same rule."""
+    if runtime_dir is None:
+        return None
+    path = os.path.join(runtime_dir, "bus")
+    if _BUS_PATH.fullmatch(path) is None:
+        return None
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        return None
+    return "unix:path=" + path
+
+
+def cgroup_environment(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """What rootless Apptainer needs to apply `--memory` and `--cpus` under cgroup v2, through the
+    user's systemd instance over the session bus: the user's checked `XDG_RUNTIME_DIR`
+    (`user_runtime_dir`) and, when its `bus` is the user's socket, `DBUS_SESSION_BUS_ADDRESS`
+    (`session_bus_address`). Empty without a usable runtime directory."""
+    runtime_dir = user_runtime_dir(environ)
+    if runtime_dir is None:
+        return {}
+    env = {"XDG_RUNTIME_DIR": runtime_dir}
+    bus = session_bus_address(runtime_dir)
+    if bus is not None:
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus
+    return env
+
+
 def _owned(path: str, kind: int) -> os.stat_result | None:
     try:
         info = os.lstat(path)

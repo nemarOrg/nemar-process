@@ -30,8 +30,8 @@ from .logs import Log
 
 SIF_REPOSITORY = "oras://ghcr.io/nemarorg/nemar-python-sif"
 
-# The command the runner uses to prove cgroup delegation (docs/runner.md): a container that is given
-# a memory and a CPU limit and does nothing.
+# The flags of the command the runner uses to prove cgroup delegation (docs/runner.md): a container
+# that is given a memory and a CPU limit and prints the memory limits it is under (PROBE_COMMAND).
 # The same isolation the launcher gives a job (`--containall --cleanenv --no-home --no-mount
 # bind-paths`), so the image never runs with the host's home directory or environment.
 PROBE_FLAGS = (
@@ -45,6 +45,18 @@ PROBE_FLAGS = (
     "--cpus",
     "1",
 )
+
+PROBE_MEMORY_BYTES = 64 * 1024 * 1024
+# What the probe container runs (with `/bin/sh -c`): every `memory.max` from its own control group up
+# to the top of the hierarchy, then the namespace root's (a container in a control group namespace of
+# its own sees its group there). The limit is proven applied only when the lowest number printed is
+# 64 MiB: an exit status of 0 is not enough, since the runtime can carry on without its control group.
+PROBE_SCRIPT = (
+    'p=; while IFS= read -r l; do case "$l" in 0::*) p="${l#0::}";; esac; done </proc/self/cgroup; '
+    'while [ -n "$p" ] && [ "$p" != / ]; do cat "/sys/fs/cgroup$p/memory.max" 2>/dev/null; '
+    'p="${p%/*}"; done; cat /sys/fs/cgroup/memory.max 2>/dev/null; exit 0'
+)
+PROBE_COMMAND = ("/bin/sh", "-c", PROBE_SCRIPT)
 
 
 class ImageError(Exception):
@@ -307,10 +319,17 @@ def first_sif(sif_root: str) -> str | None:
 
 
 def probe_limits(binary: str, sif: str, tuning: Tuning, home: str) -> bool:
-    """Whether `<runtime> exec <isolation flags> --memory 64M --cpus 1 <sif> true` works for this user: the proof that
-    cgroup delegation lets the runtime apply a job's limits, and so that `NEMAR_ENFORCE_LIMITS=1`
-    is honest."""
-    argv = [binary, "exec", *PROBE_FLAGS, sif, "true"]
+    """Whether `<runtime> exec <isolation flags> --memory 64M --cpus 1 <sif> /bin/sh -c <PROBE_SCRIPT>`
+    exits 0 AND the container reports a memory limit of exactly 64 MiB (`limit_applied`): the proof
+    that cgroup delegation lets the runtime apply a job's limits, and so that
+    `NEMAR_ENFORCE_LIMITS=1` is honest. The environment is `PATH`, `LANG`, `HOME` and
+    `containers.cgroup_environment()`: the user's checked `XDG_RUNTIME_DIR` and the session bus
+    derived from it, over which rootless Apptainer reaches the user's systemd instance."""
+    from . import containers  # it imports this module
+
+    argv = [binary, "exec", *PROBE_FLAGS, sif, *PROBE_COMMAND]
+    env = {"PATH": tuning.launch_path, "LANG": "C.UTF-8", "HOME": home}
+    env.update(containers.cgroup_environment())
     try:
         done = subprocess.run(
             argv,
@@ -319,11 +338,19 @@ def probe_limits(binary: str, sif: str, tuning: Tuning, home: str) -> bool:
             check=False,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
-            env={"PATH": tuning.launch_path, "LANG": "C.UTF-8", "HOME": home},
+            env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return False
-    return done.returncode == 0
+    return done.returncode == 0 and limit_applied(done.stdout)
+
+
+def limit_applied(output: bytes) -> bool:
+    """Whether the probe's output (one `memory.max` value a line) shows the 64 MiB limit applied: the
+    lowest number in it is exactly `PROBE_MEMORY_BYTES`. `max` lines (no limit) are not numbers, and
+    an output with no number at all is no."""
+    numbers = [int(line) for line in output.decode("ascii", "replace").split() if line.isdigit()]
+    return bool(numbers) and min(numbers) == PROBE_MEMORY_BYTES
 
 
 class Limits:
