@@ -116,6 +116,8 @@ ENV_RUNTIME_DIR = "XDG_RUNTIME_DIR"
 ENV_SESSION_BUS = "DBUS_SESSION_BUS_ADDRESS"
 # The bytes a D-Bus address may carry unescaped (a subset of the specification's optional set).
 _BUS_PATH = re.compile(r"[-0-9A-Za-z_/.]+")
+# The runtimes that reach the user's systemd instance over the session bus (None: Apptainer, unset).
+_BUS_RUNTIMES = (None, "apptainer", "podman")
 RUNTIME_BINARIES = ("apptainer", "singularity")
 _LOG_LIMIT = 100
 
@@ -227,15 +229,17 @@ def session_bus_address(env: Env) -> str | None:
 
 
 def runtime_environment(env: Env) -> dict[bytes, bytes]:
-    """The environment of the runtime PROCESS: a short allowlist of host variables, and
-    ``DBUS_SESSION_BUS_ADDRESS`` only as ``session_bus_address`` derives it; nothing else."""
+    """The environment of the runtime PROCESS: a short allowlist of host variables, and, under
+    Apptainer and Podman (``NEMAR_CONTAINER_RUNTIME`` unset, ``apptainer`` or ``podman``; never Docker,
+    whose daemon applies the limits), ``DBUS_SESSION_BUS_ADDRESS`` only as ``session_bus_address``
+    derives it; nothing else."""
     mapping = env.mapping()
     environment = {
         name.encode(): mapping[name.encode()]
         for name in HOST_PASSTHROUGH
         if name.encode() in mapping
     }
-    bus = session_bus_address(env)
+    bus = session_bus_address(env) if env.get(ENV_CONTAINER_RUNTIME) in _BUS_RUNTIMES else None
     if bus is not None:
         environment[ENV_SESSION_BUS.encode()] = bus.encode()
     return environment

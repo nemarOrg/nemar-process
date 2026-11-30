@@ -100,3 +100,15 @@ def test_a_bus_path_a_dbus_address_would_need_escaped_is_refused():
 
 def test_the_inherited_value_is_not_on_the_passthrough_list():
     assert "DBUS_SESSION_BUS_ADDRESS" not in run.HOST_PASSTHROUGH
+
+
+@pytest.mark.parametrize(
+    ("runtime", "gets"), [(None, True), (b"apptainer", True), (b"podman", True), (b"docker", False)]
+)
+def test_only_apptainer_and_podman_get_the_bus(runtime_dir, bus, runtime, gets):
+    mapping = env_of(runtime_dir).mapping()
+    if runtime is not None:
+        mapping[b"NEMAR_CONTAINER_RUNTIME"] = runtime
+    environment = run.runtime_environment(Env(mapping))
+    assert (b"DBUS_SESSION_BUS_ADDRESS" in environment) is gets
+    assert environment[b"XDG_RUNTIME_DIR"] == os.fsencode(runtime_dir)  # passed through as before
