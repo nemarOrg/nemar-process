@@ -14,6 +14,8 @@ import pytest
 from harness import JOB_ID, encode_spec, sha256_hex, spec_text, wire_encode
 from jsonschema import Draft202012Validator
 from nemar_launch import spec as spec_mod
+from nemar_launch.codes import DEVICE_REASONS_CPU
+from nemar_launch.settings import Device
 
 SCHEMA = spec_mod.load_schema()
 ROOT = Draft202012Validator(SCHEMA)
@@ -436,6 +438,58 @@ def test_every_request_and_document_is_closed(name, document, nested):
         node = node[step]
     node["surprise"] = 1
     assert spec_mod.validate(changed, defn(name)) != []
+
+
+# What the launcher writes since L3 (nemarOrg/nemar-process#40): the device block comes from
+# `Device.record`, the same call `__main__` makes, so the schema is held to the producer's own output.
+CUDA_RECORD = Device(
+    "cuda", "gpu_idle", "GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4", 1, 12288
+).record()
+CPU_RECORD = Device("cpu", "gpu_busy").record()
+
+
+def holds(document: dict, name: str) -> bool:
+    """Whether ``document`` is valid, after checking the launcher's validator and the reference agree."""
+    ours = spec_mod.validate(document, defn(name)) == []
+    reference = Draft202012Validator(defn(name)).is_valid(document)
+    assert ours == reference
+    return ours
+
+
+def test_a_provenance_with_a_cuda_device_validates():
+    assert "GPU-" not in json.dumps(CUDA_RECORD)
+    assert holds(dict(PROVENANCE, device=CUDA_RECORD), "provenance")
+
+
+@pytest.mark.parametrize("reason", DEVICE_REASONS_CPU)
+def test_a_provenance_with_a_cpu_device_validates(reason):
+    assert holds(dict(PROVENANCE, device=Device("cpu", reason).record()), "provenance")
+
+
+def test_a_provenance_without_a_device_still_validates():
+    assert "device" not in PROVENANCE
+    assert holds(PROVENANCE, "provenance")
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        dict(CUDA_RECORD, gpu_id="GPU-0"),  # an unknown key: the identifier the record leaves out
+        dict(CPU_RECORD, surprise=1),
+        dict(CUDA_RECORD, reason="gpu_busy"),  # a cpu reason on a cuda decision
+        dict(CPU_RECORD, reason="gpu_idle"),  # the cuda reason on a cpu decision
+        dict(CPU_RECORD, gpu_index=0),
+        dict(CPU_RECORD, memory_mb=1024),
+        dict(CUDA_RECORD, gpu_index=None),
+        dict(CUDA_RECORD, gpu_index=1000),
+        dict(CUDA_RECORD, memory_mb=0),
+        dict(CUDA_RECORD, memory_mb=1_000_000_000),
+        dict(CUDA_RECORD, device="gpu"),
+        {k: v for k, v in CUDA_RECORD.items() if k != "memory_mb"},
+    ],
+)
+def test_a_provenance_with_an_invalid_device_is_refused(device):
+    assert not holds(dict(PROVENANCE, device=device), "provenance")
 
 
 def test_the_result_document_ties_each_code_to_its_exit_number():
