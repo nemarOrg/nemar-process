@@ -36,7 +36,7 @@ from typing import NoReturn
 
 import pytest
 import test_golden as golden
-from nemar_launch import codes, include
+from nemar_launch import codes, include, settings
 from nemar_launch import spec as spec_mod
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -176,6 +176,24 @@ def test_the_declared_details_and_who_pays_are_nemar_clis():
 def test_nemar_sif_root_is_nemar_clis():
     source = at_ref(PIN["words"]["launcher_files_and_env"]).decode("utf-8")
     assert env_name(source, "SIF_ROOT") == codes.ENV_SIF_ROOT
+
+
+def test_the_device_reasons_and_bounds_are_nemar_clis():
+    """A reason nemar-cli adds, or a bound it narrows, must move the launcher's reading of the
+    runner's decision (``settings.read_settings``) in the same change."""
+    source = at_ref(PIN["words"]["launcher_files_and_env"]).decode("utf-8")
+    cuda = re.search(r'export const LAUNCHER_DEVICE_CUDA_REASON = "([a-z_]+)";', source)
+    assert cuda, "LAUNCHER_DEVICE_CUDA_REASON"
+    assert cuda.group(1) == codes.DEVICE_REASON_CUDA
+    assert list(codes.DEVICE_REASONS_CPU) == words(source, "LAUNCHER_DEVICE_CPU_REASONS")
+    for pattern, top, bottom in (
+        (settings._GPU_INDEX, number(source, "LAUNCHER_GPU_INDEX_MAX"), 0),
+        (settings._MEMORY_MB, number(source, "LAUNCHER_GPU_MEMORY_MB_MAX"), 1),
+    ):
+        assert pattern.fullmatch(str(top)) is not None
+        assert pattern.fullmatch(str(top + 1)) is None
+        assert pattern.fullmatch(str(bottom)) is not None
+        assert pattern.fullmatch(str(bottom - 1)) is None
 
 
 CONTRACT_TEST = "test/compute-contract.unit.test.ts"
