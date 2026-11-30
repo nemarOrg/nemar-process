@@ -41,7 +41,7 @@ import json, os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 argv = sys.argv[1:]
 entry = {{"argv": argv, "cwd": os.getcwd(),
-          "env": {{k: v for k, v in os.environ.items() if k.startswith(("APPTAINER", "SINGULARITY", "HOME", "PATH"))}}}}
+          "env": {{k: v for k, v in os.environ.items() if k.startswith(("APPTAINER", "SINGULARITY", "HOME", "PATH", "XDG_", "DBUS_"))}}}}
 if argv[:1] == ["pull"]:
     part = argv[1]
     final = os.path.join(os.path.dirname(part), os.path.basename(part)[1:-len(".part")])
@@ -62,7 +62,12 @@ elif argv[:1] == ["pull"]:
         sys.exit(0)
     open(argv[1], "wb").write(b"SIFDATA")
 elif argv[:1] == ["exec"]:
-    sys.exit(0 if not os.path.exists(os.path.join(here, "exec.fail")) else 1)
+    if os.path.exists(os.path.join(here, "exec.fail")):
+        sys.exit(1)
+    # what the probe container prints: the memory.max values it is under (`exec.memory_max`, else the
+    # 64 MiB limit the probe asked for, applied)
+    named = os.path.join(here, "exec.memory_max")
+    print(open(named).read() if os.path.exists(named) else "67108864")
 """
 
 
@@ -219,7 +224,7 @@ def test_the_limits_probe_runs_the_runtime_with_a_memory_and_cpu_limit(rig):
     (rig.sif_root / SIF).write_bytes(b"sif")
     run_job(rig)
     [probe] = calls(rig, "exec")
-    assert probe["argv"] == [*ISOLATED_PROBE, str(rig.sif_root / SIF), "true"]
+    assert probe["argv"] == [*ISOLATED_PROBE, str(rig.sif_root / SIF), *images.PROBE_COMMAND]
     assert rig.events("job_started")[0]["enforce_limits"] is True
     assert rig.events("limits_probed")[0]["enforced"] is True
 

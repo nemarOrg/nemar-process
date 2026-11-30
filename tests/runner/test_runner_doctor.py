@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from nemar_runner import doctor
+from nemar_runner import doctor, images
 from runner_support import SECRET, SIF, Rig, cli_command, make_launcher, retune, write_private
 from test_runner_images import FAKE_RUNTIME, ISOLATED_PROBE, RECORD
 
@@ -110,7 +110,7 @@ def test_the_probe_uses_the_documented_command(rig):
     diagnose(rig)
     entries = [json.loads(line) for line in (rig.bin / RECORD).read_text().splitlines()]
     probes = [e["argv"] for e in entries if e["argv"][:1] == ["exec"]]
-    assert probes == [[*ISOLATED_PROBE, str(rig.sif_root / SIF), "true"]]
+    assert probes == [[*ISOLATED_PROBE, str(rig.sif_root / SIF), *images.PROBE_COMMAND]]
 
 
 def without_system_python(rig):
