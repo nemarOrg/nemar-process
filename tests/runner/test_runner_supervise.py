@@ -321,7 +321,8 @@ def test_with_enforced_limits_the_watchdog_stands_down(tmp_path):
     also act. A runtime stand-in answers the probe; the job would be over its size otherwise."""
     rig = build(tmp_path, GREEDY.replace("time.sleep(600)", "time.sleep(1.2)\nwrite_result()"))
     try:
-        rig.install("apptainer", "#!/bin/sh\nexit 0\n")
+        # the probe passes only when the container reports the 64 MiB limit it asked for applied
+        rig.install("apptainer", "#!/bin/sh\necho 67108864\nexit 0\n")
         agent = rig.agent()
         runner_for(rig, claim_job(1, memory_mb=64), agent).run()
         agent.release()

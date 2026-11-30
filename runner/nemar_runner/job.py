@@ -111,10 +111,16 @@ def launch_environment(
     }
     if config.runtime in ENGINES and runner_label is not None:
         env["NEMAR_RUNNER_LABEL"] = runner_label  # labels every container the launcher starts
-    runtime_dir = containers.user_runtime_dir() if config.runtime == containers.PODMAN else None
+    runtime_dir = (
+        containers.user_runtime_dir()
+        if config.runtime in (containers.PODMAN, containers.APPTAINER)
+        else None
+    )
     if runtime_dir is not None:
-        # Podman only: the user's run state, which the launcher's Podman calls must share with the
-        # runner's (docs/runner.md); without it the launcher refuses Podman as `runtime_unusable`
+        # Podman: the user's run state, which the launcher's Podman calls must share with the
+        # runner's (docs/runner.md); without it the launcher refuses Podman as `runtime_unusable`.
+        # Both: the launcher derives `DBUS_SESSION_BUS_ADDRESS` from it (`run.session_bus_address`),
+        # over which rootless Apptainer and Podman apply the limits under cgroup v2.
         env["XDG_RUNTIME_DIR"] = runtime_dir
     memory = effective_memory_mb(job, config)
     if memory is not None:

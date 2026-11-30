@@ -14,10 +14,10 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import TextIO
 
-from . import __version__, availability, gpu, images, priority, scratch, verify
+from . import __version__, availability, containers, gpu, images, priority, scratch, verify
 from .api import Api, ApiError
 from .config import (
     ENGINES,
@@ -122,6 +122,24 @@ def _signature(verifier: verify.Verifier, config: Config, digest: str) -> tuple[
     if "sha256:" + found != proof.layer:
         return False, "layer_mismatch"
     return True, ""
+
+
+def limits_failure_note(reason: str | None = None, environ: Mapping[str, str] | None = None) -> str:
+    """Why the Apptainer limits probe said no, as far as the runner can tell: the probe's own word
+    (`images.PROBE_*`), and, since rootless Apptainer applies the limits through the user's systemd
+    instance over the session bus, a missing runtime directory or bus socket as the likely cause."""
+    note = "the runtime could not apply --memory and --cpus"
+    if reason is not None:
+        note += " (reason={})".format(reason)
+    runtime_dir = containers.user_runtime_dir(environ)
+    if runtime_dir is None:
+        return note + "; XDG_RUNTIME_DIR is not a directory of the user's with mode 0700"
+    if containers.session_bus_address(runtime_dir) is None:
+        return (
+            note
+            + "; no session bus socket in XDG_RUNTIME_DIR, so DBUS_SESSION_BUS_ADDRESS is not set"
+        )
+    return note
 
 
 def checks_ok(checks: list[Check], name: str) -> bool:
@@ -238,11 +256,13 @@ def run(config_path: str, out: TextIO, tuning: Tuning | None = None) -> int:
             home = tempfile.mkdtemp(
                 prefix=".doctor-home-", dir=scratch.ensure_jobs_dir(config.root)
             )
+            why: str | None = images.PROBE_NOT_RUN
             try:
-                limits_ok = images.probe_limits(binary, sif, tuning, home)
+                why = images.run_probe(binary, sif, tuning, home)
+                limits_ok = why is None
             finally:
                 shutil.rmtree(home, ignore_errors=True)
-            limits_note = "" if limits_ok else "the runtime could not apply --memory and --cpus"
+            limits_note = "" if limits_ok else limits_failure_note(why)
     if config is None or config.runtime not in ENGINES:
         add("limits", limits_ok, limits_note)
 

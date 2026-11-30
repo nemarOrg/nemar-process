@@ -168,15 +168,29 @@ EXPECTED_KEYS = {
 }
 
 
+@pytest.mark.parametrize("runtime_dir", [False, True])
 def test_the_launcher_gets_exactly_the_cards_environment_for_a_job_with_no_memory(
-    seen_rig, monkeypatch
+    seen_rig, monkeypatch, tmp_path, runtime_dir
 ):
+    # the user's XDG_RUNTIME_DIR reaches the launcher exactly when it is a private directory of the
+    # user's (`containers.user_runtime_dir`): the launcher derives the session bus from it
+    xdg = tmp_path / "xdg-runtime"
+    if runtime_dir:
+        xdg.mkdir(mode=0o700)
+        xdg.chmod(0o700)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(xdg))
+    else:
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     monkeypatch.setenv("NEMAR_TEST_LEAK", "1")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "leak")
     monkeypatch.setenv("PYTHONPATH", "/nowhere")
     _agent, _ = run_once(seen_rig, claim_job(1, minutes=7, memory_mb=None, cores=3))
     env = seen(seen_rig)["env"]
-    assert set(env) - INTERPRETER_ADDED == EXPECTED_KEYS
+    expected = EXPECTED_KEYS | ({"XDG_RUNTIME_DIR"} if runtime_dir else set())
+    assert set(env) - INTERPRETER_ADDED == expected
+    if runtime_dir:
+        assert env["XDG_RUNTIME_DIR"] == str(xdg)
+    assert "DBUS_SESSION_BUS_ADDRESS" not in env  # the launcher derives it; never handed one
     assert "NEMAR_MEMORY_MB" not in env
     assert env["NEMAR_CPUS"] == "3"
     assert env["NEMAR_ENFORCE_LIMITS"] == "0"
@@ -191,7 +205,8 @@ def test_the_launcher_gets_exactly_the_cards_environment_for_a_job_with_no_memor
     assert env["PATH"] == seen_rig.tuning.launch_path
 
 
-def test_nemar_memory_mb_is_present_exactly_when_the_job_has_a_size(seen_rig):
+def test_nemar_memory_mb_is_present_exactly_when_the_job_has_a_size(seen_rig, monkeypatch):
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     run_once(seen_rig, claim_job(1, memory_mb=4096))
     env = seen(seen_rig)["env"]
     assert env["NEMAR_MEMORY_MB"] == "4096"
