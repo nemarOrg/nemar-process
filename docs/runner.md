@@ -101,7 +101,7 @@ The launcher is started as `python3 -I -S -c '<boot line>' <launcher directory>`
 | `HOME` | `<job>/home` | the runner |
 | `PATH` | `/usr/local/bin:/usr/bin:/bin` | fixed |
 | `LANG` | `C.UTF-8` | fixed |
-| `XDG_RUNTIME_DIR` | Podman only: the runner's own `XDG_RUNTIME_DIR`, only when it is a directory the user owns with mode 0700; without it the launcher refuses Podman as `runtime_unusable` | the runner's environment |
+| `XDG_RUNTIME_DIR` | Apptainer and Podman: the runner's own `XDG_RUNTIME_DIR`, only when it is a directory the user owns with mode 0700; without it the launcher refuses Podman as `runtime_unusable`. The launcher derives `DBUS_SESSION_BUS_ADDRESS` from it ([launcher.md](launcher.md#environment)); the runner never passes one | the runner's environment |
 
 The launch specification carries no cores or memory, by design, so the runner passes both from the claim answer; the launcher fails closed when `NEMAR_ENFORCE_LIMITS=1` has no usable `NEMAR_CPUS`.
 The launcher fails closed under an engine without `NEMAR_MEMORY_MB`, because the runner's watchdog sees only the engine's client process there.
@@ -174,7 +174,10 @@ That anyone reviewed the commit ([images.md](images.md#verifying-a-signature)), 
 
 With `verify_images` false (a loopback stack only) nothing is verified: a missing Apptainer image is pulled with `sif_pull` true by the mutable tag `oras://ghcr.io/nemarorg/nemar-python-sif:sha256-<hex>`, and the runner checks no digest and no signature of what it pulled.
 
-The readiness probe of [`doctor`](#doctor) runs `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths --memory 64M --cpus 1 <image> true`, so the image never runs with the host's home directory or environment (and the runner's secret).
+The readiness probe of [`doctor`](#doctor) runs `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths --memory 64M --cpus 1 <image> /bin/sh -c <script>`, so the image never runs with the host's home directory or environment (and the runner's secret).
+The script prints every `memory.max` from the container's own control group up to the top of the hierarchy, and the probe passes only when the runtime exits 0 and the lowest of those numbers is exactly 64 MiB: a runtime that cannot use its control group can still exit 0.
+Its environment is `PATH`, `LANG`, `HOME`, the user's checked `XDG_RUNTIME_DIR` and, only when `<XDG_RUNTIME_DIR>/bus` is a socket the user owns and not a link, `DBUS_SESSION_BUS_ADDRESS=unix:path=<XDG_RUNTIME_DIR>/bus`: rootless Apptainer applies `--memory` and `--cpus` under cgroup v2 through the user's systemd instance, over that session bus.
+The value is derived, never copied from the runner's own environment.
 
 ## While a job runs
 
@@ -499,7 +502,7 @@ One line each, `<check>: yes` or `no`, with a fixed phrase after a no:
 | `token exchange` | the secret buys a token |
 | `cosign` (only with `verify_images`) | a `cosign` is on the launch PATH or at `cosign_path`, is trusted as above, and says its version is 3 or newer |
 | `signature <hex>` (only with `verify_images` under Apptainer, one per image file in `sif_root`) | cosign verified the SIF artifact of that digest and the file hashes to its signed layer; the cache is not asked, so this says what the next job would find |
-| `limits` (Apptainer only) | `apptainer exec --memory 64M --cpus 1 <an image in sif_root> true` works, which proves cgroup delegation |
+| `limits` (Apptainer only) | `apptainer exec --memory 64M --cpus 1 <an image in sif_root>` exits 0 and the container is under a 64 MiB memory limit ([What a job gets](#what-a-job-gets)), which proves cgroup delegation; a no names the likely cause when `XDG_RUNTIME_DIR` is not usable or holds no session bus socket |
 | `engine limits enforceable`, `engine mode accepted` (Docker and Podman only; asked only when `launcher`, `launcher_dir trusted` and `launcher python` are yes, because the preflight imports the launcher's code) | the two answers of the launcher's own engine preflight (`nemar_launch.runtime.engine_preflight(engine_path, engine_name)`, called in a child process run as the launcher is), so `doctor` and the launcher cannot disagree about an engine; rootless Docker without enforceable limits answers no |
 | `availability` (informational) | the host has room for a claim now ([Sharing a workstation](#sharing-a-workstation)); a no names the reason and is not a failure |
 | `priority` (informational) | a process of its own can take niceness 19 and the idle I/O class on this host |
