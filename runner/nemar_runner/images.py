@@ -48,13 +48,15 @@ PROBE_FLAGS = (
 
 PROBE_MEMORY_BYTES = 64 * 1024 * 1024
 # What the probe container runs (with `/bin/sh -c`): every `memory.max` from its own control group up
-# to the top of the hierarchy, then the namespace root's (a container in a control group namespace of
-# its own sees its group there). The limit is proven applied only when the lowest number printed is
-# 64 MiB: an exit status of 0 is not enough, since the runtime can carry on without its control group.
+# to the top of the hierarchy, read through the host's cgroup v2 tree at `/sys/fs/cgroup` (rootless
+# Apptainer uses no control group namespace, so `/proc/self/cgroup` names the full host path). The
+# limit is proven applied only when the lowest number printed is 64 MiB: an exit status of 0 is not
+# enough, since the runtime can carry on without its control group. A container whose own group is
+# not visible prints nothing, and the probe fails closed.
 PROBE_SCRIPT = (
     'p=; while IFS= read -r l; do case "$l" in 0::*) p="${l#0::}";; esac; done </proc/self/cgroup; '
     'while [ -n "$p" ] && [ "$p" != / ]; do cat "/sys/fs/cgroup$p/memory.max" 2>/dev/null; '
-    'p="${p%/*}"; done; cat /sys/fs/cgroup/memory.max 2>/dev/null; exit 0'
+    'p="${p%/*}"; done; exit 0'
 )
 PROBE_COMMAND = ("/bin/sh", "-c", PROBE_SCRIPT)
 
@@ -318,11 +320,26 @@ def first_sif(sif_root: str) -> str | None:
     return os.path.join(sif_root, names[0]) if names else None
 
 
+# Why a probe said no, one word each (the `limits_probe_failed` log line, and doctor's note):
+PROBE_NOT_RUN = "not_run"  # the runtime could not be started, or timed out
+PROBE_NO_SHELL = "no_shell"  # the runtime failed and said the image has no /bin/sh to run
+PROBE_EXIT = "runtime_failed"  # the runtime exited non-zero for another reason
+PROBE_NO_OUTPUT = (
+    "no_output"  # exit 0 and no number: no `cat`, or the container's group not visible
+)
+PROBE_NOT_LIMITED = "not_limited"  # numbers, but the lowest is not the 64 MiB asked for
+
+
 def probe_limits(binary: str, sif: str, tuning: Tuning, home: str) -> bool:
-    """Whether `<runtime> exec <isolation flags> --memory 64M --cpus 1 <sif> /bin/sh -c <PROBE_SCRIPT>`
+    """Whether the limits probe passes (`run_probe`)."""
+    return run_probe(binary, sif, tuning, home) is None
+
+
+def run_probe(binary: str, sif: str, tuning: Tuning, home: str) -> str | None:
+    """None when `<runtime> exec <isolation flags> --memory 64M --cpus 1 <sif> /bin/sh -c <PROBE_SCRIPT>`
     exits 0 AND the container reports a memory limit of exactly 64 MiB (`limit_applied`): the proof
     that cgroup delegation lets the runtime apply a job's limits, and so that
-    `NEMAR_ENFORCE_LIMITS=1` is honest. The environment is `PATH`, `LANG`, `HOME` and
+    `NEMAR_ENFORCE_LIMITS=1` is honest; else the one word of why (`PROBE_*`). The environment is `PATH`, `LANG`, `HOME` and
     `containers.cgroup_environment()`: the user's checked `XDG_RUNTIME_DIR` and the session bus
     derived from it, over which rootless Apptainer reaches the user's systemd instance."""
     from . import containers  # it imports this module
@@ -341,15 +358,24 @@ def probe_limits(binary: str, sif: str, tuning: Tuning, home: str) -> bool:
             env=env,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0 and limit_applied(done.stdout)
+        return PROBE_NOT_RUN
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace")
+        return PROBE_NO_SHELL if "/bin/sh" in said else PROBE_EXIT
+    if limit_applied(done.stdout):
+        return None
+    return PROBE_NOT_LIMITED if _numbers(done.stdout) else PROBE_NO_OUTPUT
+
+
+def _numbers(output: bytes) -> list[int]:
+    return [int(line) for line in output.decode("ascii", "replace").split() if line.isdigit()]
 
 
 def limit_applied(output: bytes) -> bool:
     """Whether the probe's output (one `memory.max` value a line) shows the 64 MiB limit applied: the
     lowest number in it is exactly `PROBE_MEMORY_BYTES`. `max` lines (no limit) are not numbers, and
     an output with no number at all is no."""
-    numbers = [int(line) for line in output.decode("ascii", "replace").split() if line.isdigit()]
+    numbers = _numbers(output)
     return bool(numbers) and min(numbers) == PROBE_MEMORY_BYTES
 
 
@@ -357,7 +383,11 @@ class Limits:
     """Whether the runtime's own limits can be asked for (`NEMAR_ENFORCE_LIMITS=1`).
 
     Proven once per process, by a real probe against the first image available; Docker and Podman
-    are never claimed (docs/runner.md: the launcher owns their flags).
+    are never claimed (docs/runner.md: the launcher owns their flags). A no is logged with its reason
+    (`limits_probe_failed`). A yes holds only while the cgroup environment the probe was given
+    (`containers.cgroup_environment`: the checked runtime directory and the session bus) is unchanged:
+    it is re-read at each launch, and when it differs the launch runs unenforced
+    (`limits_environment_changed`) and the next launch probes again.
     """
 
     def __init__(self, config: Config, tuning: Tuning, log: Log) -> None:
@@ -366,14 +396,29 @@ class Limits:
         self._log = log
         self._lock = threading.Lock()
         self._answer: bool | None = None
+        self._probed_with: dict[str, str] = {}
 
     def proven(self, sif: str, home: str) -> bool:
-        if self._config.runtime != "apptainer":
+        from . import containers  # it imports this module
+
+        if self._config.runtime != containers.APPTAINER:
             return False
         with self._lock:
+            now = containers.cgroup_environment()
+            if self._answer is True and now != self._probed_with:
+                # the runtime directory or the bus went away (or changed) after the yes: not proven now
+                self._log.warn("limits_environment_changed")
+                self._answer = None
+                return False
             if self._answer is None:
                 binary = runtime_binary(self._config, self._tuning)
-                self._answer = binary is not None and probe_limits(binary, sif, self._tuning, home)
+                why = (
+                    PROBE_NOT_RUN if binary is None else run_probe(binary, sif, self._tuning, home)
+                )
+                self._answer = why is None
+                self._probed_with = now
+                if why is not None:
+                    self._log.warn("limits_probe_failed", reason=why)
                 self._log.info("limits_probed", enforced=self._answer)
             return self._answer
 

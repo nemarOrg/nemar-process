@@ -113,7 +113,7 @@ def launch_environment(
         env["NEMAR_RUNNER_LABEL"] = runner_label  # labels every container the launcher starts
     runtime_dir = (
         containers.user_runtime_dir()
-        if config.runtime in (containers.PODMAN, "apptainer")
+        if config.runtime in (containers.PODMAN, containers.APPTAINER)
         else None
     )
     if runtime_dir is not None:

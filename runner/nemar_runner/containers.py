@@ -43,6 +43,7 @@ _TIMEOUT_SECONDS = 120
 
 
 PODMAN = "podman"
+APPTAINER = "apptainer"
 PODMAN_DIR = "podman"
 PODMAN_CONF = "containers.conf"
 PODMAN_HOOKS = "hooks.d"

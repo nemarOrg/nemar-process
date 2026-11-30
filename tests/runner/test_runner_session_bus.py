@@ -20,6 +20,8 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from nemar_launch import run as launch_run
+from nemar_launch.codes import Env
 from nemar_runner import containers, doctor, images, job
 from nemar_runner.config import Tuning
 from runner_support import SIF, Rig, claim_job, claimed, make_launcher, write_private
@@ -121,6 +123,9 @@ here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, "probe.json"), "w") as handle:
     json.dump({{"argv": sys.argv[1:], "env": dict(os.environ)}}, handle)
 print(open(os.path.join(here, "memory_max")).read())
+said = os.path.join(here, "stderr")
+if os.path.exists(said):
+    sys.stderr.write(open(said).read())
 sys.exit(int(open(os.path.join(here, "status")).read()))
 """
 
@@ -222,8 +227,13 @@ def test_the_probe_script_without_a_limit_proves_nothing(tmp_path):
     assert images.limit_applied(out) is False
 
 
-def test_the_probe_script_in_a_group_namespace_reads_the_root(tmp_path):
-    assert images.limit_applied(run_probe_script(tmp_path, "/", {"/": MiB64})) is True
+def test_the_probe_script_fails_closed_when_its_own_group_is_not_visible(tmp_path):
+    # `0::/` (a control group namespace) or a group missing from the tree: nothing to read, no
+    # (the namespace root's memory.max, were there one, is never read)
+    (tmp_path / "ns").mkdir()
+    (tmp_path / "gone").mkdir()
+    assert run_probe_script(tmp_path / "ns", "/", {"/": MiB64}) == b""
+    assert run_probe_script(tmp_path / "gone", "/user.slice/gone.scope", {}) == b""
 
 
 # ---- the job and doctor ------------------------------------------------------------------------------
@@ -286,3 +296,127 @@ def test_doctors_limits_line_says_why(tmp_path, runtime_dir):
         assert status == 0
     finally:
         rig.close()
+
+
+@pytest.mark.parametrize(
+    ("status", "stdout", "stderr", "why"),
+    [
+        ("0", MiB64, None, None),
+        (
+            "255",
+            "",
+            "FATAL: exec /bin/sh failed: no such file or directory\n",
+            images.PROBE_NO_SHELL,
+        ),
+        ("255", "", "FATAL: cannot use cgroups\n", images.PROBE_EXIT),
+        ("0", "", None, images.PROBE_NO_OUTPUT),
+        ("0", "max\nmax", None, images.PROBE_NO_OUTPUT),
+        ("0", "134217728", None, images.PROBE_NOT_LIMITED),
+    ],
+)
+def test_each_probe_no_has_its_own_reason(runtime, runtime_dir, bus, status, stdout, stderr, why):
+    (runtime.parent / "status").write_text(status)
+    (runtime.parent / "memory_max").write_text(stdout)
+    if stderr is not None:
+        (runtime.parent / "stderr").write_text(stderr)
+    tuning = Tuning(launch_path="/usr/bin:/bin")
+    assert images.run_probe(str(runtime), "/x.sif", tuning, "/h") == why
+    assert images.probe_limits(str(runtime), "/x.sif", tuning, "/h") is (why is None)
+
+
+def test_a_runtime_that_cannot_start_is_not_run(tmp_path):
+    tuning = Tuning(launch_path="/usr/bin:/bin")
+    assert (
+        images.run_probe(str(tmp_path / "absent"), "/x.sif", tuning, "/h") == images.PROBE_NOT_RUN
+    )
+
+
+# ---- the cached answer -------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def limits_rig(tmp_path):
+    rig = Rig(tmp_path)
+    rig.install("apptainer", FAKE_RUNTIME.format(python=sys.executable, record=RECORD))
+    yield rig
+    rig.close()
+
+
+def probes(rig) -> int:
+    path = rig.bin / RECORD
+    if not path.exists():
+        return 0
+    return sum(json.loads(line)["argv"][:1] == ["exec"] for line in path.read_text().splitlines())
+
+
+def test_a_yes_does_not_outlive_the_bus_it_was_proven_with(limits_rig, runtime_dir):
+    rig = limits_rig
+    held = bind_socket(runtime_dir / "bus")
+    limits = images.Limits(rig.config, rig.tuning, rig.log)
+    try:
+        assert limits.proven("/x.sif", "/h") is True
+        assert limits.proven("/x.sif", "/h") is True
+        assert probes(rig) == 1  # proven once while nothing changed
+    finally:
+        held.close()
+    (runtime_dir / "bus").unlink()
+    assert limits.proven("/x.sif", "/h") is False  # this launch: not proven, unenforced
+    assert len(rig.events("limits_environment_changed")) == 1
+    assert probes(rig) == 1
+    held = bind_socket(runtime_dir / "bus")
+    try:
+        assert limits.proven("/x.sif", "/h") is True  # the next launch probes again
+        assert probes(rig) == 2
+    finally:
+        held.close()
+
+
+def test_a_failed_probe_is_logged_with_its_reason(limits_rig, runtime_dir, bus):
+    rig = limits_rig
+    (rig.bin / "exec.memory_max").write_text("max\n")
+    assert images.Limits(rig.config, rig.tuning, rig.log).proven("/x.sif", "/h") is False
+    [event] = rig.events("limits_probe_failed")
+    assert event["reason"] == images.PROBE_NO_OUTPUT
+    assert rig.events("limits_probed")[0]["enforced"] is False
+
+
+def test_the_doctor_note_carries_the_probes_reason(runtime_dir, bus):
+    note = doctor.limits_failure_note(images.PROBE_NO_SHELL)
+    assert note == "the runtime could not apply --memory and --cpus (reason=no_shell)"
+
+
+# ---- the launcher's copy of the rule -----------------------------------------------------------------
+
+
+def _both(runtime_dir: Path) -> tuple[str | None, str | None]:
+    runner = containers.session_bus_address(containers.user_runtime_dir())
+    launcher = launch_run.session_bus_address(
+        Env({b"XDG_RUNTIME_DIR": os.fsencode(str(runtime_dir))})
+    )
+    return runner, launcher
+
+
+@pytest.mark.parametrize("kind", ["socket", "file", "symlink", "missing", "comma", "wide"])
+def test_the_runner_and_the_launcher_derive_the_same_bus(monkeypatch, kind):
+    prefix = "nmr,x" if kind == "comma" else "nmrxdg"
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir="/tmp"))
+    elsewhere = Path(tempfile.mkdtemp(prefix="nmrbus", dir="/tmp"))
+    held = []
+    try:
+        path.chmod(0o755 if kind == "wide" else 0o700)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(path))
+        if kind in ("socket", "comma", "wide"):
+            held.append(bind_socket(path / "bus"))
+        elif kind == "file":
+            (path / "bus").write_text("")
+        elif kind == "symlink":
+            held.append(bind_socket(elsewhere / "s"))
+            (path / "bus").symlink_to(elsewhere / "s")
+        runner, launcher = _both(path)
+        assert runner == launcher
+        assert (runner is not None) is (kind == "socket")
+    finally:
+        for item in held:
+            item.close()
+        shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(elsewhere, ignore_errors=True)
