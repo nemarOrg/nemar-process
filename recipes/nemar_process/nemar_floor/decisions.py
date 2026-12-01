@@ -40,13 +40,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, get_args
 
 from nemar_process.common import errors, files, naming, plan, qc, records
 from nemar_process.common.determinism import canonical_json
+from nemar_process.common.recipe import DETAIL_RE, STEP_RE
 from nemar_process.nemar_floor import outputs
 
 FORMAT = "nemar.floor-decisions.v1"
@@ -67,12 +67,12 @@ WINDOW_REASON = "clean_windows"
 # The keys ``_filters.json`` and ``_qc.json`` carry beside the floor's content (``outputs.write_product``).
 STAMP = ("recipe", "recipeVersion")
 # What the document keeps of the recording's row of the recordings table, and what a row of a
-# recording that did not succeed may say: one of the command's codes (``errors.Code``), a step id
-# (``errors.REASON``) and a detail that is a fixed word or an exception's class name, never a message
-# (``cli.outcome_of``).
+# recording that did not succeed may say: one of the command's codes (``errors.Code``), a step word
+# (``recipe.STEP_RE``) and a detail that is a fixed word or an exception's class name, never a message
+# (``recipe.DETAIL_RE``); the command writes nothing else (``cli.row_for``).
 ROW_KEYS = ("status", "code", "step", "detail", "line_hz")
 CODES = frozenset(get_args(errors.Code))
-DETAIL = re.compile(r"[A-Za-z0-9_]{1,64}")
+DETAIL = DETAIL_RE
 
 KEYS = (
     "format",
@@ -124,7 +124,7 @@ def _row(row: Mapping[str, Any]) -> dict[str, Any]:
         return kept
     if status not in ("failed", "skipped") or code not in CODES or kept["line_hz"] is not None:
         raise DecisionsError("row_format")
-    if step is not None and not (isinstance(step, str) and errors.REASON.fullmatch(step)):
+    if step is not None and not (isinstance(step, str) and STEP_RE.fullmatch(step)):
         raise DecisionsError("row_format")
     if detail is not None and not (isinstance(detail, str) and DETAIL.fullmatch(detail)):
         raise DecisionsError("row_format")
@@ -464,13 +464,48 @@ def untexted(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def verify_dataset(found: Mapping[str, Any]) -> None:
-    """Hold a dataset's decisions file to itself: its keys and format, each recording's document
-    (``verify``) made by the file's recipe, and each recording once (in the table's order: path order
-    on a dataset directory, the index's order on the Zarr input)."""
-    if not isinstance(found, Mapping) or tuple(sorted(found)) != tuple(sorted(DATASET_KEYS)):
+HEX64 = frozenset("0123456789abcdef")
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _shape(value: Any, keys: tuple[str, ...]) -> Mapping[str, Any]:
+    """``value`` as a mapping with exactly ``keys``, or ``DecisionsError("format")``."""
+    if not isinstance(value, Mapping) or tuple(sorted(value)) != tuple(sorted(keys)):
         raise DecisionsError("format")
+    return value
+
+
+def verify_dataset(found: Mapping[str, Any]) -> None:
+    """Hold a dataset's decisions file to itself: its keys and format word; the shapes of ``recipe``
+    (``id`` and ``version``, text), ``engine`` (``package`` and ``version``, text), ``dataset``
+    (``id``, ``version`` and ``source_commit``, text or null) and ``recordings_table`` (``location``
+    a file name beside the file, ``sha256`` 64 lowercase hex digits, ``size`` a whole number); each recording's document
+    (``verify``), a succeeded one made by the file's recipe on the file's dataset; and each recording
+    once (in the table's order: path order on a dataset directory, the index's order on the Zarr
+    input). ``read_product`` also holds ``recordings_table`` to the table beside the file."""
+    _shape(found, DATASET_KEYS)
     if found["format"] != DATASET_FORMAT or found["input"] not in ("bids", "zarr"):
+        raise DecisionsError("format")
+    recipe = _shape(found["recipe"], ("id", "version"))
+    engine = _shape(found["engine"], ("package", "version"))
+    dataset = _shape(found["dataset"], ("id", "version", "source_commit"))
+    table = _shape(found["recordings_table"], TABLE_KEYS)
+    if not all(_text(value) for value in (*recipe.values(), *engine.values())):
+        raise DecisionsError("format")
+    if not all(value is None or _text(value) for value in dataset.values()):
+        raise DecisionsError("format")
+    sha256, size = table["sha256"], table["size"]
+    location = table["location"]
+    if (
+        not _text(location)
+        or "/" in location
+        or location in (".", "..")
+        or not (isinstance(sha256, str) and len(sha256) == 64 and set(sha256) <= HEX64)
+        or not (isinstance(size, int) and not isinstance(size, bool) and size >= 0)
+    ):
         raise DecisionsError("format")
     recordings = found["recordings"]
     if not isinstance(recordings, list):
@@ -478,8 +513,11 @@ def verify_dataset(found: Mapping[str, Any]) -> None:
     paths = []
     for document in recordings:
         verify(document)
-        if succeeded(document) and document["recipe"] != found["recipe"]:
-            raise DecisionsError("recipe")
+        if succeeded(document):
+            if document["recipe"] != recipe:
+                raise DecisionsError("recipe")
+            if document["dataset"] != dataset:
+                raise DecisionsError("dataset")
         paths.append(document["recording"]["path"])
     if len(set(paths)) != len(paths):
         raise DecisionsError("format")
@@ -505,6 +543,23 @@ def loads_dataset(data: bytes) -> dict[str, Any]:
 
 def read_dataset(path: Path) -> dict[str, Any]:
     return loads_dataset(path.read_bytes())
+
+
+def read_product(directory: Path, label: str = "nemarfloor") -> dict[str, Any]:
+    """The decisions file of the product in ``directory``, held to itself and to the recordings table
+    beside it: the table's size and SHA-256 must be the ones the file names (``table_digest``)."""
+    try:
+        found = read_dataset(directory / naming.dataset_path(label, DATASET_SUFFIX, "json"))
+    except FileNotFoundError as error:
+        raise DecisionsError("file_missing") from error
+    table = found["recordings_table"]
+    try:
+        data = (directory / table["location"]).read_bytes()
+    except FileNotFoundError as error:
+        raise DecisionsError("table_digest") from error
+    if len(data) != table["size"] or hashlib.sha256(data).hexdigest() != table["sha256"]:
+        raise DecisionsError("table_digest")
+    return found
 
 
 def recording_of(found: Mapping[str, Any], path: str) -> dict[str, Any]:

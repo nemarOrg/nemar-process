@@ -327,9 +327,13 @@ def test_the_command_line_cannot_give_a_field_that_the_inputs_lack(
     assert not out.exists()
 
 
-def test_the_command_line_can_confirm_a_field_that_the_inputs_have(runs, cli, tmp_path):
-    first = edited(runs["a"], tmp_path / "first", FIELDS["source commit"][2])
-    second = edited(runs["b"], tmp_path / "second", FIELDS["source commit"][2])
+def test_the_command_line_can_confirm_a_field_that_the_inputs_have(multi, cli, tmp_path):
+    # two real runs that carry the commit in every record: an edit of the dataset records alone would
+    # leave the recordings' records on no commit, and the floor's decisions file refuses a recording
+    # whose dataset is not the product's
+    stated = [*IDENTITY, "--source-commit", COMMIT]
+    first = run(cli, multi, tmp_path / "first", CHUNK_A, identity=stated)
+    second = run(cli, multi, tmp_path / "second", CHUNK_B, identity=stated)
     out = tmp_path / "o"
     assert merge(cli, out, first, second, identity=["--source-commit", COMMIT])[0] == 0
     record = json.loads((out / RECORD).read_text(encoding="utf-8"))

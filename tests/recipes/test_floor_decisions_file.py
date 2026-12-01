@@ -198,3 +198,129 @@ def test_a_product_whose_files_disagree_with_its_rows_is_refused_and_names_no_va
             table={"location": TABLE, "sha256": "0" * 64, "size": 0},
         )
     assert caught.value.reason == "file_digest"
+
+
+# ---- the file's shapes, and the table beside it -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda f: f["recipe"].update(id=7),
+        lambda f: f["recipe"].update(extra="x"),
+        lambda f: f["engine"].update(version=""),
+        lambda f: f["engine"].pop("package"),
+        lambda f: f["dataset"].update(version=1),
+        lambda f: f["dataset"].pop("source_commit"),
+        lambda f: f["dataset"].update(id="on000001"),  # no longer the succeeded recordings' dataset
+        lambda f: f["recordings_table"].update(sha256="A" * 64),
+        lambda f: f["recordings_table"].update(sha256="0" * 63),
+        lambda f: f["recordings_table"].update(size=-1),
+        lambda f: f["recordings_table"].update(size=True),
+        lambda f: f["recordings_table"].update(location="../" + TABLE),
+        lambda f: f["recordings_table"].update(location=""),
+        lambda f: f.update(recordings={}),
+    ],
+)
+def test_a_file_whose_run_level_shapes_are_wrong_is_refused(mixed, change):
+    found = json.loads((mixed / FILE).read_bytes())
+    decisions.verify_dataset(found)
+    change(found)
+    with pytest.raises(decisions.DecisionsError):
+        decisions.verify_dataset(found)
+
+
+def test_a_succeeded_recording_of_another_dataset_is_refused(mixed):
+    found = json.loads((mixed / FILE).read_bytes())
+    for document in found["recordings"]:
+        if document["dataset"] is not None:
+            document["dataset"] = {**document["dataset"], "version": "v9.9.9"}
+            break
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.verify_dataset(found)
+    assert caught.value.reason == "dataset"
+
+
+def test_read_with_the_product_the_file_is_held_to_the_table_beside_it(mixed, tmp_path):
+    assert decisions.read_product(mixed) == decisions.read_dataset(mixed / FILE)
+    copy = tmp_path / "product"
+    shutil.copytree(mixed, copy)
+    with (copy / TABLE).open("a", encoding="utf-8") as table_file:
+        table_file.write("\n")
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.read_product(copy)
+    assert caught.value.reason == "table_digest"
+    (copy / TABLE).unlink()
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.read_product(copy)
+    assert caught.value.reason == "table_digest"
+    (copy / FILE).unlink()
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.read_product(copy)
+    assert caught.value.reason == "file_missing"
+
+
+# ---- the command when the file cannot be built ------------------------------------------------
+
+
+def test_a_product_the_file_cannot_be_read_from_ends_the_run_with_its_word_and_no_record(
+    tmp_path, monkeypatch, cli
+):
+    """The floor as registered, but a recording's channel table changes after its record was written
+    and before the dataset's documents are built (a disk that does not keep what it was given): the
+    real builder refuses the product, the run exits 1 with the file and the refusal's word on standard
+    error, and no dataset record or dataQuality document is written."""
+    from dataclasses import replace
+
+    from nemar_process import cli as command
+    from nemar_process.common.recipe import DatasetDocument
+    from nemar_process.nemar_floor import RECIPE
+    from nemar_process.nemar_floor import recipe as floor
+
+    def changed_then_built(recipe, directory, rows, context, table_info):
+        channels = directory / FIXTURE.replace("_eeg.edf", "_desc-nemarfloor_channels.tsv")
+        channels.write_text(channels.read_text(encoding="utf-8") + "X\tEEG\n", encoding="utf-8")
+        return floor.decisions_text(recipe, directory, rows, context, table_info)
+
+    refusing = replace(
+        RECIPE, dataset_documents=(DatasetDocument("decisions", "json", changed_then_built),)
+    )
+    monkeypatch.setitem(command.REGISTRY, "nemar-floor", refusing)
+    out = tmp_path / "o"
+    dataset = copy_fixture(tmp_path / "on007823")
+    code, stdout, err = cli("run", "nemar-floor", "--dataset-dir", dataset, "--out", out, *IDENTITY)
+    assert code == 1
+    assert err.strip().splitlines()[-1] == (
+        "internal_error: DatasetDocumentRefused desc-nemarfloor_decisions.json file_digest"
+    )
+    assert stdout == ""
+    assert not (out / RECORD).exists()
+    assert not (out / FILE).exists()
+    assert not (out / "desc-nemarfloor_dataquality.json").exists()
+    assert (out / TABLE).is_file()  # the rows of the recordings that ran are kept
+
+
+# ---- rows hold only words a reader accepts ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("step", "detail", "written"),
+    [
+        ("load", "ValueError", ("load", "ValueError")),
+        ("nemar-quality", "rank_too_low", ("nemar-quality", "rank_too_low")),
+        (None, None, (None, None)),
+        ("a step with spaces", "ValueError", ("invalid_step", "ValueError")),
+        ("load", "a message: /path/to/file", ("load", "invalid_detail")),
+        ("", "x" * 65, ("invalid_step", "invalid_detail")),
+        (7, 8, ("invalid_step", "invalid_detail")),
+    ],
+)
+def test_a_failed_rows_step_and_detail_are_words_and_its_document_can_be_made(
+    step, detail, written
+):
+    from nemar_process import cli as command
+
+    row = command.row_for("sub-01/eeg/sub-01_task-x_eeg.set", "failed", "step_failed", step, detail)
+    assert (row["step"], row["detail"]) == written
+    document = decisions.from_row(row)
+    assert (document["row"]["step"], document["row"]["detail"]) == written

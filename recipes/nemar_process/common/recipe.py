@@ -41,6 +41,13 @@ STORED_CHECKPOINT = "stored"
 MAX_CHECKPOINTS = 8
 CHECKPOINT_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 STEP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+# The words a row of the recordings table may hold as the `step` (STEP_RE, the progress contract's step
+# word, which every step id and plugin name is) and the `detail` of a recording that did not succeed
+# (a fixed word or an exception's class name, never a message); the command writes a fixed word in
+# place of anything else (`cli.row_for`), so one recording's row cannot hold text a reader refuses.
+DETAIL_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
+INVALID_STEP = "invalid_step"
+INVALID_DETAIL = "invalid_detail"
 
 Checkpoints = tuple[tuple[str, tuple[str, ...]], ...]
 
@@ -316,8 +323,9 @@ class DatasetDocument:
     the recipe, the product directory, the typed rows of the recordings table, the run's context and
     the table's ``location``, ``sha256`` and ``size``, and returns the file's text. The command writes
     it, lists it in the dataset record (``extensions.nemar.dataset_files``) and, in ``aggregate``,
-    rebuilds it from the merged product instead of copying an input's. A ``render`` that raises ends
-    the run as a dataset record that fails its checks does.
+    rebuilds it from the merged product instead of copying an input's. A ``render`` that raises a
+    ``ValueError`` ends the run with exit 1 and ``internal_error: DatasetDocumentRefused <file> <word>``
+    (the error's ``reason`` when it has one, else its class name), and no dataset record is written.
     """
 
     suffix: str
