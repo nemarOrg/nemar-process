@@ -103,7 +103,7 @@ nemar-recipe version
 |---|---|---|
 | 0 | none | the run completed and the dataset record was written, whatever the mix of succeeded, failed and skipped |
 | 1 | `internal_error` | an uncaught error in the program itself, a signalJourney validator that cannot be built (it is built once, before anything is written) included; the class name goes to standard error, never a traceback; and a recipe's pinned quality plugin that cannot be loaded as declared (`plugin_unloadable: <plugin> <word>`, found by the preflight, so nothing is written; [plugins.md](plugins.md)) |
-| 2 | usage | argument errors, no output directory |
+| 2 | usage | argument errors, no output directory; a run the recipe's options cannot serve, reported as `run_refused: <word>` (nemar-ica's stored floor that does not match the run: "Starting from the stored floor" below), with nothing written |
 | 3 | `no_recordings` | no EEG recording was found (the dataset record is still written, with zero counts) |
 | 4 | `no_recording_succeeded` | recordings were found, at least one was not skipped for its format (it failed, or was skipped for another reason), and none succeeded (the record is written) |
 | 5 | `output_unusable` | `--out` cannot be created or written, or already holds product files, or the dataset record cannot be written |
@@ -147,6 +147,7 @@ Every discovered recording ends in exactly one row of the recordings table:
 | `skipped` | `ica_ineligible` | the decomposition recipe: its rank is too low (detail `rank_too_low`: fewer than two components could be fitted); nothing is wrong with the recording. There is no minimum sample count, so `nemar-ica` never gives the detail `insufficient_data` that the code reserves for one (a short recording is fitted, and the record states how the fit ended) |
 | `skipped` | `time_budget` | the run's time budget left the recording out (above) |
 | `failed` | `ica_degenerate` | the decomposition recipe: the decomposition came out unusable (step `ica`) |
+| `failed` | `floor_refused` | the decomposition recipe given a stored floor: the recording's stored decisions are absent, were made on another input, contradict themselves, or cannot be replayed on it (step `floor_decisions`; "Starting from the stored floor" below) |
 | `failed` | `disk_error` | writing or moving the recording's files failed (reading an input that cannot be read is `load_failed`) |
 | `failed` | `internal_error` | anything else the recipe's own code raised, and a record that fails its own checks |
 
@@ -451,14 +452,14 @@ Every refusal is a `DecisionsError` with one fixed word (`record_missing`, `reco
 The document is canonical JSON (keys sorted, no spaces, ASCII) and one newline, so two runs on the same recording give the same bytes; it holds no clock, run id or byte digest of the record.
 
 `desc-nemarfloor_decisions.json` is that file, written by `nemar-floor` on both inputs at the root of its product (`decisions.for_dataset`, format word `nemar.floor-decisions-dataset.v1`).
-It holds the run's `recipe` (`id`, `version`), `dataset` (`id`, `version`, `source_commit`, null where the run was not given one), `engine` (`package` and `version`, the eegprep text with its commit), `input` (`bids` or `zarr`; the profile follows, and each succeeded recording's `mask_grid` states it), `recordings_table` (the table's `location`, `sha256` and `size`) and `recordings`: one document per row of the recordings table, in the table's order (path order on a dataset directory, the index's order on the Zarr input).
+It holds the run's `recipe` (`id`, `version`), `dataset` (`id`, `version`, `source_commit`, null where the run was not given one), `engine` (`package` and `version`, the eegprep text with its commit), `image_digest` (the image the run stated it ran in, `--image-digest`, or null), `input` (`bids` or `zarr`; the profile follows, and each succeeded recording's `mask_grid` states it), `recordings_table` (the table's `location`, `sha256` and `size`) and `recordings`: one document per row of the recordings table, in the table's order (path order on a dataset directory, the index's order on the Zarr input).
 A recording that succeeded is `from_product` of the files the run wrote; one that failed or was skipped is `from_row` of its row, so it is in the file with its status, code, step and detail and every other field null.
 A row read back from the table has `n/a` in its text columns where the run's row held None (`decisions.untexted`).
 The command builds the file after the last recording and before the dataset record, which lists it under `extensions.nemar.dataset_files` with its SHA-256 and size.
 A product whose files disagree with its rows or records is refused (`DecisionsError`): the run exits 1 with the one line `internal_error: DatasetDocumentRefused desc-nemarfloor_decisions.json <word>` on standard error (the refusal's fixed word, such as `file_digest`), and neither the dataset record nor the dataQuality document is written.
 One recording's row cannot make the file unreadable: the command writes a row's `step` only when it is a step word (the progress contract's, `recipe.STEP_RE`) and its `detail` only when it is a word (`recipe.DETAIL_RE`, a fixed word or a class name), and `invalid_step` or `invalid_detail` in place of anything else (`cli.row_for`).
 `aggregate` rebuilds it from the merged product, never copying an input's, and the merged file is the bytes one run of all the recordings writes.
-`verify_dataset` (called by `dataset_text` and `loads_dataset`) holds the file to itself: its keys and format word, the shapes of `recipe`, `engine`, `dataset` and `recordings_table` (its `location` a file name beside the file, `sha256` 64 lowercase hex digits, `size` a whole number), each document by `verify`, each succeeded recording made by the file's recipe on the file's dataset, and each recording once.
+`verify_dataset` (called by `dataset_text` and `loads_dataset`) holds the file to itself: its keys and format word, the shapes of `recipe`, `engine`, `dataset`, `image_digest` and `recordings_table` (its `location` a file name beside the file, `sha256` 64 lowercase hex digits, `size` a whole number), each document by `verify`, each succeeded recording made by the file's recipe on the file's dataset, and each recording once.
 `read_product` reads the file from a product directory and also holds `recordings_table` to the table beside it (`table_digest`); `recording_of` returns one recording's document, or refuses with `recording_absent`.
 It is canonical JSON with no clock, so two runs give the same bytes (`tests/recipes/test_determinism_runs.py`); its size is the sum of its recordings' documents: a failed or skipped recording's is about 300 bytes, and a succeeded one's is about 6 KB that do not depend on the recording (the plan's steps and parameters, the files listed, the filters) plus what scales with it: about 100 bytes a channel in the channel table, about 14 bytes a bad window, and the channel names the step measurements list (flat, removed, noise-only and not assessed channels).
 The fixture recording (22 channels, 282 s, 40 bad windows) is about 10 KB, and a 128-channel recording of an hour is roughly 25 to 45 KB (12 to 13 KB of channel table, up to about 20 KB of bad windows when a large share of the hour is cut into short windows, a few KB of channel lists), so a dataset of a thousand such recordings writes a file of about 25 to 45 MB.
@@ -469,10 +470,10 @@ Replay runs again only what changes the samples, by the same eegprep calls in th
 The location guard is evaluated again and must give the stored branch; the channels the table calls bad are removed as `clean_channels` and `clean_channels_nolocs` remove what they flag (samples to float64, `pop_select(nochannel=...)`, eegprep's `update_clean_channel_mask`), without running RANSAC or the no-locations criterion.
 The bad windows, the line-noise excess and the metrics are read, not measured.
 The excess is stored to three decimals, so the larger of the two could tie where the floor's did not: the line frequency derived from it (`outputs.line_frequency`) is held to the row's `line_hz`, and on a tie of the stored values the row's decides.
-On such a tie `outputs.line_frequency` of the replayed result still names 50 Hz, so a writer that starts from the floor takes `line_hz` from the decisions' row (card P2).
+The replayed result then names the row's frequency (`FloorResult.line_hz`), so every writer that reads it (`outputs.line_frequency`, the metrics and the summary, and nemar-ica's quality plugins) says what the floor said.
 Every step, skip, rule and the plan hash (named as the decisions' recipe) are then held to the decisions.
 A difference raises `ReplayMismatch`, a plain exception with the step and one word; the recipe that starts from the floor (card P2) maps it to `floor_refused` at step `floor_decisions` with the detail `replay_mismatch`, and a `DecisionsError` to the detail `record_mismatch`.
-The bookkeeping of each step repeats `pipeline.process`'s for now; the two share their step helpers when the in-job path and the replay are unified (card P2).
+The run and the replay are one function of the data: `replay` calls `pipeline.process`'s own step functions (`open_recording`, `flatline`, `drift`, `band_stops`, `bad_channels`, `judged`, `windows_step`, `qc_step`, `filters_of`), handing them what the floor decided in place of what it measured.
 `tests/recipes/test_floor_replay_identity.py` holds the replay to the run on thirteen recordings: the fixture as published, with a flat channel, and with 50 Hz, 60 Hz and both added (the RANSAC branch with and without a removal); a set with positions at 250 Hz (RANSAC with its noise criterion) and one at 100 Hz with two unlocated channels (RANSAC without it, those two not assessed); three no-locations sets (a removal, a flat channel, both); a set of three channels; a 100 Hz set without positions (no criterion can run); and the short smoke set (window step skipped).
 It compares the samples byte for byte, every header field, the keep vectors, the sample mask, the filters, the metrics, the plan hash, and the product written from the replay.
 
@@ -595,7 +596,7 @@ The tests: `tests/recipes/test_floor_input_zarr_args.py` (arguments, the input o
 uv run --frozen --group runtime --extra cpu pytest tests/recipes/test_floor_input_zarr_network.py -m network -q
 ```
 
-## `nemar-ica` 1.0.0-b2: the decomposition
+## `nemar-ica` 1.0.0-b3: the decomposition
 
 `nemar-recipe run nemar-ica` decomposes every recording of a dataset into independent components, on the floor's cleaned data, and writes the decomposition, ASR's state and ICLabel's classification as files with a signalJourney record that names every setting, version, digest and fact that decides what the numbers are.
 It is one recipe with two inputs, as the floor is (`--input bids`, the default, or `--input zarr`; the Zarr input block of every record is written by the same common code as the floor's), and the product label is `nemarica`.
@@ -608,7 +609,8 @@ Reproducibility is pAMICA's promise as eegprep states and tests it: the same see
 ### The steps
 
 The floor's chain comes first, and its decisions are the first steps of the record (`load` to `qc`, the bad channels already removed from its working copy, which is what the next steps receive; the record also states the hash of those first steps as a floor plan, `floor_plan_hash`).
-It runs with the floor's parameters but three, legacy NEMAR's (the first two the owner's, 2026-11-23; the third set to match legacy and eegprep's default): the drift step is a FIR high-pass, `pop_eegfiltnew(locutoff=0.5)` with eegprep's default design (a 0.5 Hz transition band, -6 dB at 0.25 Hz, Hamming window, order 1320 at 200 Hz and 1650 at 250 Hz, recorded with the kernel's digest), in place of `clean_drifts`; RANSAC's correlation threshold is 0.85 in place of 0.8; and RANSAC's `max_broken_time` is 0.5 in place of 0.4 (a channel is removed when it is bad for more than half the recording: legacy's `clean_rawdata` default and eegprep's `clean_artifacts` default, `ChannelCriterionMaxBadTime`), recorded with the step's parameters and hashed; so `floor_plan_hash` is not a `nemar-floor` product's hash, and the floor itself keeps its own values (`nemar_floor.steps.Embedding`).
+It is the floor as it is, with the floor's own values (`clean_drifts` with its 0.25 to 0.75 Hz transition, RANSAC's `corr_threshold` 0.8 and `max_broken_time` 0.4; the owner's option A, 2026-12-01), either replayed from the stored floor's decisions (`--floor-decisions`, "Starting from the stored floor" below) or, without that option, run in the job by the same step functions; so `floor_plan_hash` is the plan hash of the `nemar-floor` `1.0.0-b3` product of the same recording.
+`1.0.0-b2` ran the floor with three of legacy NEMAR's values in their place (a 0.5 Hz FIR high-pass, RANSAC's 0.85 and 0.5); "Compared with legacy NEMAR" below keeps the comparison.
 Then, each an eegprep call:
 
 | # | Step id | eegprep function | Parameters (passed, then what eegprep applies) | Notes |
@@ -658,7 +660,7 @@ The chain is the same on both inputs, and the record says what the fit was given
 
 ```json
 {"source": "archive" | "serving_copy",
- "preprocessing": [{"step": "drift", "function": "eegprep.pop_eegfiltnew"}, ...,
+ "preprocessing": [{"step": "drift", "function": "eegprep.clean_drifts"}, ...,
                    {"step": "asr", "function": "eegprep.clean_asr"}, ...],
  "store": {"path": "...", "group": "...", "content_sha256": "..."},
  "channels": ["Fp1", ...],
@@ -666,7 +668,7 @@ The chain is the same on both inputs, and the record says what the fit was given
  "reference": "average", "unit": "uV"}
 ```
 
-`preprocessing` names, in the order they ran, the steps of the plan whose functions changed the data the fit received (the channel selection, the flatline and bad-channel removals, the drift high-pass, each line-noise band-stop, ASR's repair and the average reference); their parameters are those steps'.
+`preprocessing` names, in the order they ran, the steps of the plan whose functions changed the data the fit received (the channel selection, the flatline and bad-channel removals, the drift filter, each line-noise band-stop, ASR's repair and the average reference); their parameters are those steps'.
 
 ASR repairs its bursts and nothing is cut (the owner's decision, 2026-11-23); what it repaired is measured, so a recording with much noise shows: `asrBurstFraction`, from 0 to 1, the share of the recording's samples that ASR's reconstruction changed.
 Three things bound what it says.
@@ -705,18 +707,18 @@ Legacy NEMAR's EEGLAB pipeline (`eeg_nemar_preprocess.m` of sccn/NEMAR-pipeline,
 | Step | Legacy NEMAR | nemar-ica |
 |---|---|---|
 | Channels | removes the non-EEG types, keeps `EEG` | keeps `EEG` and untyped, row by row; on the Zarr input nemar-ica types each row from the store's group metadata (an interim until sccn/eegprep#669) |
-| Offset | `pop_rmbase` | none (the high-pass removes it) |
-| High-pass | `pop_eegfiltnew(locutoff=0.5)` | the same call (the floor itself keeps `clean_drifts`, 0.25 to 0.75 Hz) |
+| Offset | `pop_rmbase` | none (the drift filter removes it) |
+| High-pass | `pop_eegfiltnew(locutoff=0.5)` | the floor's `clean_drifts`, a 0.25 to 0.75 Hz transition (`1.0.0-b2` made legacy's call) |
 | Line noise | none removed (`LineNoiseCriterion=4` flags channels) | a band-stop at 50 or 60 Hz when its excess is at least 10 dB, until eegprep has ZapLine-plus (being ported upstream, sccn/eegprep#534); nemar-ica moves to it then |
 | Flat channels | `FlatlineCriterion=4` s | `max_flatline_duration=5` s |
-| Bad channels | `ChannelCriterion=0.85`, `LineNoiseCriterion=4`, `ChannelCriterionMaxBadTime` at its default 0.5 | RANSAC `corr_threshold=0.85`, `noise_threshold=4`, `max_broken_time=0.5` (or the no-locations criterion, whose `max_broken_time` is already 0.5; the floor itself keeps 0.8 and 0.4) |
+| Bad channels | `ChannelCriterion=0.85`, `LineNoiseCriterion=4`, `ChannelCriterionMaxBadTime` at its default 0.5 | the floor's RANSAC, `corr_threshold=0.8`, `noise_threshold=4`, `max_broken_time=0.4` (or the no-locations criterion, `max_broken_time=0.5`; `1.0.0-b2` used 0.85 and 0.5) |
 | ASR | `BurstCriterion=20`, `BurstRejection='on'` (the samples ASR would repair are removed), reference tolerances `[-Inf 5.5]` | `cutoff=30` (the owner's), repair, nothing removed, the share repaired recorded (`asrBurstFraction`), reference tolerances `(-3.5, 5.5)` (`clean_asr`'s default) |
 | Bad windows | `WindowCriterion=0.25`, tolerances `[-Inf 7]`, removed | measured (`max_bad_channels=0.2`, `zthresholds=(-3.5, 5)`), not removed |
 | Reference | none on `main` (an `avg_ref` step on the `plugin` branch) | average |
 | Decomposition | extended `runica`, `lrate=1e-5`, `maxsteps=2000`, its weight-change stop (1e-6; 1e-7 above 32 channels) (the AMICA branch is never reached: `K = 4`) | pAMICA, at most 4000 iterations, AMICA's convergence stops on and its rejection off, rank `N_good - 1` |
 | Classification | ICLabel, `pop_icflag` marks muscle and eye at 0.9 or more | ICLabel, nothing flagged |
 
-RANSAC's `max_broken_time` of 0.5 matches legacy and eegprep's default; the high-pass, the 0.85 threshold, the cutoff of 30 with the repair measured and not cut, AMICA's rejection off and its stops at up to 4000 iterations are the owner's (2026-11-23); the remaining differences (the offset removal, the flatline duration, the windows and bursts legacy cut, ASR's reference tolerances, ICLabel's flags) are proposals for the owner, not defaults this page changes.
+The drift step and the bad-channel values are the floor's since `1.0.0-b3` (the owner's option A, 2026-12-01: one floor, which nemar-ica adopts as it is); the cutoff of 30 with the repair measured and not cut, AMICA's rejection off and its stops at up to 4000 iterations are the owner's (2026-11-23); the remaining differences (the offset removal, the flatline duration, the windows and bursts legacy cut, ASR's reference tolerances, ICLabel's flags) are proposals for the owner, not defaults this page changes.
 
 ### Options
 
@@ -728,6 +730,7 @@ RANSAC's `max_broken_time` of 0.5 matches legacy and eegprep's default; the high
 | `--ica-max-iter N` | 4000 | the most iterations, recorded (AMICA's own stops may end the fit earlier), so that a short test product says so |
 | `--ica-parallel auto\|N` | `auto` | recordings decomposed at once, recorded ("Recordings at once" below): `auto` is the width rule on the GPU and one on the CPU; a number from 1 to 8 is taken as asked, on the CPU too, for manual and test runs; either is at most the number of recordings the run will run; both inputs |
 | `--time-budget-s N` | none | as for every recipe |
+| `--floor-decisions FILE` | none | both inputs: the stored `nemar-floor` product's `desc-nemarfloor_decisions.json` (or that product's directory, whose recordings table is then held to it too): the floor is replayed from it in place of being run, with the same result ("Starting from the stored floor" below); read once while the arguments are parsed and held to the run before anything is created |
 | `--serving-index FILE` | none | on a dataset directory only: the serving copy's `index.json`, from which the views of the serving copy take each recording's channel group ("The views" below), used only when it was built from the run's own `--source-commit`, or from the commit `--serving-index-commit` attests; read once while the arguments are parsed; a file it cannot use as a serving index (not strict JSON, not the shape the Zarr input reads, over the cap, or unreadable) never ends the run, and both views of the serving copy are skipped with `serving_index_unusable` (nemar-cli ADR 0141 as amended); `--input zarr` refuses the option (exit 2) |
 | `--serving-index-commit SHA` | none | on a dataset directory only, with `--serving-index` and `--source-commit`: the commit the serving index was built from, when it is not `--source-commit`, the commit of the version's tag; the caller attests that every file the serving copy was built from is the same at both ("The attested commit of the serving index" below); 40 lower-case hexadecimal digits, never `--source-commit` itself; recorded, never checked here |
 | `--serving-index-delta-path PATH` | none | repeatable, at most 32 values (counted as given, before a path given twice is kept once), with `--serving-index-commit` only: a path changed between `--source-commit` and `--serving-index-commit`, each NEMAR-owned metadata (under `.nemar/` or `.github/`, or a `.gitattributes` file at any depth) and a plain path; none when the commits change no file |
@@ -737,6 +740,45 @@ A dispatch that passes one must first make it change the derivative key.
 `--serving-index` changes the product too (the views of the serving copy are declared or skipped, and the record names the index), and the index must describe the data the run read: a row is used only when the index's `source_commit` is exactly the run's `--source-commit` (the lead's ruling), or exactly the commit the caller attests with `--serving-index-commit` (below), so a run without `--source-commit`, or given an index built from another commit (a later conversion, or a commit after the tag that nobody attested), declares neither view of the serving copy and lists both with `serving_index_stale`.
 The derivative key is nemar-cli's: a recipe that reads the serving index on the archive input is keyed under `nemar.derivative-key.v2` (nemar-cli ADR 0140), whose ninth line, `serving_index`, is `none` for a run given no index and `sha256:` with the digest of the index file for a run given one; an attested run is keyed by the tag's commit, `git:T`, and the digest of the staged index (nemar-cli ADR 0144); a dispatch passes the option with `--source-commit`.
 The attestation is not an input of the key, because it adds nothing the key does not already fix: S is in the index's bytes (its `source_commit`), so in the digest, and the delta paths are what GitHub's compare of `T...S` lists, a fixed function of the two commits, so two runs with the same T and the same index digest were handed the same attestation.
+
+### Starting from the stored floor
+
+Given `--floor-decisions`, nemar-ica starts from the stored `nemar-floor` product (card P2 of nemarOrg/nemar-process#137) and does not run the floor's searches: `floor_source.py` reads the file once (`decisions.loads_dataset`, or `read_product` for a product directory) and holds it to the run before anything is created.
+A refusal ends the run with exit 2 and one line, `run_refused: <word>`, on standard error, and nothing is written, not even `--out`:
+
+| Word | When |
+|---|---|
+| `floor_decisions_unusable` | the file is missing, unreadable, not its canonical bytes, or does not hold to itself (a document whose content was changed after it was read included); with a directory, the recordings table beside it is not the one the file names |
+| `floor_version_refused` | its recipe is not `nemar-floor` at the version nemar-ica starts from (`steps.FLOOR_VERSION`, `1.0.0-b3`) |
+| `floor_engine_differs` | its engine is not the run's (`eegprep` and its version text with the commit) |
+| `floor_dataset_differs` | its dataset id, version or source commit is not the run's (`--dataset-id`, `--dataset-version`, `--source-commit`, compared exactly, null included) |
+| `floor_input_differs` | the floor read another input (`bids` or `zarr`) than the run reads |
+
+Each recording then takes its own document from the file (by its path, the floor's row's) and the floor is replayed on it (`nemar_floor/replay.py`, above): the same step functions as the floor's own run, given the floor's decisions.
+A recording the floor failed or skipped ends as the floor's row says, with the floor's status, code, step and detail, and writes nothing.
+Any other refusal ends the recording `failed` with the code `floor_refused` at the step `floor_decisions`, and nothing of it is written:
+
+| Detail | When |
+|---|---|
+| `recording_absent` | the file has no document for the recording (the floor did not discover it) |
+| `input_mismatch` | the files read here are not the ones the floor read (their content digests, the record's `inputs`) |
+| `record_mismatch` | the document does not hold to itself (`DecisionsError`) |
+| `replay_mismatch` | the replay found the recording disagrees with the decisions (`ReplayMismatch`: a flat channel, the drift kernel, a band-stop, the branch or a bad channel, the mask grid, a step, the plan hash or the line frequency) |
+
+The step `floor_decisions` is not in nemar-ica's checkpoint map, so nemar-cli's counting rules count such a recording failed at the first checkpoint, `import`, as for a failure at a step the map does not name.
+Without the option the floor runs in the job with the same step functions and its own values, and the two give the same product: gate I2, held on the CPU by `tests/recipes/test_ica_from_floor.py` (the fixture cut to 8 channels and 60 seconds: the working copy, ASR's state, the decomposition and every file but the record are the same bytes, and the records differ only in the lineage below and the clock) and by `tests/e2e/test_nemar_ica_views_e2e.py` (the command on the whole fixture, a `nemar-floor` run, then `nemar-ica --floor-decisions`: every file is the same bytes but the four that state the lineage).
+The record states where its floor came from, in `extensions.nemar.ica.floor` (not in `_ica.json`, which is the same file either way):
+
+```json
+{"source": "stored" | "in_job",
+ "recipe": {"id": "nemar-floor", "version": "1.0.0-b3"},
+ "file_sha256": "<the decisions file's bytes>" | null,
+ "record_content_sha256": "<the floor record's content_sha256>" | null,
+ "plan_hash": "sha256:...", "input_digest": "sha256:...", "image_digest": "sha256:..." | null}
+```
+
+`plan_hash` is the floor's plan hash for the recording, the record's `floor_plan_hash` either way; `input_digest` is the SHA-256 of the canonical JSON of the inputs the floor read (the record's `inputs`), the same either way; `image_digest` is the image the stored floor ran in (its file's `image_digest`), or the run's own when the floor ran in the job.
+The dataset record adds `floor`: for a stored floor its `source`, `recipe`, the file's `file_sha256` and `file_size`, `dataset`, `engine`, `image_digest`, `input`, `recordings_table` and `n_recordings`; for a floor run in the job its `source` and `recipe`.
 
 ### The attested commit of the serving index
 
@@ -873,7 +915,7 @@ The record's recipe metrics are the floor's and `icaRank`, `icaIterations` and `
 
 ### What the record says
 
-`extensions.nemar.ica` (and `_ica.json`, which is the same block under the recipe's name and version, less `parallel_width` and `gpu_allocator_limit_mb`) holds:
+`extensions.nemar.ica` (and `_ica.json`, which is the same block under the recipe's name and version, less `parallel_width`, `gpu_allocator_limit_mb` and `floor`) holds:
 
 - `engine` (`pamica-torch` or `amica15`), `start` (`pamica_seed`, or `amica15_clock` for the binary), `reorder`, `reference` (`average`), the versions of eegprep (with its commit, below), pamica, torch and onnxruntime (ICLabel's runtime);
 - for pAMICA, a `pamica` block that is `EEG['etc']['pamica']` copied whole, every key under eegprep's name and value (version, torch, device, dtype, seed, `n_models`, `n_mix`, `max_iter`, `block_size`, threads, `pcakeep`, `rank`, `backend`, `pipeline`, the mapped settings of the table above, `iterations`, `stop_reason`, `did_converge`, `final_ll`, `best_ll`, `best_iter`, and since sccn/eegprep#674 the rejection's account, `rejection_passes`, `n_good_samples` and `n_rejected_samples`); the top-level `seed`, `n_models`, `n_mix`, `max_iter`, `block_size`, `pcakeep`, `rank`, `iterations`, `stop_reason`, `did_converge` and the log-likelihoods are copies of it;
@@ -882,12 +924,13 @@ The record's recipe metrics are the floor's and `icaRank`, `icaIterations` and `
 - `dtype` (`float64`) and `engine_input_dtype`: the binary reads the 32-bit data file eegprep writes for it, so it sees the data rounded to float32 (about 1e-7 relative), which the float32-stored EEGLAB sample of the informational comparison does not show;
 - ASR's `maxmem_mb`, the digest of its state (of the `_asr.json` bytes), the cutoff, the window and step it applied and the channels it names;
 - `decomposition_input`, `asr_burst_fraction`, `asr_bursts` and `browser_transform` ("The decomposition input and the browser weights" above);
+- `floor`: where the floor came from, the stored product or the job ("Starting from the stored floor" above); in the record only, never in `_ica.json`;
 - `positions`: where the channels' positions came from, as the loader read them ("The views" below): `source` (`electrodes.tsv`, `embedded` or `none`), and the `coordinate_system` and `coordinate_units` the dataset stated for them, each null when it stated none;
 - `serving_index`: on a dataset directory given `--serving-index`, the index it read: its `sha256` (of the file's bytes), the `dataset_id` it names, `source_commit`, the commit of the version the index stands for (the commit it names, except for an index of the run's dataset under an attestation it matches, where it is the tag's commit T and the index's own commit is `attestation.index_commit`), the recording's `row` (`path`, `group`, `rate`, `n_samples`) with `reason` null, or `row` null with the `reason` it gave none (`not_in_serving_index`, `serving_index_stale`, or `serving_index_unusable` for a file it could not use, whose `sha256` is then that of the bytes read, or null when none could be read, and whose `dataset_id` and `source_commit` are null), and `attestation`: null without `--serving-index-commit`, else `{tag_commit, index_commit, equivalence, delta_paths, invariant, commit_check}`, the tag's commit (the run's `--source-commit`), the commit the caller attests the index was built from, `metadata_only`, the paths changed between the two (sorted, each once, possibly none), `same_files_as_tag` and `attested_by_caller` ("The attested commit of the serving index" above); `serving_index` is null on a dataset directory given no index and on the serving copy (whose store is `decomposition_input.store`);
 - the good-channel set and its count, ICLabel's version, the packaged network file eegprep says ran (`network`, `iclabel.onnx`), its SHA-256 and the threads its onnxruntime session runs with (`onnxruntime_threads`: `intra_op` and `inter_op`, each the session's count or `default`, outside the run's thread pin), and the input profile (`archive` for a dataset directory, `serving` for the Zarr serving copy);
 - the device facts: `device_requested`, `device` (the one that ran), `device_reason` (the resolution's reason, or `cuda_oom` or `gpu_contended` after a move), `fallback` (true exactly when `device_requested` is `auto` and the CPU ran), `gpu_memory_cap_mb` (the cap passed in `NEMAR_GPU_MEMORY_MB`, as the job read it when it first initialized CUDA; null when none was passed or the job never initialized CUDA), `gpu_allocator_limit_mb` (the most torch's allocator could reserve in the fit's process, `min(cap, the GPU's memory)` in whole mebibytes, the GPU's memory when no cap was passed; null when the job never initialized CUDA; the CUDA context and the libraries' own memory come on top of it), `gpu_name` (CUDA only), `torch_version`, `torch_cuda`, `threads`, `image_flavor` (from `/opt/nemar/flavor`, null outside an image) and `parallel_width` (the width the job ran at when the recording started, "Recordings at once" above; in a wider job `gpu_allocator_limit_mb` is the worker's share; `_ica.json` holds neither of these two width facts, which only the record states); `bit_reproducible` follows the device that ran the recording, so a refit on the CPU with one thread states true.
 
-The dataset record adds `devices` (the recordings that wrote a product, per device: a recording that failed is in no count, whatever device it started on), `fallbacks` (every device event, in the order made, each with its `event` and `path`, for `gpu_contended` the two readings `baseline_bytes` and `others_bytes` and the same in mebibytes, `baseline_mib` and `others_mib`, and the job's width before and after it, `width_before` and `width_after`; empty when none), `gpu_contention_mib` (256) and `ica_run` (engine, device asked for, threads, iterations and `parallel`, the plan of the run's width), because its steps hold only constants.
+The dataset record adds `floor` ("Starting from the stored floor" above), `devices` (the recordings that wrote a product, per device: a recording that failed is in no count, whatever device it started on), `fallbacks` (every device event, in the order made, each with its `event` and `path`, for `gpu_contended` the two readings `baseline_bytes` and `others_bytes` and the same in mebibytes, `baseline_mib` and `others_mib`, and the job's width before and after it, `width_before` and `width_after`; empty when none), `gpu_contention_mib` (256) and `ica_run` (engine, device asked for, threads, iterations and `parallel`, the plan of the run's width), because its steps hold only constants.
 A merge of product directories (`aggregate`) ran no recording and states none of them; each row of its table still says its recording's device (carrying each input's `fallbacks` and `devices` into a merge is nemarOrg/nemar-process#72).
 `devices` is counted when a recording's product is written, before the command checks its row and moves its files, so a recording that fails at either step is still counted (nemarOrg/nemar-process#71).
 
@@ -939,10 +982,12 @@ A view over the registry's caps (more than 1,024 channels, say, whose layout is 
 | `failed` | `step_failed` | `iclabel_frame_unoriented` (step `iclabel_locations`), the same check | as above, because the coordsystem names a frame eegprep gives no orientation, so it applied none of the electrodes file's positions (below) |
 | `failed` | `step_failed` | the exception's class (step `iclabel`) | ICLabel raised after the fit |
 | `failed` | `internal_error` | `serving_rows_mismatch` (step `reref`) | on the Zarr input, the kept channels are not the store's rows they name: a fault of the recipe, never of the data |
+| `failed` | `floor_refused` | `recording_absent`, `input_mismatch`, `record_mismatch` or `replay_mismatch` (step `floor_decisions`) | given `--floor-decisions`, the recording's stored decisions cannot be used ("Starting from the stored floor" above) |
+| the floor's | the floor's | the floor's | given `--floor-decisions`, a recording the floor failed or skipped ends as the floor's row says |
 
 `asr_unstable`'s limit is derived from a measured quantity, not measured itself: on 240 recordings of a public dataset with eegprep 0.5.0, the 2-norm of ASR's reconstruction matrix `R` was at most 16.5 on the 232 sound ones and about 1e13 on the 8 others, where an update inverted a singular value that is zero in exact arithmetic. The check compares peaks instead, and an output sample is `R` times an input sample, so the ratio of the output's largest absolute value to the input's is at most `||R|| * sqrt(C)` for `C` channels: about 86 at those recordings' 27 channels and about 528 at the cap of 1,024, which leaves sound data about one order of magnitude under 1000 at the cap. The ratio of peaks itself was not measured on the 240 recordings; on the failing recording that was traced it was about 4e11 (output up to 2.5e15 uV against an input peak of 5882 uV).
 `rank_collapsed` is what such an output did next on those 8 recordings: its burst left the decomposition input a numerical rank of 1 or 2, pAMICA kept that many components (correct for its input), and reading the variance of the components up to the recipe's rank raised a bare `ValueError` from eegprep's `eeg_pvaf`; the check names it whatever caused the collapse.
-`asr_maxmem`, `asr_unstable`, `ica_degenerate` and `rank_collapsed` are deterministic failures; the transient ones (`out_of_memory`, `internal_error`, `disk_error`, `time_budget`) name only transient failures.
+`asr_maxmem`, `asr_unstable`, `ica_degenerate`, `rank_collapsed` and `floor_refused` are deterministic failures (a `floor_refused` recording is refused again under the same stored floor); the transient ones (`out_of_memory`, `internal_error`, `disk_error`, `time_budget`) name only transient failures.
 A recording that fails writes nothing.
 No minimum number of samples is enforced: a short recording is fitted, and `stop_reason` and the log-likelihoods say how the fit ended.
 
@@ -1045,21 +1090,26 @@ The two checks `nemar-ica` makes on ASR's output and on the fit (`ASR_GAIN_LIMIT
 `nemar-floor` became `1.0.0-b3` with the dataset decisions file (card P1 of nemarOrg/nemar-process#137), because image 0.1.2 published it at `1.0.0-b2` and the file is a change of its product; no decision changed, so its golden files moved to `tests/recipes/golden/nemar-floor-1.0.0-b3/`, where `channels.tsv` and `badsegments.tsv` are byte-identical and `decisions.json` differs in `recipe.version` and `plan_hash` alone.
 The hook it uses, `Recipe.dataset_documents` in `common/recipe.py`, is a change the common layer's bump is skipped for, and `COMMON_VERSION` stays `1.0.0-b2`: it adds `dataset_files` only to the dataset record of `nemar-floor` `1.0.0-b3`, which no published image wrote, and a recipe that declares no dataset document writes the same bytes as before.
 The row words added with it (`recipe.STEP_RE` and `recipe.DETAIL_RE`, and `cli.row_for` writing `invalid_step` or `invalid_detail` in place of anything else) change no byte any released (recipe, version, input) wrote, because every step and detail a recipe and the command produce (step ids, plugin names, fixed words and class names) already match them.
-`nemar-ica` stays `1.0.0-b2` and its product is unchanged: its records name the floor's part of their plan (`floor_plan_hash`) with `nemar_ica.steps.FLOOR_PLAN_VERSION`, `1.0.0-b2`, the floor version it was cut with, in place of the floor's current version, and `tests/e2e/test_nemar_ica_views_e2e.py` holds that hash to its kept copy; the pin moves with `nemar-ica`'s own version (card P2).
-nemar-cli's registry and progress vectors name the floor's version, so the progress and runner pins on the epic branch name nemarOrg/nemar-cli#2586, the draft that moves the floor to `1.0.0-b3` there ([contracts.md](contracts.md)); they move to its merged commit after the image release.
+`nemar-ica` became `1.0.0-b3` when it started from the floor as it is (card P2 of nemarOrg/nemar-process#137, the owner's option A of 2026-12-01): legacy NEMAR's three values were removed from its floor (the 0.5 Hz FIR high-pass in place of `clean_drifts`, RANSAC's 0.85 and 0.5 in place of 0.8 and 0.4), so its outputs change, and `floor_plan_hash` is now named with the floor's version, `nemar_ica.steps.FLOOR_VERSION` (`1.0.0-b3`, held equal to the floor's own `RECIPE_VERSION` by `tests/recipes/test_nemar_ica.py`), the plan hash of the floor's own product.
+On the fixture (`tests/fixtures/ica-views`, made again for `1.0.0-b3`) the floor judged the same channels bad (O1 and T6), the drift filter is `clean_drifts` (a 1,005-tap kernel) in place of the order-1320 FIR, the window step found 40 bad windows in place of 32 (49.4 percent good samples in place of 40.8), ASR repaired 59 spans in place of 67, no line-noise band-stop ran in either, and the decomposition and every file after it changed accordingly.
+The decomposition is validated again against `1.0.0-b2` on the canary (card S1) before it reaches production.
+The stored floor (`--floor-decisions`), the code `floor_refused` (`errors.FLOOR_REFUSED`) and the refusal of a run with a fixed word (`recipe.RunRefused`, `run_refused: <word>`, exit 2) are a change the common layer's bump is skipped for, and `COMMON_VERSION` stays `1.0.0-b2`: only `nemar-ica` `1.0.0-b3`, which no published image wrote, writes the code or takes the option, and the floor's records are byte-identical (`plan.recorded_highpass`, which only the removed FIR step called, is gone and changes no byte).
+The floor's step functions shared by its run and its replay (`pipeline.py`) and the line frequency a replayed result carries (`FloorResult.line_hz`) change no byte the floor writes: its golden files and gate I1 are unchanged.
+The floor's decisions file gained `image_digest` with this change, inside the unpublished `nemar-floor` `1.0.0-b3`, so the floor's version does not move.
+nemar-cli's registry and progress vectors name the floor's version, so the progress and runner pins on the epic branch name nemarOrg/nemar-cli#2586, the draft that moves the floor and `nemar-ica` to `1.0.0-b3` there ([contracts.md](contracts.md)); they move to its merged commit after the image release.
 
 A second recipe that embeds the floor uses these, none of which the floor sets:
 
 - `Recipe.threads` (a number, or a function of the options), `Recipe.seeds` (`(name, value)` pairs, so the recipe stays hashable, added to `determinism.SEEDS`; a name the engine fixes is refused), `Recipe.engine_extra` (fields added to the engine stamp; a field the stamp has is refused) and `Recipe.preflight`, all described above, and `Recipe.options` with the shared `TIME_BUDGET_S`.
 - `Recipe.dataset_documents`: files at the root of the product that the recipe builds from the recordings' files and the table (`DatasetDocument(suffix, extension, render)`, named `desc-<label>_<suffix>.<extension>`); the command renders each after the last recording, writes it, lists it in the dataset record's `extensions.nemar.dataset_files`, and in `aggregate` rebuilds it from the merged product instead of copying an input's. A variant declares the same names. The floor's is its decisions file; nemar-ica declares none, so its records are what they were.
-- `Recipe.bind_options(options, identity)`: the options as the run takes them, given the run's identity, for options that must agree with it (nemar-ica binds its serving index to the attestation of its commit, `nemar_ica.options.bind`); a `ValueError` is a usage error (exit 2) reported before anything is created, and the default takes the options as given.
+- `Recipe.bind_options(options, identity)`: the options as the run takes them, given the run's identity, for options that must agree with it (nemar-ica binds its serving index to the attestation of its commit, `nemar_ica.options.bind`); a `ValueError` is a usage error (exit 2) reported before anything is created, a `RunRefused` is the same exit with the one line `run_refused: <word>` (nemar-ica's stored floor), and the default takes the options as given.
 - `nemar_floor.process(loaded, recipe_id=, recipe_version=)` names the plan it builds (the floor's by default).
 - `nemar_floor.outputs.write_product(..., info=, extra_products=, summary_extra=, nemar_extra=, profile=)` writes the floor's files (the channel table, the bad segments and the sample mask when the window step ran, the filters and the QC metrics: five files, four when the window step was skipped) under another recipe's label, name and version, then the recipe's own `Product`s (each belongs to a step of the plan, its writer returns the matrix fields for its entry, and two files with one suffix and extension are refused as `internal_error` / `duplicate_file` before any is written), and builds one record; the defaults are the floor's own.
   `nemar_extra` adds keys to `extensions.nemar` (a recipe with a remote input says where the data came from); a key the record already has is refused, `mask_grid` among them, because the grid is the floor's own.
   The `profile` of `mask_grid` (`archive` or `serving`, which `profile=` names) is `nemar_extra["input"]["profile"]` when the recipe states one, so an embedder on the Zarr input is labeled `serving` without passing it, and `archive` when there is neither; a `profile=` that disagrees with the stated one, or is neither word, is refused with a `ValueError` before any file is made.
 - `files.write_matrix_tsv(path, rows, columns)` writes a numeric matrix as a header of column labels and rows of `format(x, ".17g")`, with no row-label column, so that float64 values read back exactly; NaN, infinity, non-numbers, an integer too large for a float, a matrix with no rows or no columns, and a column label that is empty, repeated, or holds a control character, a Unicode line or paragraph separator or a double quote are refused before a file is made.
 - `Plan.hash_as(recipe_id, version, upto_step)` is the hash the plan's first steps (and the skips among them) would have had as the plan of the embedded recipe, for a record that states which floor decisions it shares.
-- `errors.EngineUnavailable`, and the codes `ica_ineligible`, `ica_degenerate` and `time_budget`.
+- `errors.EngineUnavailable`, and the codes `ica_ineligible`, `ica_degenerate`, `time_budget` and `floor_refused`.
 
 ## Running the tests
 
