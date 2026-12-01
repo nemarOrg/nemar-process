@@ -449,3 +449,50 @@ def test_a_skipped_window_step_carries_no_mask(short_run):
     assert len(carried) == 3
     assert not any(location.endswith("_samplemask.tsv") for location in carried)
     assert records.check(record, sj.validator()) == []
+
+
+def test_the_channels_block_sits_on_flatline_when_the_bad_channel_step_was_skipped(tmp_path):
+    few = next(case for case in CASES if case.name == "few_channels")
+    one = run(few, tmp_path)
+    record = one.product.record
+    assert not any(step["stepId"] == "bad_channels" for step in record["processingSteps"])
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "channels.tsv")
+    holders = [
+        step["stepId"]
+        for step in record["processingSteps"]
+        for target in step["outputTargets"]
+        if target["targetType"] == "inlineData" and target["location"] == location
+    ]
+    assert holders == ["flatline"]
+    assert records.check(record, sj.validator()) == []
+    assert (
+        decisions.rendered(one.document)["channels.tsv"] == _inline_block(record, location)["data"]
+    )
+
+
+def test_a_recipe_that_embeds_the_floor_carries_no_block(tmp_path):
+    """nemar-ica writes the floor's files through the floor's writer under its own name: its record
+    carries none of them inline (``outputs.INLINE_RECIPES``), and is otherwise sound."""
+    from nemar_process.common import determinism, io
+    from nemar_process.nemar_floor import outputs, process
+    from nemar_process.nemar_ica import outputs as ica_outputs
+    from nemar_process.nemar_ica import steps as ica_steps
+    from recipe_support import DATASET, loaded_fixture, make_context
+
+    (recording,) = io.discover(DATASET)
+    loaded = loaded_fixture()
+    inputs = loaded.inputs
+    with determinism.pinned_threads():
+        result = process(
+            loaded, recipe_id=ica_steps.RECIPE_ID, recipe_version=ica_steps.RECIPE_VERSION
+        )
+    product = outputs.write_product(
+        recording, make_context(), tmp_path, result, inputs, info=ica_outputs.INFO
+    )
+    record = product.record
+    assert record["pipelineInfo"]["name"] == "nemar-ica"
+    kinds = {t["targetType"] for s in record["processingSteps"] for t in s["outputTargets"]}
+    assert "inlineData" not in kinds
+    roles = {entry["role"] for entry in record["extensions"]["nemar"]["outputs"]}
+    assert {"channels.tsv", "samplemask.tsv", "filters.json", "qc.json"} <= roles
+    assert records.check(record, sj.validator()) == []
