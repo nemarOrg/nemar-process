@@ -13,6 +13,12 @@ neuroschema 0.6.0 declarations, ADR 0137) and its recipe metrics (``metrics``, n
 ``qualityMetric`` objects whose producer is the recipe). The PyPI validator checks neither timestamps nor non-finite
 numbers nor references, and knows nothing of views or metrics, so ``check`` does (``TIMESTAMP``; the
 writer refuses NaN; ``references_problems``; ``views_problems``; ``metrics_problems``).
+
+A record can carry a file's exact text itself, as an ``inlineData`` output target of the step that
+wrote the file (``InlineTarget``): the floor's record carries its decisions that way and is their
+canonical form, the files being projections of the same text. ``inline_problems`` holds each such
+block to its file: UTF-8 text, on the step of a file target of the same location, whose bytes are the
+size and SHA-256 the ``outputs`` entry of that file states.
 """
 
 from __future__ import annotations
@@ -59,6 +65,27 @@ class FileTarget:
     description: str
 
 
+@dataclass(frozen=True)
+class InlineTarget:
+    """A file's exact text, carried in the record on the step that produced the file.
+
+    It becomes an output target ``{"targetType": "inlineData", "description", "location", "data",
+    "encoding": "utf-8", "formatDescription"}`` placed after that step's file targets: ``data`` is
+    the file's whole text, so its UTF-8 bytes are the file's bytes (``inline_problems``), and
+    ``location`` names the file target it is the text of.
+    """
+
+    step_id: str
+    location: str
+    description: str
+    format_description: str
+    text: str
+
+
+INLINE = "inlineData"
+INLINE_ENCODING = "utf-8"
+
+
 def output_entry(root: Path, location: str, role: str, **optional: Any) -> dict[str, Any]:
     """An ``extensions.nemar.outputs`` entry: the size and SHA-256 of the bytes on disk.
 
@@ -80,6 +107,7 @@ def _processing_steps(
     recording: Recording,
     label: str,
     file_targets: Sequence[FileTarget],
+    inline_targets: Sequence[InlineTarget] = (),
 ) -> list[dict[str, Any]]:
     entities = naming.product_entities(recording.path, label)
     steps: list[dict[str, Any]] = []
@@ -115,6 +143,18 @@ def _processing_steps(
                 "entityLabels": dict(entities),
             }
             for target in file_targets
+            if target.step_id == step.step_id
+        ]
+        targets += [
+            {
+                "targetType": INLINE,
+                "description": target.description,
+                "location": target.location,
+                "data": target.text,
+                "encoding": INLINE_ENCODING,
+                "formatDescription": target.format_description,
+            }
+            for target in inline_targets
             if target.step_id == step.step_id
         ]
         entry: dict[str, Any] = {
@@ -158,8 +198,12 @@ def build_recording_record(
     summary_metrics: dict[str, Any],
     context: RunContext,
     nemar_extra: Mapping[str, Any] | None = None,
+    inline_targets: Sequence[InlineTarget] = (),
 ) -> dict[str, Any]:
     """The per-recording record: the plan as executed, its hash, and what was read and written.
+
+    ``inline_targets`` are files whose exact text the record carries (``InlineTarget``), each on
+    the step of its file target; ``inline_problems`` holds them to ``outputs``.
 
     ``nemar_extra`` are keys a recipe adds to ``extensions.nemar`` (where a remote input came from);
     one the record already has is refused, and so is ``plugins``: the plugins' entries come from the
@@ -181,7 +225,9 @@ def build_recording_record(
             "pipelineType": recipe.pipeline_type,
             "executionDate": utc_now(),
         },
-        "processingSteps": _processing_steps(plan, recording, recipe.label, file_targets),
+        "processingSteps": _processing_steps(
+            plan, recording, recipe.label, file_targets, inline_targets
+        ),
         "summaryMetrics": summary_metrics,
         "extensions": {
             "nemar": {
@@ -358,9 +404,50 @@ def views_problems(record: Mapping[str, Any]) -> list[str]:
     return problems
 
 
+def inline_problems(record: Mapping[str, Any]) -> list[str]:
+    """What is wrong with the files a record carries inline (``InlineTarget``), or nothing.
+
+    Each ``inlineData`` target is UTF-8 text (``data`` a string, ``encoding`` ``utf-8``), names by
+    ``location`` a file target of its own step, is the only block that names it, and its bytes have
+    the size and SHA-256 that file's ``extensions.nemar.outputs`` entry states, so the block and the
+    file are the same bytes and neither can change without the other.
+    """
+    nemar = record.get("extensions", {}).get("nemar", {})
+    written = {
+        entry.get("location"): (entry.get("size"), entry.get("sha256"))
+        for entry in nemar.get("outputs", [])
+        if isinstance(entry, Mapping)
+    }
+    problems: list[str] = []
+    seen: set[Any] = set()
+    for step in record.get("processingSteps", []):
+        targets = [t for t in step.get("outputTargets", []) if isinstance(t, Mapping)]
+        files_here = {t.get("location") for t in targets if t.get("targetType") == "file"}
+        for target in targets:
+            if target.get("targetType") != INLINE:
+                continue
+            location, data = target.get("location"), target.get("data")
+            where = "{} carries {}".format(step.get("stepId"), location)
+            try:
+                encoded = data.encode("utf-8") if isinstance(data, str) else None
+            except UnicodeEncodeError:
+                encoded = None
+            if encoded is None or target.get("encoding") != INLINE_ENCODING:
+                problems.append("{} as other than UTF-8 text".format(where))
+            elif not isinstance(location, str) or location not in files_here:
+                problems.append("{}, no file target of its step".format(where))
+            elif location in seen:
+                problems.append("{} a second time".format(where))
+            elif written.get(location) != (len(encoded), hashlib.sha256(encoded).hexdigest()):
+                problems.append("{} with other bytes than its outputs entry".format(where))
+            seen.add(location)
+    return problems
+
+
 def problems_of(record: Mapping[str, Any], validator: Any) -> list[tuple[str, str]]:
     """Everything wrong with a record, each as (category, text): the schema, the timestamps, the
-    references, the views, the plan hash. The category is a fixed word; the text can quote the record."""
+    references, the views, the metrics, the inline files, the plan hash. The category is a fixed
+    word; the text can quote the record."""
     found = [
         ("schema", str(problem))
         for problem in validator.validate(dict(record), raise_exceptions=False)
@@ -369,6 +456,7 @@ def problems_of(record: Mapping[str, Any], validator: Any) -> list[tuple[str, st
     found += [("reference", problem) for problem in references_problems(record)]
     found += [("views", problem) for problem in views_problems(record)]
     found += [("metrics", problem) for problem in metrics_problems(record)]
+    found += [("inline", problem) for problem in inline_problems(record)]
     if record.get("extensions", {}).get("nemar", {}).get("profile") == "recording":
         found += [("plan_hash", problem) for problem in plans.verify(dict(record))]
     return found
