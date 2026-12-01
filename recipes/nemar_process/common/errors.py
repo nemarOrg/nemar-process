@@ -33,6 +33,7 @@ Code = Literal[
     "ica_ineligible",
     "ica_degenerate",
     "time_budget",
+    "floor_refused",
 ]
 
 LOAD_FAILED: Final = "load_failed"
@@ -61,6 +62,10 @@ TIME_BUDGET: Final = "time_budget"
 INSUFFICIENT_DATA: Final = "insufficient_data"
 RANK_TOO_LOW: Final = "rank_too_low"
 CUDA: Final = "cuda"  # the detail of an out_of_memory that was the GPU's
+# A recipe that starts from a stored floor product (nemar-ica given --floor-decisions): a recording whose
+# stored decisions are absent, were made on another input, contradict themselves or cannot be replayed
+# on the recording ends here, at the step ``floor_decisions`` (``nemar_ica.floor_source``).
+FLOOR_REFUSED: Final = "floor_refused"
 
 # What a recipe says when its engine cannot run: one fixed word, never text that could hold a path.
 REASON = re.compile(r"[a-z0-9_]{1,40}")

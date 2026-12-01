@@ -1,0 +1,561 @@
+"""``nemar-ica`` starts from the stored floor (card P2 of nemarOrg/nemar-process#137).
+
+The floor runs on the tiny recording (the EEG fixture cut to 8 channels and 60 seconds, as in
+``test_nemar_ica.py``), its product is written and its dataset decisions file is built from that
+product as the command builds it (``decisions.for_dataset``). nemar-ica then runs on the same recording
+twice, its floor run in the job and replayed from that file (``--floor-decisions``):
+
+* gate I2 on the CPU: the two give the same working copy, ASR state, decomposition and files, and their
+  records differ only in where the floor came from (``extensions.nemar.ica.floor``) and the clock;
+* the lineage the record states, and the dataset record's summary;
+* every refusal, each made by editing the real decisions file: the run's (``run_refused: <word>``,
+  exit 2, nothing written) through the command, and the recording's (``floor_refused`` at
+  ``floor_decisions``), with a recording the floor failed or skipped keeping the floor's own end;
+* two runs from the stored floor give the same bytes.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import hashlib
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from floor_replay_support import resigned
+from nemar_process import cli as command
+from nemar_process.common import determinism, device, files, io, records, versions
+from nemar_process.common.errors import RecordingError, RecordingSkipped
+from nemar_process.common.recipe import Identity, RunRefused
+from nemar_process.nemar_floor import decisions
+from nemar_process.nemar_floor import outputs as floor_outputs
+from nemar_process.nemar_floor import steps as floor_steps
+from nemar_process.nemar_floor.pipeline import process as floor_process
+from nemar_process.nemar_ica import floor_source, outputs, pipeline, steps
+from nemar_process.nemar_ica import recipe as ica_recipe
+from nemar_process.nemar_ica.options import Settings
+from recipe_support import DATASET, DATASET_ID, DATASET_VERSION, SOURCE_COMMIT, make_context
+from test_nemar_ica import TINY, cut_fixture, run_context
+from views_support import make_host
+
+FLOOR_IMAGE = "sha256:" + "f" * 64
+TABLE = {"location": "desc-nemarfloor_recordings.tsv", "sha256": "0" * 64, "size": 0}
+LINEAGE = (
+    "source",
+    "recipe",
+    "file_sha256",
+    "record_content_sha256",
+    "plan_hash",
+    "input_digest",
+    "image_digest",
+)
+
+
+def floor_file(found: dict, path: Path) -> Path:
+    """A dataset decisions file with the content ``found``, in its canonical bytes."""
+    files.write_text(path, decisions.dataset_text(found))
+    return path
+
+
+@pytest.fixture(scope="module")
+def stored_floor(tmp_path_factory):
+    """The floor's product of the tiny recording and its dataset decisions file."""
+    root = tmp_path_factory.mktemp("floor")
+    (recording,) = io.discover(DATASET)
+    context = make_context()
+    directory = root / "product"
+    with determinism.pinned_threads():
+        loaded = cut_fixture()
+        inputs = loaded.inputs
+        result = floor_process(loaded)
+        product = floor_outputs.write_product(recording, context, directory, result, inputs)
+    found = decisions.for_dataset(
+        directory,
+        "nemarfloor",
+        [product.row],
+        recipe={"id": floor_steps.RECIPE_ID, "version": floor_steps.RECIPE_VERSION},
+        dataset={"id": DATASET_ID, "version": DATASET_VERSION, "source_commit": SOURCE_COMMIT},
+        engine=context.engine,
+        input_kind="bids",
+        table=TABLE,
+        image_digest=FLOOR_IMAGE,
+    )
+    path = floor_file(found, root / "desc-nemarfloor_decisions.json")
+    return path, found, product, recording
+
+
+@dataclasses.dataclass
+class Written:
+    """A recording's product with the directory it was written into."""
+
+    product: Any
+    directory: Path
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.product, name)
+
+
+def ica_run(directory: Path, stored: floor_source.StoredFloor | None, **given):
+    """nemar-ica on the tiny recording, its floor run here (``stored`` None) or replayed from the
+    stored file, as ``outputs.produce`` runs it: (the decomposition, the product)."""
+    context = run_context(**{**TINY, **given})
+    recording = io.discover(DATASET)[0]
+    settings = Settings.from_options(context.options)
+    with determinism.pinned_threads(settings.threads), command.quiet():
+        document = None if stored is None else floor_source.document_for(stored, recording.path)
+        loaded = cut_fixture()
+        inputs = loaded.inputs
+        fit = pipeline.process(loaded, settings, device.resolve("cpu"), floor_document=document)
+        product = outputs.write_product(
+            recording,
+            context,
+            directory,
+            fit,
+            inputs,
+            profile="archive",
+            lineage=floor_source.lineage(
+                stored, document, fit.floor_plan_hash, inputs, context.identity.image_digest
+            ),
+        )
+    return fit, Written(product, directory)
+
+
+@pytest.fixture(scope="module")
+def both(stored_floor, tmp_path_factory):
+    path = stored_floor[0]
+    stored = floor_source.read(str(path))
+    in_job = ica_run(tmp_path_factory.mktemp("in-job"), None)
+    replayed = ica_run(tmp_path_factory.mktemp("stored"), stored)
+    again = ica_run(tmp_path_factory.mktemp("stored-again"), stored)
+    return in_job, replayed, again, stored
+
+
+# ---- gate I2: the decomposition from the stored floor is the decomposition on the floor run here ----
+
+
+def test_i2_the_working_copy_asr_and_decomposition_are_the_same_bytes(both):
+    (job, _), (stored, _), _, _ = both
+    assert job.floor_result.work.keys() == stored.floor_result.work.keys()
+    for name in ("data", "icaweights", "icasphere", "icawinv", "icachansind"):
+        left, right = np.asarray(job.eeg[name]), np.asarray(stored.eeg[name])
+        assert left.dtype == right.dtype, name
+        assert left.shape == right.shape, name
+        assert left.tobytes() == right.tobytes(), name
+    assert job.asr_text == stored.asr_text
+    assert job.bursts == stored.bursts
+    assert job.good_channels == stored.good_channels
+    assert job.variance_pct == stored.variance_pct
+    assert np.array_equal(job.probabilities, stored.probabilities)
+    assert job.window == stored.window
+    assert job.decomposition_input == stored.decomposition_input
+
+
+def test_i2_the_plan_and_the_floor_plan_hash_are_the_stored_floors(both, stored_floor):
+    (job, _), (stored, _), _, _ = both
+    _, found, floor_product, _ = stored_floor
+    assert job.floor_result.plan.hash() == stored.floor_result.plan.hash()
+    # the floor's part of nemar-ica's plan is the floor's own plan: its hash is the stored floor's
+    assert job.floor_plan_hash == stored.floor_plan_hash
+    assert stored.floor_plan_hash == found["recordings"][0]["plan_hash"]
+    assert stored.floor_plan_hash == floor_product.record["extensions"]["nemar"]["plan_hash"]
+
+
+def test_i2_every_file_but_the_record_is_the_same_bytes(both):
+    (_, job), (_, stored), _, _ = both
+    assert sorted(job.files) == sorted(stored.files)
+    differ = [
+        name
+        for name in job.files
+        if not name.endswith("_signalJourney.json")
+        and (job.directory / name).read_bytes() != (stored.directory / name).read_bytes()
+    ]
+    assert differ == []
+
+
+def without_lineage_and_clock(record: dict) -> dict:
+    """The record less where the floor came from and the clock (the run's and each step's), and the
+    thread pools the engine stamp found loaded when the test made it (a fact of the test process)."""
+    found = copy.deepcopy(record)
+    found["extensions"]["nemar"]["ica"].pop("floor")
+    found["extensions"]["nemar"]["engine"].pop("threadpools")
+    found["pipelineInfo"].pop("executionDate")
+    for step in found["processingSteps"]:
+        step.pop("executionDateTime")
+    return found
+
+
+def test_i2_the_records_differ_only_in_the_floors_lineage_and_the_clock(both):
+    (_, job), (_, stored), _, _ = both
+    assert without_lineage_and_clock(job.record) == without_lineage_and_clock(stored.record)
+    assert job.record != stored.record  # the lineage says which floor it was
+    row_job, row_stored = dict(job.row), dict(stored.row)
+    assert row_job.pop("record_content_sha256") != row_stored.pop("record_content_sha256")
+    assert row_job == row_stored
+
+
+# ---- the lineage -------------------------------------------------------------------------------
+
+
+def test_the_record_says_the_floor_was_replayed_from_the_stored_file(both, stored_floor):
+    _, (fit, product), _, stored = both
+    path, found, floor_product, _ = stored_floor
+    lineage = product.record["extensions"]["nemar"]["ica"]["floor"]
+    document = found["recordings"][0]
+    assert tuple(lineage) == LINEAGE
+    assert lineage == {
+        "source": "stored",
+        "recipe": {"id": "nemar-floor", "version": floor_steps.RECIPE_VERSION},
+        "file_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "record_content_sha256": records.content_sha256(floor_product.record),
+        "plan_hash": fit.floor_plan_hash,
+        "input_digest": floor_source.input_digest(document["inputs"]),
+        "image_digest": FLOOR_IMAGE,
+    }
+    assert lineage["record_content_sha256"] == floor_product.row["record_content_sha256"]
+    assert stored.sha256 == lineage["file_sha256"]
+
+
+def test_the_record_says_the_floor_ran_in_the_job(both):
+    (fit, product), (_, replayed), _, _ = both
+    lineage = product.record["extensions"]["nemar"]["ica"]["floor"]
+    assert tuple(lineage) == LINEAGE
+    assert lineage == {
+        "source": "in_job",
+        "recipe": {"id": "nemar-floor", "version": floor_steps.RECIPE_VERSION},
+        "file_sha256": None,
+        "record_content_sha256": None,
+        "plan_hash": fit.floor_plan_hash,
+        "input_digest": replayed.record["extensions"]["nemar"]["ica"]["floor"]["input_digest"],
+        "image_digest": make_context().identity.image_digest,
+    }
+
+
+def test_the_lineage_is_in_the_record_and_never_in_ica_json(both):
+    _, (_, product), _, _ = both
+    (name,) = [n for n in product.files if n.endswith("_ica.json")]
+    written = json.loads((product.directory / name).read_text(encoding="utf-8"))
+    assert "floor" not in written
+    assert outputs.LINEAGE_FACTS == ("floor",)
+
+
+def test_the_dataset_record_summarizes_the_floor_the_run_was_given(both, stored_floor):
+    path, found, _, _ = stored_floor
+    stored = both[3]
+    context = dataclasses.replace(
+        run_context(**TINY), options={**run_context(**TINY).options, "floor_decisions": stored}
+    )
+    facts = ica_recipe.run_facts(context)["floor"]
+    assert facts == {
+        "source": "stored",
+        "recipe": found["recipe"],
+        "file_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "file_size": path.stat().st_size,
+        "dataset": found["dataset"],
+        "engine": found["engine"],
+        "image_digest": FLOOR_IMAGE,
+        "input": "bids",
+        "recordings_table": TABLE,
+        "n_recordings": 1,
+    }
+    assert ica_recipe.run_facts(run_context(**TINY))["floor"] == {
+        "source": "in_job",
+        "recipe": {"id": "nemar-floor", "version": floor_steps.RECIPE_VERSION},
+    }
+
+
+# ---- determinism ---------------------------------------------------------------------------------
+
+
+def test_two_runs_from_the_stored_floor_write_the_same_bytes(both):
+    _, (_, first), (_, second), _ = both
+    assert sorted(first.files) == sorted(second.files)
+    for name in first.files:
+        if name.endswith("_signalJourney.json"):
+            continue
+        assert (first.directory / name).read_bytes() == (second.directory / name).read_bytes(), name
+    assert without_lineage_and_clock(first.record) == without_lineage_and_clock(second.record)
+    assert (
+        first.record["extensions"]["nemar"]["ica"]["floor"]
+        == (second.record["extensions"]["nemar"]["ica"]["floor"])
+    )
+
+
+# ---- the run's refusals: run_refused: <word>, exit 2, nothing written ---------------------------
+
+
+def refused_run(floor: Path, out: Path, *identity: str) -> tuple[int, str]:
+    arguments = [
+        "run",
+        "nemar-ica",
+        "--dataset-dir",
+        str(DATASET),
+        "--out",
+        str(out),
+        "--dataset-id",
+        DATASET_ID,
+        "--dataset-version",
+        DATASET_VERSION,
+        "--source-commit",
+        SOURCE_COMMIT,
+        *identity,
+        "--floor-decisions",
+        str(floor),
+        "--ica-device",
+        "cpu",
+    ]
+    err = StringIO()
+    with redirect_stdout(StringIO()), redirect_stderr(err):
+        code = command.main(arguments)
+    return code, err.getvalue()
+
+
+def edited(found: dict, change) -> dict:
+    copied = copy.deepcopy(found)
+    change(copied)
+    return copied
+
+
+def other_floor_version(found: dict) -> None:
+    found["recipe"]["version"] = "1.0.0-b2"
+    for document in found["recordings"]:
+        document["recipe"]["version"] = "1.0.0-b2"
+        resigned(document)
+
+
+def other_dataset_version(found: dict) -> None:
+    found["dataset"]["version"] = "v2.0.0"
+    for document in found["recordings"]:
+        document["dataset"]["version"] = "v2.0.0"
+
+
+@pytest.mark.parametrize(
+    ("change", "word"),
+    [
+        (other_floor_version, "floor_version_refused"),
+        (lambda f: f["engine"].update(version="0.4.0"), "floor_engine_differs"),
+        (other_dataset_version, "floor_dataset_differs"),
+        (lambda f: f.update(input="zarr"), "floor_input_differs"),
+    ],
+    ids=["version", "engine", "dataset", "input"],
+)
+def test_a_floor_that_is_not_the_runs_refuses_the_run_and_writes_nothing(
+    stored_floor, tmp_path, change, word
+):
+    found = stored_floor[1]
+    path = floor_file(edited(found, change), tmp_path / "decisions.json")
+    code, err = refused_run(path, tmp_path / "out")
+    assert (code, err.strip()) == (2, "run_refused: {}".format(word))
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda data: data.replace(b"}", b"} ", 1),  # not the canonical bytes
+        lambda data: data[: len(data) // 2],  # cut short
+        lambda data: data.replace(b'"bad"', b'"good"', 1),  # a channel changed after it was read
+        None,  # no file there
+    ],
+    ids=["not_canonical", "truncated", "content_changed", "missing"],
+)
+def test_a_decisions_file_that_cannot_serve_refuses_the_run_and_writes_nothing(
+    stored_floor, tmp_path, spoil
+):
+    path = tmp_path / "decisions.json"
+    if spoil is not None:
+        path.write_bytes(spoil(stored_floor[0].read_bytes()))
+    code, err = refused_run(path, tmp_path / "out")
+    assert (code, err.strip()) == (2, "run_refused: floor_decisions_unusable")
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_run_is_held_to_its_own_dataset(stored_floor, tmp_path):
+    code, err = refused_run(stored_floor[0], tmp_path / "out", "--dataset-id", "on000001")
+    assert (code, err.strip()) == (2, "run_refused: floor_dataset_differs")
+
+
+def identity(**given: str | None) -> Identity:
+    return Identity(
+        dataset_id=given.get("dataset_id", DATASET_ID),
+        dataset_version=given.get("dataset_version", DATASET_VERSION),
+        source_commit=given.get("source_commit", SOURCE_COMMIT),
+        image_digest=None,
+        run_id="r",
+    )
+
+
+def test_admit_takes_the_floor_of_the_run_and_names_each_refusal(stored_floor):
+    stored = floor_source.read(str(stored_floor[0]))
+    assert floor_source.admit(stored, identity(), "bids") is stored
+    for given, kind, word in (
+        ({"source_commit": None}, "bids", "floor_dataset_differs"),
+        ({}, "zarr", "floor_input_differs"),
+    ):
+        with pytest.raises(RunRefused) as caught:
+            floor_source.admit(stored, identity(**given), kind)
+        assert caught.value.word == word
+    assert stored_floor[1]["engine"]["version"] == versions.distribution_version("eegprep")
+
+
+def test_the_product_directory_serves_as_the_file_with_its_table(stored_floor, tmp_path):
+    """Given the floor's product directory, the table beside the file is held to it too."""
+    path, found, _, _ = stored_floor
+    directory = tmp_path / "floor"
+    directory.mkdir()
+    (directory / TABLE["location"]).write_bytes(b"")
+    table = {
+        "location": TABLE["location"],
+        "sha256": hashlib.sha256(b"").hexdigest(),
+        "size": 0,
+    }
+    floor_file(edited(found, lambda f: f.update(recordings_table=table)), directory / path.name)
+    stored = floor_source.read(str(directory))
+    assert stored.word is None
+    assert stored.found is not None
+    assert stored.found["recordings_table"] == table
+    (directory / TABLE["location"]).write_bytes(b"x")
+    assert floor_source.read(str(directory)).word == "table_digest"
+
+
+# ---- the recording's refusals: floor_refused at floor_decisions ----------------------------------
+
+
+def refusal(stored_floor, tmp_path, change) -> RecordingError:
+    found = edited(stored_floor[1], change)
+    stored = floor_source.read(str(floor_file(found, tmp_path / "decisions.json")))
+    assert stored.word is None  # the file itself is usable
+    with pytest.raises(RecordingError) as caught:
+        ica_run(tmp_path / "out", stored)
+    return caught.value
+
+
+def outcome(error: RecordingError) -> tuple:
+    return (error.status, error.code, error.step, error.detail)
+
+
+def test_a_recording_the_file_does_not_list_is_refused_absent(stored_floor, tmp_path):
+    def absent(found):
+        found["recordings"] = []
+
+    assert outcome(refusal(stored_floor, tmp_path, absent)) == (
+        "failed",
+        "floor_refused",
+        "floor_decisions",
+        "recording_absent",
+    )
+
+
+def test_a_recording_the_floor_read_otherwise_is_refused_input_mismatch(stored_floor, tmp_path):
+    def other_input(found):
+        (entry,) = [e for e in found["recordings"][0]["inputs"] if "sha256" in e][:1]
+        entry["sha256"] = "0" * 64
+
+    assert outcome(refusal(stored_floor, tmp_path, other_input)) == (
+        "failed",
+        "floor_refused",
+        "floor_decisions",
+        "input_mismatch",
+    )
+
+
+def test_decisions_the_recording_contradicts_are_refused_replay_mismatch(stored_floor, tmp_path):
+    def one_more_bad_channel(found):
+        document = found["recordings"][0]
+        row = next(r for r in document["channels"] if r["status"] == "good")
+        row.update(status="bad", nemar_reason="ransac")
+        resigned(document)
+
+    assert outcome(refusal(stored_floor, tmp_path, one_more_bad_channel)) == (
+        "failed",
+        "floor_refused",
+        "floor_decisions",
+        "replay_mismatch",
+    )
+
+
+def test_a_document_that_does_not_hold_to_itself_is_refused_record_mismatch(stored_floor):
+    """A file whose document was changed is refused whole (``floor_decisions_unusable``); handed to
+    the recording directly, the changed document is refused ``record_mismatch``."""
+    document = copy.deepcopy(stored_floor[1]["recordings"][0])
+    row = next(r for r in document["channels"] if r["status"] == "good")
+    row["status"] = "bad"
+    settings = Settings.from_options(run_context(**TINY).options)
+    with pytest.raises(RecordingError) as caught:
+        pipeline.process(cut_fixture(), settings, device.resolve("cpu"), floor_document=document)
+    assert outcome(caught.value) == (
+        "failed",
+        "floor_refused",
+        "floor_decisions",
+        "record_mismatch",
+    )
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"status": "failed", "code": "load_failed", "step": "load", "detail": "ValueError"},
+        {"status": "skipped", "code": "no_signal_channels", "step": None, "detail": None},
+    ],
+    ids=["failed", "skipped"],
+)
+def test_a_recording_the_floor_did_not_succeed_on_keeps_the_floors_own_end(
+    stored_floor, tmp_path, row
+):
+    recording = stored_floor[3]
+
+    def floor_ended(found):
+        found["recordings"] = [
+            decisions.from_row({"path": recording.path, "datatype": "eeg", "line_hz": None, **row})
+        ]
+
+    error = refusal(stored_floor, tmp_path, floor_ended)
+    assert isinstance(error, RecordingSkipped) is (row["status"] == "skipped")
+    assert outcome(error) == (row["status"], row["code"], row["step"], row["detail"])
+
+
+def test_the_command_writes_the_refused_recordings_row(stored_floor, tmp_path):
+    """Through the command, a recording the stored floor does not list ends with its row and nothing
+    else of it is written."""
+    found = edited(stored_floor[1], lambda f: f.update(recordings=[]))
+    path = floor_file(found, tmp_path / "decisions.json")
+    out = tmp_path / "out"
+    code, _ = refused_run(path, out)
+    assert code == 4  # no recording succeeded
+    (line,) = (out / "desc-nemarica_recordings.tsv").read_text(encoding="utf-8").splitlines()[1:]
+    cells = line.split("\t")
+    assert cells[2:6] == ["failed", "floor_refused", "floor_decisions", "recording_absent"]
+    assert not list(out.glob("sub-*"))
+    dataset = json.loads((out / "desc-nemarica_signalJourney.json").read_text(encoding="utf-8"))
+    assert dataset["extensions"]["nemar"]["floor"]["source"] == "stored"
+
+
+# ---- a line-noise tie -------------------------------------------------------------------------------
+
+
+def test_on_a_tie_of_the_stored_excess_the_floors_own_line_frequency_is_written(both):
+    """The stored excess is rounded, so 50 and 60 Hz can tie where the floor's unrounded values did
+    not: the replayed result names the floor's row's frequency, and every writer reads it."""
+    _, (fit, _), _, _ = both
+    tied = dataclasses.replace(
+        fit.floor_result,
+        line_before={50: 3.0, 60: 3.0},
+        line_after={50: 1.0, 60: 2.0},
+        line_hz=None,
+    )
+    assert floor_outputs.line_frequency(tied) == 50  # unnamed, a tie goes to 50
+    named = dataclasses.replace(tied, line_hz=60)
+    assert floor_outputs.line_frequency(named) == 60
+    assert floor_outputs.metric_values(named)["lineNoiseAfterDb"] == 2.0
+    decomposition = dataclasses.replace(fit, floor_result=named)
+    assert outputs.plugin_inputs(decomposition, make_host())["nemar-floor"] == {"line_hz": 60}
+
+
+def test_the_replayed_result_names_the_floors_row_frequency(both, stored_floor):
+    _, (fit, _), _, _ = both
+    assert fit.floor_result.line_hz == stored_floor[1]["recordings"][0]["row"]["line_hz"]
+    assert steps.FLOOR_VERSION == floor_steps.RECIPE_VERSION

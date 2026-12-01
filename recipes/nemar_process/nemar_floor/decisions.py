@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, get_args
@@ -404,7 +405,19 @@ def plan_of(document: Mapping[str, Any]) -> dict[str, Any]:
 # files and rows the run wrote and cannot disagree with them.
 DATASET_FORMAT = "nemar.floor-decisions-dataset.v1"
 DATASET_SUFFIX = "decisions"
-DATASET_KEYS = ("format", "recipe", "dataset", "engine", "input", "recordings_table", "recordings")
+DATASET_KEYS = (
+    "format",
+    "recipe",
+    "dataset",
+    "engine",
+    "image_digest",
+    "input",
+    "recordings_table",
+    "recordings",
+)
+# The digest of the image the floor ran in, as its caller stated it (``--image-digest``), or null: what a
+# recipe that starts from the floor records as the image of its parent (nemar-ica's ``floor`` lineage).
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 TABLE_KEYS = ("location", "sha256", "size")
 RECORD_SUFFIX = "signalJourney"
 
@@ -419,12 +432,14 @@ def for_dataset(
     engine: Mapping[str, Any],
     input_kind: str,
     table: Mapping[str, Any],
+    image_digest: str | None = None,
 ) -> dict[str, Any]:
     """The dataset's decisions file from a product in ``directory``: every row of its recordings table
     (``rows``, typed, in the table's order), each recording's document read from the files the run
     wrote under its ``label``. ``recipe`` is the run's ``{"id", "version"}``, ``dataset`` its
     ``{"id", "version", "source_commit"}``, ``engine`` the engine stamp (its ``package`` and
-    ``version`` are kept), ``input_kind`` what it read (``bids`` or ``zarr``) and ``table`` the
+    ``version`` are kept), ``image_digest`` the image the run stated it ran in (or None),
+    ``input_kind`` what it read (``bids`` or ``zarr``) and ``table`` the
     recordings table's ``location``, ``sha256`` and ``size``. A recording whose files disagree with
     its row or record is refused (``DecisionsError``), and so is the whole file."""
     documents = []
@@ -443,6 +458,7 @@ def for_dataset(
         "recipe": {"id": recipe["id"], "version": recipe["version"]},
         "dataset": {key: dataset.get(key) for key in ("id", "version", "source_commit")},
         "engine": {"package": engine["package"], "version": engine["version"]},
+        "image_digest": image_digest,
         "input": input_kind,
         "recordings_table": {key: table[key] for key in TABLE_KEYS},
         "recordings": documents,
@@ -481,7 +497,8 @@ def _shape(value: Any, keys: tuple[str, ...]) -> Mapping[str, Any]:
 def verify_dataset(found: Mapping[str, Any]) -> None:
     """Hold a dataset's decisions file to itself: its keys and format word; the shapes of ``recipe``
     (``id`` and ``version``, text), ``engine`` (``package`` and ``version``, text), ``dataset``
-    (``id``, ``version`` and ``source_commit``, text or null) and ``recordings_table`` (``location``
+    (``id``, ``version`` and ``source_commit``, text or null), ``image_digest`` (``sha256:`` and 64
+    lowercase hex digits, or null) and ``recordings_table`` (``location``
     a file name beside the file, ``sha256`` 64 lowercase hex digits, ``size`` a whole number); each recording's document
     (``verify``), a succeeded one made by the file's recipe on the file's dataset; and each recording
     once (in the table's order: path order on a dataset directory, the index's order on the Zarr
@@ -496,6 +513,9 @@ def verify_dataset(found: Mapping[str, Any]) -> None:
     if not all(_text(value) for value in (*recipe.values(), *engine.values())):
         raise DecisionsError("format")
     if not all(value is None or _text(value) for value in dataset.values()):
+        raise DecisionsError("format")
+    digest = found["image_digest"]
+    if digest is not None and not (isinstance(digest, str) and IMAGE_DIGEST.fullmatch(digest)):
         raise DecisionsError("format")
     sha256, size = table["sha256"], table["size"]
     location = table["location"]

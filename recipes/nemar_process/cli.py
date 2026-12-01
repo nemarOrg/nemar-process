@@ -36,7 +36,10 @@ numbers 10 to 16 are not used here):
     1  internal_error: an uncaught error in the program itself (the class name only); a dataset
        document the product cannot give (the floor's decisions file) is ``internal_error:
        DatasetDocumentRefused <file> <word>`` and no dataset record is written
-    2  usage
+    2  usage; a run the recipe's options cannot serve is ``run_refused: <word>`` (nemar-ica's stored
+       floor that does not match the run: ``floor_decisions_unusable``, ``floor_version_refused``,
+       ``floor_engine_differs``, ``floor_dataset_differs``, ``floor_input_differs``), and nothing is
+       written
     3  no_recordings: no EEG recording was found (the dataset record is still written)
     4  no_recording_succeeded: recordings were found, at least one was not skipped for its format
        (it failed, or was skipped for another reason), and none succeeded (the record is written)
@@ -133,6 +136,7 @@ from nemar_process.common.recipe import (
     Option,
     Recipe,
     RunContext,
+    RunRefused,
 )
 from nemar_process.recipes import REGISTRY, RETIRED
 
@@ -809,9 +813,13 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             return EXIT_DATASET_UNREADABLE
     try:
         identity = identity_of(args, dataset_dir if recipe.input == "bids" else None)
-        # options that must agree with the identity (nemar-ica's attested serving index), checked
-        # before anything is created: a contradiction is the caller's, a usage error
+        # options that must agree with the identity (nemar-ica's attested serving index and its
+        # stored floor), checked before anything is created: a contradiction is the caller's, a usage
+        # error; a refusal with a fixed word (``RunRefused``) is reported as that word alone
         options = recipe.bind_options(options, identity)
+    except RunRefused as error:
+        print("run_refused: {}".format(error.word), file=sys.stderr)
+        return EXIT_USAGE
     except ValueError as error:
         parser.error(str(error))
     validator = (

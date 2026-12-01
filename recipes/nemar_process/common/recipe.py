@@ -314,6 +314,16 @@ class RecipeInfo:
     pipeline_type: str = "quality-control"
 
 
+class RunRefused(ValueError):
+    """A run its options cannot serve, refused before anything is created (``Recipe.bind_options``):
+    ``word`` is one fixed word. The command prints ``run_refused: <word>`` and exits 2 (usage), and
+    nothing is written."""
+
+    def __init__(self, word: str) -> None:
+        super().__init__(word)
+        self.word = word
+
+
 @dataclass(frozen=True)
 class DatasetDocument:
     """A file at the root of a product that a recipe builds from what the run already wrote.

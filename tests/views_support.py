@@ -70,7 +70,7 @@ def make_host(
     count = len(sensors) - 1 if components is None else components
     return views.Host(
         recipe_id="nemar-ica",
-        recipe_version="1.0.0-b2",
+        recipe_version="1.0.0-b3",
         label=LABEL,
         recording=recording,
         srate_hz=srate_hz,

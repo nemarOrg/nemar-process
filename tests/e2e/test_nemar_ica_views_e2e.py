@@ -108,17 +108,16 @@ VIEWS = [
 RECORDINGS_HELD = 1_000
 
 
-def run_recipe(out: Path) -> subprocess.CompletedProcess:
+def run_recipe(out: Path, *extra: str, arguments=ARGUMENTS) -> subprocess.CompletedProcess:
     environment = {**os.environ, "MPLBACKEND": "Agg"}
     return subprocess.run(
         [
             sys.executable,
             *STANDIN_COMMAND[1:],
-            *ARGUMENTS,
+            *arguments,
             "--out",
             str(out),
-            "--serving-index",
-            str(INDEX),
+            *extra,
         ],
         capture_output=True,
         text=True,
@@ -131,7 +130,7 @@ def run_recipe(out: Path) -> subprocess.CompletedProcess:
 def produced(tmp_path_factory) -> Path:
     require_runtime()
     out = tmp_path_factory.mktemp("ica-views") / "product"
-    done = run_recipe(out)
+    done = run_recipe(out, "--serving-index", str(INDEX))
     assert done.returncode == 0, done.stderr[-3000:]
     final = json.loads(done.stdout.strip().splitlines()[-1])
     assert final["counts"] == {"discovered": 1, "failed": 0, "skipped": 0, "succeeded": 1}
@@ -497,11 +496,71 @@ def test_the_kept_copy_is_this_recipes_product(produced):
 
 
 def test_the_floor_plan_hash_is_the_kept_copys(produced):
-    """The skeleton masks digests; the hash of the floor's part of the plan is compared whole, so a
-    move of the floor's version that nemar-ica does not take (nemar-floor 1.0.0-b3) changes nothing
-    in nemar-ica's product."""
-    kept = record_of(SNAPSHOT)["extensions"]["nemar"]["floor_plan_hash"]
-    assert record_of(produced)["extensions"]["nemar"]["floor_plan_hash"] == kept
+    """The skeleton masks digests; the hash of the floor's part of the plan is compared whole: nemar-ica
+    starts from the floor with its own values, so it is the floor's own plan hash for the recording,
+    and a move of the floor's version moves it (and nemar-ica's version with it). The kept copy ran its
+    floor in the job, and its record says so."""
+    kept = record_of(SNAPSHOT)["extensions"]["nemar"]
+    fresh = record_of(produced)["extensions"]["nemar"]
+    assert fresh["floor_plan_hash"] == kept["floor_plan_hash"]
+    assert kept["ica"]["floor"]["source"] == "in_job"
+    assert kept["ica"]["floor"]["plan_hash"] == kept["floor_plan_hash"]
+
+
+@pytest.fixture(scope="module")
+def from_stored_floor(tmp_path_factory) -> Path:
+    """The same run of nemar-ica, given the decisions file of a nemar-floor run of the same recording
+    (``--floor-decisions``), so its floor is replayed from the stored product, not run."""
+    require_runtime()
+    root = tmp_path_factory.mktemp("ica-from-floor")
+    floor_arguments = ["run", "nemar-floor", *ARGUMENTS[2:-8], "--run-id", "floor-e2e"]
+    done = run_recipe(root / "floor", arguments=floor_arguments)
+    assert done.returncode == 0, done.stderr[-3000:]
+    decisions = root / "floor" / "desc-nemarfloor_decisions.json"
+    out = root / "product"
+    done = run_recipe(out, "--serving-index", str(INDEX), "--floor-decisions", str(decisions))
+    assert done.returncode == 0, done.stderr[-3000:]
+    return out
+
+
+# The files of the two products that state where the floor came from: the recording's record (its
+# lineage), the table (the record's content digest), the dataset record (its summary of the floor) and the
+# dataQuality document (the record's digest).
+LINEAGE_FILES = (
+    STEM + "signalJourney.json",
+    "desc-nemarica_recordings.tsv",
+    "desc-nemarica_signalJourney.json",
+    "desc-nemarica_dataquality.json",
+)
+
+
+def test_i2_the_product_from_the_stored_floor_is_the_product_of_the_floor_run_here(
+    produced, from_stored_floor
+):
+    """Gate I2 on the CPU, through the command on the whole fixture: every file but the four that state
+    where the floor came from is the same bytes, and the recording's record differs only in its
+    lineage and the clock."""
+    names = product_files(produced)
+    assert product_files(from_stored_floor) == names
+    differ = [
+        name
+        for name in names
+        if (produced / name).read_bytes() != (from_stored_floor / name).read_bytes()
+    ]
+    assert set(differ) <= set(LINEAGE_FILES)
+    job, stored = record_of(produced), record_of(from_stored_floor)
+    assert job["extensions"]["nemar"]["ica"].pop("floor")["source"] == "in_job"
+    lineage = stored["extensions"]["nemar"]["ica"].pop("floor")
+    assert lineage["source"] == "stored"
+    assert lineage["plan_hash"] == stored["extensions"]["nemar"]["floor_plan_hash"]
+    for record in (job, stored):
+        record["pipelineInfo"].pop("executionDate")
+        record["extensions"]["nemar"]["engine"].pop("threadpools")
+        for step in record["processingSteps"]:
+            step.pop("executionDateTime")
+    assert job == stored
+    dataset = read_json(from_stored_floor / "desc-nemarica_signalJourney.json")
+    assert dataset["extensions"]["nemar"]["floor"]["source"] == "stored"
 
 
 def test_the_skeleton_masks_only_what_a_machine_or_a_release_changes():

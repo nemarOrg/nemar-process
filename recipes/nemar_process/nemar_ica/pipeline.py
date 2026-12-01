@@ -1,14 +1,15 @@
 """``nemar-ica`` on one loaded recording: the floor, ASR, the average reference, the decomposition
 and ICLabel. Every numerical step is an eegprep call, and no file is read or written here.
 
-The chain (docs/recipes.md): the floor's own chain with its parameters (its decisions are this
-record's first steps; the bad channels it found are already removed from its working copy);
+The chain (docs/recipes.md): the floor's own chain with its own parameters, run in the job or, given
+the stored floor's decisions, replayed from them (``floor_source.replayed``: the same steps, what the
+floor measured read from its decisions); its decisions are this record's first steps, and the bad
+channels it found are already removed from its working copy;
 ``clean_asr`` with its state kept and the owner's cutoff of 30, the share of samples it repairs
 measured (``asrBurstFraction``; nothing is cut); ``pop_reref`` to the average;
 ``pop_runica`` with the engine asked for and AMICA's convergence stops (its sample rejection's
-schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy; ``pop_iclabel``. The
-floor runs with nemar-ica's two values in place of its own (``FLOOR_EMBEDDING``: a 0.5 Hz FIR
-high-pass, RANSAC's 0.85). The chain is the same on both inputs, and the record states what the fit
+schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy; ``pop_iclabel``.
+The chain is the same on both inputs, and the record states what the fit
 was given (``decomposition_input``: the steps that shaped it, the channels, the unit and the
 reference, and on the Zarr serving copy the store it was read from). A step that raises ends the
 recording with that step named; a decomposition that comes out degenerate ends it ``ica_degenerate``
@@ -38,7 +39,7 @@ import hashlib
 import json
 import math
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -60,20 +61,12 @@ from nemar_process.common.errors import (
 from nemar_process.common.io import Loaded
 from nemar_process.common.params import signature_defaults
 from nemar_process.nemar_floor import pipeline as floor
-from nemar_process.nemar_floor import steps as floor_steps
-from nemar_process.nemar_ica import engines, steps, tally
+from nemar_process.nemar_ica import engines, floor_source, steps, tally
 from nemar_process.nemar_ica.options import Settings
 
 if TYPE_CHECKING:
     from nemar_process.common.plan import Plan
     from nemar_process.common.zarr_input import ServingStore
-
-# The floor's values nemar-ica sets in place of the floor's own (steps.py).
-FLOOR_EMBEDDING = floor_steps.Embedding(
-    highpass_hz=steps.HIGHPASS_HZ,
-    corr_threshold=steps.CORR_THRESHOLD,
-    max_broken_time=steps.MAX_BROKEN_TIME,
-)
 
 # The ICLabel network is the packaged file eegprep's classification names as the one that ran
 # (``network``: ``iclabel.onnx``, the full-precision network its native backend runs through onnxruntime,
@@ -326,7 +319,7 @@ def decomposition_input(
 
     ``preprocessing`` names, in the order they ran, the steps of the plan that changed the data the fit
     received (the functions of ``steps.PREPROCESSING_FUNCTIONS``: channel selection and removal, the
-    drift high-pass, each line-noise band-stop, ASR, the average reference); their parameters are those
+    drift filter, each line-noise band-stop, ASR, the average reference); their parameters are those
     steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
     of the recording (on the serving copy, store row order).
 
@@ -632,9 +625,17 @@ def process(
     settings: Settings,
     resolution: device.Resolution,
     path: str | None = None,
+    *,
+    floor_document: Mapping[str, Any] | None = None,
 ) -> Decomposition:
     """Run the recipe on a loaded recording. Consumes ``loaded.eeg``; ``loaded.serving`` names the
     store of a recording of the serving copy (``decomposition_input``).
+
+    ``floor_document`` is the recording's document of the stored floor's decisions
+    (``floor_source.document_for``): the floor is then replayed from it (``floor_source.replayed``),
+    and without one it runs here (``nemar_floor.pipeline.process``), with the floor's own values
+    either way, under this recipe's name. ``floor_plan_hash`` is the floor's part of the plan hashed
+    as ``nemar-floor`` at ``steps.FLOOR_VERSION``: the stored floor's own plan hash.
 
     ``resolution`` is the device the recording starts on (``device.resolve``, then ``tally.begin``).
     With the recording's ``path`` in the run, the run decides right before the fit where it runs
@@ -648,17 +649,16 @@ def process(
     unoriented = frame_unoriented(loaded)
     etc = loaded.eeg.get("etc")
     sidecar = views.sidecar_fields(etc.get("BIDS") if isinstance(etc, dict) else None)
-    result = floor.process(
-        loaded,
-        recipe_id=steps.RECIPE_ID,
-        recipe_version=steps.RECIPE_VERSION,
-        embedding=FLOOR_EMBEDDING,
-    )
+    if floor_document is None:
+        result = floor.process(
+            loaded, recipe_id=steps.RECIPE_ID, recipe_version=steps.RECIPE_VERSION
+        )
+    else:
+        result = floor_source.replayed(loaded, floor_document)
     plan = result.plan
-    # the hash of the floor's part of this plan (its steps to qc), named as the floor's recipe: with
-    # nemar-ica's three embedded values (FLOOR_EMBEDDING) it is not the hash of a nemar-floor product;
-    # the floor version it is named with is nemar-ica's pin (steps.FLOOR_PLAN_VERSION)
-    floor_plan_hash = plan.hash_as(floor_steps.RECIPE_ID, steps.FLOOR_PLAN_VERSION, "qc")
+    # the hash of the floor's part of this plan (its steps to qc), named as the floor's recipe at the
+    # version nemar-ica starts from: a nemar-floor product's own plan hash for the same recording
+    floor_plan_hash = plan.hash_as(steps.FLOOR_RECIPE_ID, steps.FLOOR_VERSION, "qc")
     # The floor's samples are dropped as soon as ASR has them (a long recording is gigabytes a copy);
     # its header stays, because the floor's writer reads it (`pnts` for `mask_grid`).
     eeg, result.work = (
