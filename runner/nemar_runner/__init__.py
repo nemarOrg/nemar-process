@@ -3,4 +3,4 @@
 Standard library only, Python 3.9 or newer (docs/runner.md).
 """
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
