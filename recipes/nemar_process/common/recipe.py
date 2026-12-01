@@ -307,6 +307,33 @@ class RecipeInfo:
     pipeline_type: str = "quality-control"
 
 
+@dataclass(frozen=True)
+class DatasetDocument:
+    """A file at the root of a product that a recipe builds from what the run already wrote.
+
+    ``suffix`` and ``extension`` name it (``naming.dataset_path``: ``desc-<label>_<suffix>.<ext>``).
+    ``render`` is called by the command after the last recording and before the dataset record, with
+    the recipe, the product directory, the typed rows of the recordings table, the run's context and
+    the table's ``location``, ``sha256`` and ``size``, and returns the file's text. The command writes
+    it, lists it in the dataset record (``extensions.nemar.dataset_files``) and, in ``aggregate``,
+    rebuilds it from the merged product instead of copying an input's. A ``render`` that raises ends
+    the run as a dataset record that fails its checks does.
+    """
+
+    suffix: str
+    extension: str
+    render: Callable[
+        [Recipe, Path, Sequence[Mapping[str, Any]], RunContext, Mapping[str, Any]], str
+    ]
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", self.suffix) or self.extension not in (
+            "json",
+            "tsv",
+        ):
+            raise ValueError("a dataset document is named by a BIDS suffix and json or tsv")
+
+
 class RunRecording(Protocol):
     """The function that processes one recording into a private directory.
 
@@ -370,6 +397,9 @@ class Recipe:
       steps and hooks) with this one's name, version and label, and each reading an input of its own;
       ``--input`` (``INPUT_OPTION``, which the recipe lists in ``options``) chooses among this value
       and its variants (``reading``). A variant has none of its own.
+    * ``dataset_documents``: files at the root of the product that the recipe builds from the
+      recordings' files and the table (``DatasetDocument``); none by default. A variant declares the
+      same names.
     * ``dataset_extras``: keys added to ``extensions.nemar`` of the dataset record, read after the
       last recording (what a recipe that reads a remote source says about it).
     * ``checkpoints``: the coarse stages the recipe reports live progress at (ADR 0134 decision 2),
@@ -399,6 +429,7 @@ class Recipe:
     preflight: Callable[[Mapping[str, Any]], None] = _no_preflight
     input: Input = "bids"
     dataset_extras: Callable[[RunContext], dict[str, Any]] = _no_record_extras
+    dataset_documents: tuple[DatasetDocument, ...] = ()
     variants: tuple[Recipe, ...] = ()
     checkpoints: Checkpoints = ()
     bind_options: Callable[[Mapping[str, Any], Identity], dict[str, Any]] = _options_as_given
@@ -429,6 +460,10 @@ class Recipe:
                 raise ValueError("a variant has no variants of its own")
             if variant.checkpoints != self.checkpoints:
                 raise ValueError("a variant reports progress at the same checkpoints")
+            if [(d.suffix, d.extension) for d in variant.dataset_documents] != [
+                (d.suffix, d.extension) for d in self.dataset_documents
+            ]:
+                raise ValueError("a variant writes the same dataset documents")
             kinds.append(variant.input)
         if len(set(kinds)) != len(kinds):
             raise ValueError(

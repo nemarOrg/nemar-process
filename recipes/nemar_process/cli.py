@@ -488,15 +488,20 @@ def finalize(
     table_path = out / naming.dataset_path(label, "recordings", "tsv")
     rows = table.read_rows(table_path, recipe.columns)
     size, digest = files.size_and_sha256(table_path)
+    table_info = {"location": table_path.name, "sha256": digest, "size": size}
+    extras = recipe.dataset_extras(context)
+    written = write_dataset_documents(recipe, out, rows, context, table_info)
+    if written:
+        extras = {**extras, "dataset_files": written}
     record = records.build_dataset_record(
         recipe,
         rows=rows,
-        table_info={"location": table_path.name, "sha256": digest, "size": size},
+        table_info=table_info,
         context=context,
         ignored_datatypes=ignored,
         started_utc=started_utc,
         finished_utc=determinism.utc_now(),
-        nemar_extra=recipe.dataset_extras(context),
+        nemar_extra=extras,
         built_by=built_by,
     )
     if resumed is not None:  # beside pending_count, which counts the budget rows still left
@@ -513,12 +518,52 @@ def finalize(
     )
 
 
+def write_dataset_documents(
+    recipe: Recipe,
+    out: Path,
+    rows: list[dict[str, Any]],
+    context: RunContext,
+    table_info: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Write the recipe's dataset documents (``Recipe.dataset_documents``) into ``out`` and return the
+    entries the dataset record lists for them: ``role``, ``location``, ``sha256`` and ``size``. Each is
+    rendered from the files already in ``out`` and the table's rows, before the record that names it."""
+    entries = []
+    for document in recipe.dataset_documents:
+        location = naming.dataset_path(recipe.label, document.suffix, document.extension)
+        try:
+            text = document.render(recipe, out, rows, context, table_info)
+        except ValueError as error:
+            # the product contradicts itself: the reason is a fixed word, never a value
+            raise RuntimeError(
+                "the dataset document {} cannot be built ({})".format(location, error)
+            ) from error
+        files.write_text(out / location, text)
+        size, digest = files.size_and_sha256(out / location)
+        entries.append(
+            {
+                "role": "{}.{}".format(document.suffix, document.extension),
+                "location": location,
+                "sha256": digest,
+                "size": size,
+            }
+        )
+    return entries
+
+
 def dataset_files(recipe: Recipe) -> list[str]:
-    """The files at the root of a product besides its table and its record: the dataset dataQuality
-    document (``common/dataquality.py``), which every recipe writes. ``run`` writes them from the table
-    and the record, and ``aggregate`` writes them from the merged table and record and never copies an
-    input's."""
-    return [dataquality.path(recipe)]
+    """The files at the root of a product besides its table and its record: the recipe's dataset
+    documents (``write_dataset_documents``) and the dataset dataQuality document
+    (``common/dataquality.py``), which every recipe writes. ``run`` writes them from the table, the
+    recordings' files and the record, and ``aggregate`` writes them from the merged product and never
+    copies an input's."""
+    return [
+        *(
+            naming.dataset_path(recipe.label, document.suffix, document.extension)
+            for document in recipe.dataset_documents
+        ),
+        dataquality.path(recipe),
+    ]
 
 
 def result_line(
