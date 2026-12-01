@@ -76,8 +76,8 @@ def fetch(
     download_url = answer["url"]
     if not net.url_allowed(download_url):
         raise fail("bad_response", "the {} address is not https".format(label))
-    prepare()
     log.info("{}: downloading {}".format(label, net.redact(download_url)))
+    prepare()
     checker = net.Checker(size, "SHA256", sha256)
 
     def download_note(attempt: int, word: str, delay: float) -> None:

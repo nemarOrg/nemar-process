@@ -67,6 +67,11 @@ def test_the_staged_index_is_fetched_with_the_token_checked_and_read_only_at_its
     assert (outputs / "file.state").read_text() == "read-only\n"
     assert (outputs / "dir.state").read_text() == "read-only\n"
     assert "serving index: {} bytes, sha256 verified".format(len(INDEX)) in launch.log
+    # v0.1.5's log order: asking, downloading, verified
+    asking = launch.log.index("serving index: asking")
+    downloading = launch.log.index("serving index: downloading")
+    verified = launch.log.index("serving index: {} bytes".format(len(INDEX)))
+    assert asking < downloading < verified
 
 
 def test_the_directory_is_bound_read_only_after_the_datasets_and_nowhere_else(rig):
