@@ -14,17 +14,35 @@ import copy
 
 import numpy as np
 import pytest
-from floor_replay_support import CASES, run, same_value
+from floor_replay_support import CASES, resigned, run, same_value
 from nemar_process.common import files, records
-from nemar_process.common.errors import RecordingError
+from nemar_process.common.errors import RecordingError, RecordingSkipped
 from nemar_process.nemar_floor import decisions, outputs, replay, steps
 from nemar_process.nemar_ica import steps as ica_steps
 from recipe_support import make_context
 
 
 @pytest.fixture(scope="module", params=CASES, ids=[case.name for case in CASES])
-def case_run(request, tmp_path_factory):
-    return run(request.param, tmp_path_factory.mktemp(request.param.name))
+def case_pair(request, tmp_path_factory):
+    return request.param, run(request.param, tmp_path_factory.mktemp(request.param.name))
+
+
+@pytest.fixture(scope="module")
+def case_run(case_pair):
+    return case_pair[1]
+
+
+def test_the_case_takes_the_branch_it_is_named_for(case_pair):
+    case, one = case_pair
+    ref = one.reference
+    assert ref.bad_channels_branch == case.branch
+    assert bool((~ref.kept_after_flatline).any()) == case.flat
+    assert bool((ref.kept_after_flatline & ~ref.kept_final).any()) == case.removed
+    assert tuple(ref.metrics["lineNoise"]["removedHz"]) == case.band_stops
+    assert bool(ref.bad_channels_branch is not None and ref.not_assessed.any()) == (
+        case.not_assessed
+    )
+    assert (ref.sample_mask is not None) == case.windows
 
 
 def test_the_samples_are_the_same_bytes(case_run):
@@ -133,57 +151,127 @@ def fixture_run(tmp_path_factory):
     return run(CASES[0], tmp_path_factory.mktemp("refusals"))
 
 
-def _refused(fixture_run, document):
+def _refused(fixture_run, document) -> replay.ReplayMismatch:
     with pytest.raises(replay.ReplayMismatch) as caught:
         replay.replay(fixture_run.load(), document)
     return caught.value
 
 
+def _changed(fixture_run):
+    return copy.deepcopy(fixture_run.document)
+
+
 def test_a_good_channel_the_decisions_call_bad_is_refused(fixture_run):
-    document = copy.deepcopy(fixture_run.document)
+    document = _changed(fixture_run)
     row = next(r for r in document["channels"] if r["status"] == "good")
     row.update(status="bad", nemar_reason="ransac_correlation_or_noise")
-    assert _refused(fixture_run, document).step == "bad_channels"
+    refused = _refused(fixture_run, resigned(document))
+    assert refused.step == "bad_channels"
 
 
 def test_a_flat_channel_the_recording_does_not_have_is_refused(fixture_run):
-    document = copy.deepcopy(fixture_run.document)
+    document = _changed(fixture_run)
     document["channels"][0].update(status="bad", nemar_reason="flatline")
-    assert (_refused(fixture_run, document).step, _refused(fixture_run, document).detail) == (
-        "flatline",
-        "flat_channels",
-    )
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("flatline", "flat_channels")
 
 
 def test_another_drift_kernel_is_refused(fixture_run):
-    document = copy.deepcopy(fixture_run.document)
+    document = _changed(fixture_run)
     document["filters"]["drift"]["kernelSha256"] = "0" * 64
-    assert _refused(fixture_run, document).detail == "kernel"
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("drift", "kernel")
 
 
 def test_a_band_stop_the_floor_did_not_apply_is_refused(fixture_run):
-    """A listed band-stop is applied, so the plan then holds a step the decisions' plan does not."""
-    document = copy.deepcopy(fixture_run.document)
+    """A listed band-stop is applied, and the filters then say a remeasurement the floor never made."""
+    document = _changed(fixture_run)
     document["filters"]["lineNoise"]["filters"] = [{"frequencyHz": 60}]
-    assert isinstance(_refused(fixture_run, document), RecordingError)
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("line_noise_measure", "filters")
+
+
+def test_a_skip_reason_the_stored_excess_contradicts_is_refused(fixture_run):
+    """60 Hz was measured, so its skip is below the threshold, never not measurable."""
+    document = _changed(fixture_run)
+    for skip in document["skipped_steps"]:
+        if skip["step_id"] == "line_noise_60":
+            skip["reason"] = "frequency_not_measurable"
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("line_noise_60", "skip")
+
+
+def test_a_band_stop_at_a_frequency_that_was_not_measured_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    document["filters"]["lineNoise"]["beforeDb"]["60"] = None
+    document["filters"]["lineNoise"]["filters"] = [{"frequencyHz": 60}]
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("line_noise_60", "band_stop")
+
+
+def test_a_line_frequency_that_is_not_the_rows_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    document["row"]["line_hz"] = 50
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("line_noise_measure", "line_hz")
 
 
 def test_another_recordings_input_is_refused(fixture_run):
-    document = copy.deepcopy(fixture_run.document)
+    document = _changed(fixture_run)
     document["inputs"][0]["sha256"] = "0" * 64
-    assert (_refused(fixture_run, document).step, _refused(fixture_run, document).detail) == (
-        "load",
-        "inputs",
-    )
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("load", "inputs")
 
 
 def test_a_plan_hash_that_is_not_the_decisions_is_refused(fixture_run):
-    document = copy.deepcopy(fixture_run.document)
+    document = _changed(fixture_run)
     document["plan_hash"] = "sha256:" + "0" * 64
     assert _refused(fixture_run, document).detail == "plan_hash"
+
+
+@pytest.mark.parametrize("change", ["shifted_window", "changed_metric", "changed_reason"])
+def test_content_changed_after_it_was_read_is_refused_before_anything_runs(fixture_run, change):
+    document = _changed(fixture_run)
+    if change == "shifted_window":
+        document["bad_windows"][0] = [w + 1 for w in document["bad_windows"][0]]
+    elif change == "changed_metric":
+        document["metrics"]["channels"]["percentGood"] = 100.0
+    else:
+        row = next(r for r in document["channels"] if r["nemar_reason"] == "noise_only")
+        row["nemar_reason"] = None
+    loaded = fixture_run.load()
+    with pytest.raises(decisions.DecisionsError) as caught:
+        replay.replay(loaded, document)
+    assert caught.value.reason == "content_digest"
+    assert loaded.eeg  # refused before the recording was taken
 
 
 def test_a_document_of_another_format_is_refused(fixture_run):
     document = {**fixture_run.document, "format": "nemar.floor-decisions.v0"}
     with pytest.raises(decisions.DecisionsError):
         replay.replay(fixture_run.load(), document)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "step", "ended"),
+    [
+        ("failed", "all_channels_flat", "flatline", RecordingError),
+        ("skipped", "no_signal_channels", None, RecordingSkipped),
+    ],
+)
+def test_a_recording_the_floor_did_not_succeed_on_ends_as_the_floor_ended_it(
+    fixture_run, status, code, step, ended
+):
+    row = {
+        "path": fixture_run.recording.path,
+        "datatype": "eeg",
+        "status": status,
+        "code": code,
+        "step": step,
+        "detail": None,
+    }
+    document = decisions.loads(decisions.text(decisions.from_row(row)).encode("utf-8"))
+    with pytest.raises(ended) as caught:
+        replay.replay(fixture_run.load(), document)
+    assert type(caught.value) is ended
+    assert (caught.value.status, caught.value.code, caught.value.step) == (status, code, step)

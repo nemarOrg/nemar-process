@@ -22,6 +22,18 @@ by the same eegprep calls in the same order (docs/recipes.md, "The floor's decis
 Whatever is recomputed is held to what the decisions state, and at the end every step's function,
 parameters and measurements, the skipped steps, the rules and the plan hash are held to them too: a
 difference raises ``ReplayMismatch`` naming the step and what differed, never a silent fallback.
+A recording the floor failed or skipped is not replayed: it ends as the floor's row says, with the
+floor's status, code and step (``RecordingError`` or ``RecordingSkipped``).
+
+``ReplayMismatch`` and ``decisions.DecisionsError`` are plain exceptions, not recording outcomes: the
+recipe that starts from the floor (nemar-ica, card P2) maps them explicitly, a ``ReplayMismatch`` to
+``floor_refused`` at step ``floor_decisions`` with the detail ``replay_mismatch``, and a document
+``DecisionsError`` refuses to ``record_mismatch`` (docs/recipes.md). Raised inside an eegprep step's
+``guarded`` block they would become that step's failure, so none is raised inside one.
+
+The bookkeeping of each step (its parameters, measurements and rules) repeats ``pipeline.process``'s
+on purpose: P0 leaves ``pipeline.py`` untouched. When the in-job path and the replay are unified
+(card P2), the two share the step helpers.
 """
 
 from __future__ import annotations
@@ -32,6 +44,12 @@ from typing import Any
 
 import numpy as np
 from eegprep import clean_drifts, clean_flatlines, pop_eegfiltnew, pop_select
+
+# eegprep's own mask update after a channel removal, the function clean_channels and
+# clean_channels_nolocs call (eegprep 0.5.0 at the commit tests/recipe_support.py pins). It is a
+# private module: a change to it under a new pin is caught by gate I1
+# (tests/recipes/test_floor_replay_identity.py), which compares the header it writes.
+from eegprep.plugins.clean_rawdata.private.channel_removal import update_clean_channel_mask
 
 from nemar_process.common import io, qc
 from nemar_process.common import plan as plans
@@ -46,8 +64,7 @@ from nemar_process.common.errors import (
     guarded,
 )
 from nemar_process.common.io import Loaded
-from nemar_process.nemar_floor import decisions, steps
-from nemar_process.nemar_floor.outputs import NOISE_ONLY_REASON
+from nemar_process.nemar_floor import decisions, outputs, steps
 from nemar_process.nemar_floor.pipeline import (
     Branch,
     FloorResult,
@@ -57,11 +74,14 @@ from nemar_process.nemar_floor.pipeline import (
 )
 
 
-class ReplayMismatch(RecordingError):
-    """What the replay found differs from the stored decisions: ``step`` is where, ``detail`` what."""
+class ReplayMismatch(Exception):
+    """What the replay found differs from the stored decisions: ``step`` is where, ``detail`` what
+    (one fixed word). Not a recording outcome: the caller maps it (module docstring)."""
 
     def __init__(self, step: str, detail: str) -> None:
-        super().__init__(INTERNAL_ERROR, step, detail)
+        super().__init__("{}: {}".format(step, detail))
+        self.step = step
+        self.detail = detail
 
 
 def _same(left: Any, right: Any) -> bool:
@@ -77,8 +97,6 @@ def remove_channels(eeg: dict[str, Any], removed: np.ndarray) -> dict[str, Any]:
     ``pop_select(EEG, nochannel=...)`` and update ``etc.clean_channel_mask`` with eegprep's own
     ``update_clean_channel_mask``; with nothing flagged they return the dataset as it is (float64).
     """
-    from eegprep.plugins.clean_rawdata.private.channel_removal import update_clean_channel_mask
-
     removed = np.asarray(removed, dtype=bool)
     eeg["data"] = np.asarray(eeg["data"], dtype=np.float64)
     if removed.shape != (int(eeg["data"].shape[0]),):
@@ -98,7 +116,7 @@ def _table_masks(document: Mapping[str, Any], signal_indices: list[int]) -> dict
         "flat": np.array([row["nemar_reason"] == "flatline" for row in signal], dtype=bool),
         "bad": np.array([row["status"] == "bad" for row in signal], dtype=bool),
         "noise_only": np.array(
-            [row["nemar_reason"] == NOISE_ONLY_REASON for row in signal], dtype=bool
+            [row["nemar_reason"] == outputs.NOISE_ONLY_REASON for row in signal], dtype=bool
         ),
         "not_assessed": np.array(
             [row["nemar_reason"] == "not_assessed" for row in signal], dtype=bool
@@ -132,8 +150,11 @@ def replay(
     plan (a recipe that starts from the floor names it as its own); its floor part, named as the
     decisions' recipe, must hash to the decisions' plan hash (``Plan.hash_as``).
     """
-    if document.get("format") != decisions.FORMAT:
-        raise decisions.DecisionsError("format")
+    decisions.verify(document)
+    row = document["row"]
+    if not decisions.succeeded(document):
+        ended = RecordingSkipped if row["status"] == "skipped" else RecordingError
+        raise ended(row["code"], row["step"], row["detail"])
     if not _same(loaded.inputs, document["inputs"]):
         raise ReplayMismatch("load", "inputs")
     stored_steps = {step["step_id"]: step for step in document["steps"]}
@@ -257,12 +278,18 @@ def replay(
     band_stops: list[dict[str, Any]] = []
     for frequency in qc.LINE_FREQUENCIES:
         step_id = "line_noise_{}".format(frequency)
+        # what the stored excess decides exactly: a frequency it could not measure (None) has no
+        # band-stop and is skipped as not measurable; no threshold is applied to the rounded values
+        measurable = line_before[frequency] is not None
         if frequency not in listed:
             skip = stored_skips.get(step_id)
-            if skip is None:
+            expected = "below_threshold" if measurable else "frequency_not_measurable"
+            if skip is None or skip["reason"] != expected:
                 raise ReplayMismatch(step_id, "skip")
             recipe.add_skip(step_id, steps.BAND_STOP_FUNCTION, skip["reason"])
             continue
+        if not measurable:
+            raise ReplayMismatch(step_id, "band_stop")
         with guarded(step_id):
             work = pop_eegfiltnew(work, **steps.band_stop_call(frequency))
             design = plans.recorded_band_stop(srate, frequency)
@@ -408,7 +435,7 @@ def replay(
     if not _same(filters, filters_stored):
         raise ReplayMismatch("line_noise_measure", "filters")
     _hold_plan(recipe, document)
-    return FloorResult(
+    result = FloorResult(
         plan=recipe,
         work=work,
         all_names=all_names,
@@ -429,6 +456,11 @@ def replay(
         line_before=line_before,
         line_after=line_after,
     )
+    # The excess is stored to three decimals, so the larger of the two can tie where the floor's did
+    # not: the line frequency the writers read (``outputs.line_frequency``) is held to the row's
+    if outputs.line_frequency(result) != row["line_hz"]:
+        raise ReplayMismatch("line_noise_measure", "line_hz")
+    return result
 
 
 def _hold_plan(recipe: plans.Plan, document: Mapping[str, Any]) -> None:
