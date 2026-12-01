@@ -285,6 +285,20 @@ def test_the_staged_files_container_paths_and_bound_are_nemar_clis():
     assert product == codes.DERIVATIVE_INPUT_MAX_BYTES
 
 
+def test_the_floor_decisions_flag_is_nemar_icas_option():
+    """The flag the Worker writes before ``/data/derived/nemar-floor/<path>`` in a ``nemar-ica`` job's
+    arguments (nemar-cli: ``RECIPE_FLOOR_DECISIONS_FLAG``) is the option ``nemar-ica`` reads. The
+    recipe's option is read as text, so the launcher's tests need none of the recipe's dependencies."""
+    recipes = at_ref("shared/compute-recipes.ts").decode("utf-8")
+    options = (ROOT / "recipes" / "nemar_process" / "nemar_ica" / "options.py").read_text("utf-8")
+    declared = re.search(
+        r'FLOOR_DECISIONS = Option\(\s*"floor_decisions",\s*"(--[a-z-]+)",', options
+    )
+    assert declared, "nemar_ica.options.FLOOR_DECISIONS"
+    assert ts_string(recipes, "RECIPE_FLOOR_DECISIONS_FLAG") == declared.group(1)
+    assert declared.group(1) == "--floor-decisions"
+
+
 def test_the_refusal_words_are_nemar_clis():
     # The same five words in the same order: the launcher logs the rule that fired, and a reader
     # of the two logs sees one vocabulary. Log-only here, never a failure code or a detail.
