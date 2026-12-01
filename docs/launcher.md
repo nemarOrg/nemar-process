@@ -642,7 +642,7 @@ Exactly these seven codes, in nemar-cli's order; the first failure wins.
 |---|---|---|
 | 0 | none | nothing failed |
 | 10 | `code_fetch_failed` | the bundle route refused, the download failed, the digest or size differs, the archive is unsafe |
-| 11 | `dataset_fetch_failed` | a manifest, file, checksum, size, path or cap failure while staging, or a staged serving index that cannot be fetched or is not the one named |
+| 11 | `dataset_fetch_failed` | a manifest, file, checksum, size, path or cap failure while staging, or a staged serving index or derivative input that cannot be fetched or is not the one named |
 | 12 | `entry_not_found` | the entry is not a file in the bundle |
 | 13 | `runtime_error` | the entry exited non-zero; an unsupported runtime or invalid specification; the output directory, bind sources, PID namespace, runtime or image refused; an output that cannot be read; a SIGTERM before the time limit |
 | 14 | `out_of_memory` | exit status 137 (SIGKILL) |
