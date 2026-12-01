@@ -1,7 +1,10 @@
-"""The launch specification `nemar.launch-spec.v2`: read, decode, size-check, hash, parse, validate.
+"""The launch specification `nemar.launch-spec.v3`: read, decode, size-check, hash, parse, validate.
 
 Version 2 adds one optional member to version 1, ``serving_index`` (the SHA-256 and size of the serving
-index the Worker staged, fetched by ``serving_index.py``); every version 1 document is a version 2 one.
+index the Worker staged, fetched by ``serving_index.py``); version 3 adds one to version 2,
+``derivative_inputs`` (the stored derivative files the Worker staged, fetched by
+``derivative_input.py``, nemar-cli ADR 0148). Every version 1 or 2 document is a version 3 one, with the
+same bytes.
 
 The document is the JSON text written by NEMAR's Worker: compact, printable ASCII only (every byte
 0x20 to 0x7e), at most 64 KiB. It travels as ONE scheduler environment value, ``NEMAR_LAUNCH_SPEC``,
@@ -14,7 +17,7 @@ is the base64url encoding (RFC 4648 section 5, no padding, no line break) of the
 
 ``decode_wire`` is the strict decoder (stdlib only, bounded, silent about the value) and mirrors
 nemar-cli's ``decodeLaunchSpecEnv`` rule for rule; ``parse`` decodes and then validates the text
-against the JSON Schema this launcher ships (``launcher/schema/launch-spec.v2.json``, copied byte
+against the JSON Schema this launcher ships (``launcher/schema/launch-spec.v3.json``, copied byte
 for byte from nemar-cli), by a small validator below, because the launcher may use only the standard
 library. There is no legacy form: a raw JSON value is refused like any other value that is not
 base64url.
@@ -58,7 +61,7 @@ _ALPHABET_BYTES = WIRE_ALPHABET.encode("ascii")
 _PRINTABLE_BYTES = bytes(range(0x20, 0x7F))  # space to tilde: the only bytes a text may hold
 _TO_STANDARD = bytes.maketrans(b"-_", b"+/")
 _TO_URLSAFE = bytes.maketrans(b"+/", b"-_")
-SCHEMA_FILE = "launch-spec.v2.json"
+SCHEMA_FILE = "launch-spec.v3.json"
 LOCAL_SCHEMA_FILE = "compute-local-launch.v1.json"
 LOCAL_FORMAT = "nemar.local-launch.v1"
 PLACEHOLDER_JOB_ID = "job_" + "0" * 24
@@ -487,6 +490,9 @@ class Spec(Job):
         self.data_names = [dataset["id"] for dataset in self.datasets]
         # The serving index the Worker staged (version 2): its SHA-256 and size, or None.
         self.serving_index: dict[str, Any] | None = document.get("serving_index")
+        # The stored derivative files the Worker staged (version 3), each {recipe, key, path, sha256,
+        # size}; empty when there are none.
+        self.derivative_inputs: list[dict[str, Any]] = list(document.get("derivative_inputs", []))
         self.api_base: str = document["api_base"]
         self.max_files: int = document["limits"]["max_files"]
         self.max_total_bytes: int = document["limits"]["max_total_bytes"]
@@ -524,7 +530,8 @@ def parse_text(text: bytes) -> Spec:
     """Validate the JSON text of a launch specification and return the specification.
 
     Order of refusal: ``decode``, an unsupported runtime, the schema, then the rules the schema
-    does not state: a dataset id once; ``api_base`` is https (plain http only on loopback, for the
+    does not state: a dataset id once; no two ``derivative_inputs`` with one recipe and path (one place
+    for each file under ``/data/derived``); ``api_base`` is https (plain http only on loopback, for the
     tests' stand-ins); the image file is named by the image digest (``<64 hex>.sif``, relative to
     ``NEMAR_SIF_ROOT``) and the image reference ends with that digest. The schema itself says that
     a dataset version is the data-plane tag (``latest`` or ``vN.N.N``), used verbatim.
@@ -538,6 +545,9 @@ def parse_text(text: bytes) -> Spec:
         raise SpecError("invalid_spec")
     ids = [d["id"] for d in document["datasets"]]
     if len(ids) != len(set(ids)):
+        raise SpecError("invalid_spec")
+    places = [(d["recipe"], d["path"]) for d in document.get("derivative_inputs", [])]
+    if len(places) != len(set(places)):
         raise SpecError("invalid_spec")
     if not url_allowed(document["api_base"]):
         raise SpecError("invalid_spec")

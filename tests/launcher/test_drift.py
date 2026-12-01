@@ -92,7 +92,7 @@ def test_the_schema_copy_is_the_pinned_bytes():
     data = (ROOT / PIN["schema"]["copy"]).read_bytes()
     assert len(data) == PIN["schema"]["bytes"]
     assert hashlib.sha256(data).hexdigest() == PIN["schema"]["sha256"]
-    assert PIN["schema"]["copy"] == "launcher/schema/launch-spec.v2.json"
+    assert PIN["schema"]["copy"] == "launcher/schema/launch-spec.v3.json"
 
 
 def test_the_copies_match_nemar_cli_at_the_pinned_ref():
@@ -263,6 +263,26 @@ def test_the_wire_format_is_nemar_clis():
     formula = r"export const LAUNCH_SPEC_ENV_MAX_CHARS = Math\.ceil\(\(LAUNCH_SPEC_MAX_BYTES \* 4\) / 3\);"
     assert re.search(formula, source), "the cap on the value is no longer ceil(bytes * 4 / 3)"
     assert spec_mod.WIRE_MAX_CHARS == -(-spec_mod.MAX_SPEC_BYTES * 4 // 3)
+
+
+def test_the_staged_files_container_paths_and_bound_are_nemar_clis():
+    """Where the job reads the staged serving index and derivative files, and the most bytes one
+    derivative file may have (nemar-cli ADR 0141 and 0148): the Worker writes these paths in the
+    job's arguments, so the launcher's binds must be at exactly them."""
+    from nemar_launch import derivative_input
+
+    launch = at_ref(LAUNCH_CONTRACT).decode("utf-8")
+    assert ts_string(launch, "SERVING_INDEX_CONTAINER_DIR") == codes.CONTAINER_SERVING_INDEX
+    assert ts_string(launch, "DERIVATIVE_INPUT_CONTAINER_DIR") == codes.CONTAINER_DERIVED
+    assert "`${DERIVATIVE_INPUT_CONTAINER_DIR}/${input.recipe}/${input.path}`" in launch
+    assert derivative_input.container_path({"recipe": "r", "path": "p"}) == "/data/derived/r/p"
+    contract = at_ref(PIN["words"]["launcher_files_and_env"]).decode("utf-8")
+    cap = re.search(
+        r"export const COMPUTE_DERIVATIVE_INPUT_MAX_BYTES = (\d+) \* (\d+) \* (\d+);", contract
+    )
+    assert cap, "COMPUTE_DERIVATIVE_INPUT_MAX_BYTES"
+    product = int(cap.group(1)) * int(cap.group(2)) * int(cap.group(3))
+    assert product == codes.DERIVATIVE_INPUT_MAX_BYTES
 
 
 def test_the_refusal_words_are_nemar_clis():

@@ -1,4 +1,4 @@
-"""The serving index the Worker staged (``serving_index`` of ``nemar.launch-spec.v2``, nemar-cli ADR 0141).
+"""The serving index the Worker staged (``serving_index`` of ``nemar.launch-spec.v3``, nemar-cli ADR 0141).
 
 The real launcher, end to end against the stand-in compute routes and the stand-in runtime: it asks the
 serving index route with the job token, downloads the presigned address, checks the size and SHA-256 the
@@ -153,9 +153,9 @@ def test_the_token_and_the_address_never_reach_the_launcher_files(rig):
     assert "X-Amz-Signature" not in text
 
 
-def test_the_launcher_reads_version_2_and_refuses_a_member_it_does_not_know(rig):
+def test_the_launcher_reads_version_3_and_refuses_a_member_it_does_not_know(rig):
     schema = spec.load_schema()
-    assert schema["title"] == "nemar.launch-spec.v2"
+    assert schema["title"] == "nemar.launch-spec.v3"
     assert "serving_index_response" in schema["$defs"]
     member = schema["properties"]["serving_index"]
     assert member["properties"]["size"]["maximum"] == 64 * 1024 * 1024
