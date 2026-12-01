@@ -1191,23 +1191,61 @@ def test_the_serving_window_keeps_out_of_the_floors_spans_and_of_every_row_as_wr
     assert all(not (onset <= k / rate < onset + 0.25) for k in chosen(moved))
 
 
-def test_a_bad_segment_table_over_the_caps_skips_the_serving_views_and_keeps_the_recording(
-    recording, fixture_fit, tmp_path
-):
-    """More rows of _badsegments.tsv than a renderer reads (its cells over the registry's cap): the
-    window is still chosen off every row, and the two views that read the table are skipped with
-    cap_exceeded by their own builders; the recording is kept."""
+def crowded_fit(fixture_fit):
+    """The fit with more spans ASR repaired than a renderer reads of _badsegments.tsv: one row past the
+    registry's cap on the cells of a role."""
     bursts = copy.deepcopy(fixture_fit.bursts)
     rows = views.caps()["cells_per_role"] // len(views.SEGMENT_COLUMNS) + 1
     bursts["spans"] = sorted([*bursts["spans"], *([[0, 1]] * rows)])
-    crowded = dataclasses.replace(fixture_fit, bursts=bursts)
-    product = write(recording, crowded, tmp_path, serving=index_for(recording.path))
-    nemar = product.record["extensions"]["nemar"]
-    assert [view["key"] for view in nemar["views"]] == ["icmaps", *PLUGIN_VIEWS]
-    assert nemar["views_skipped"] == [
+    return dataclasses.replace(fixture_fit, bursts=bursts)
+
+
+def test_a_bad_segment_table_over_the_caps_skips_the_serving_views(archive, recording, fixture_fit):
+    """More rows of _badsegments.tsv than a renderer reads (its cells over the registry's cap): the
+    window is still chosen off every row, and the two views that read the table are skipped with
+    cap_exceeded by their own builders, the maps still declared. On a real recording most of those
+    rows can be the floor's bad windows, which nemar-ica's record does not hold, and the recording is
+    kept; here they are all ASR's spans, which it does hold, so the record itself is over 4 MiB (the
+    next test), and the builders are called as ``write_product`` calls them."""
+    _, product = archive
+    crowded = crowded_fit(fixture_fit)
+    block = product.record["extensions"]["nemar"]["ica"]
+    made = outputs.products(recording, crowded, block)
+    index = index_for(recording.path)
+    found = outputs.recipe_views(
+        recording,
+        crowded,
+        block,
+        {**made.named, **outputs.floor_tables(recording, crowded)},
+        serving=index,
+        resolved=index.resolve(recording.path, DATASET_ID, SOURCE_COMMIT),
+    )
+    assert [view.key for view in found.views.views] == ["icmaps"]
+    assert found.views.skipped == [
         {"key": "icactivity", "kind": "nemar.ic-activity", "reason": "cap_exceeded"},
         {"key": "midsegment", "kind": "nemar.signal-window", "reason": "cap_exceeded"},
     ]
+
+
+def test_asr_spans_that_take_the_record_past_4_mib_fail_the_recording(
+    recording, fixture_fit, tmp_path
+):
+    """nemar-ica's record holds every span ASR repaired (``extensions.nemar.ica.asr_bursts.spans``,
+    about 62 bytes a span as the record is written, measured on this fixture), so the 87,382 spans
+    added here (one row past the renderer's cap of 262,144 cells over three columns) take it past the
+    4 MiB nemar-cli reads of a recording's record (``records.RECORDING_RECORD_BYTES_LIMIT``): the
+    floor's writer, which writes nemar-ica's record too, fails the recording ``too_large`` at
+    ``record`` and leaves none of its files, rather than write a record nemar-cli would refuse."""
+    crowded = crowded_fit(fixture_fit)
+    assert len(crowded.bursts["spans"]) * 62 > records.RECORDING_RECORD_BYTES_LIMIT
+    with pytest.raises(RecordingError) as caught:
+        write(recording, crowded, tmp_path, serving=index_for(recording.path))
+    assert (caught.value.code, caught.value.step, caught.value.detail) == (
+        "too_large",
+        "record",
+        records.RECORD_TOO_LARGE,
+    )
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
 
 
 def test_the_grid_mask_marks_the_samples_whose_times_fall_in_a_span():
