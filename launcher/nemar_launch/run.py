@@ -9,6 +9,7 @@ real runtime:
          --bind <out>/work:/work  --bind <scratch>/tmp:/tmp
          [--bind <scratch>/code:/code:ro]  [--bind <dataset dir>:/data/<id>:ro ...]
          [--bind <scratch>/serving-index:/data/serving-index:ro]
+         [--bind <scratch>/derived:/data/derived:ro]
          --bind /etc/resolv.conf:/etc/resolv.conf:ro
          [--nv]  --env <allowlisted>=<value> ...  --env NEMAR_OUT=/work/outputs
          [--env NEMAR_DEVICE=<cpu|cuda> --env NEMAR_DEVICE_REASON=<word> [--env NEMAR_GPU_MEMORY_MB=<n>]]
@@ -60,6 +61,7 @@ from . import net, spec
 from .codes import (
     CONTAINER_CODE,
     CONTAINER_DATA,
+    CONTAINER_DERIVED,
     CONTAINER_OUTPUTS,
     CONTAINER_SERVING_INDEX,
     CONTAINER_WORK,
@@ -286,10 +288,12 @@ def build_binds(
     code_dir: str | None,
     staged: list[Staged],
     serving_index_dir: str | None = None,
+    derived_dir: str | None = None,
 ) -> list[Bind]:
     """The whole bind table. ``work`` is the ONLY archived directory in it: ``/tmp`` is node-local
     scratch (user temporary files must not count against the shared account's quota), code,
-    datasets and the staged serving index are read-only, and nothing else of the host is mounted."""
+    datasets, the staged serving index and the staged derivative files are read-only, and nothing
+    else of the host is mounted."""
     binds = [Bind(work, CONTAINER_WORK, False), Bind(tmp_dir, "/tmp", False)]  # noqa: S108
     if code_dir is not None:
         binds.append(Bind(code_dir, CONTAINER_CODE, True))
@@ -297,6 +301,8 @@ def build_binds(
         binds.append(Bind(held.source, "{}/{}".format(CONTAINER_DATA, name), True))
     if serving_index_dir is not None:
         binds.append(Bind(serving_index_dir, CONTAINER_SERVING_INDEX, True))
+    if derived_dir is not None:
+        binds.append(Bind(derived_dir, CONTAINER_DERIVED, True))
     return binds
 
 
