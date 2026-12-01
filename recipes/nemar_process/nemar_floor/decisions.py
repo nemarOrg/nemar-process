@@ -22,6 +22,9 @@ NaN) followed by one newline, so two runs over the same product give the same by
 clock and id are not in it: the record enters by its ``content_sha256`` (``records.content_sha256``),
 never by the SHA-256 of its bytes, which hold the clock.
 
+Verification of v1 depends on ``files.tsv_text`` and ``files.json_text`` staying byte-stable: a
+change to either changes the floor's files and is a ``nemar-floor`` version (docs/recipes.md).
+
 Every refusal is a ``DecisionsError`` with one fixed word. This is library code: no recipe writes the
 document yet, and the floor's product is unchanged.
 """
@@ -30,11 +33,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
-from nemar_process.common import files, plan, records
+from nemar_process.common import errors, files, plan, qc, records
 from nemar_process.common.determinism import canonical_json
 from nemar_process.nemar_floor import outputs
 
@@ -55,8 +59,13 @@ WINDOW_LABEL = "bad_window"
 WINDOW_REASON = "clean_windows"
 # The keys ``_filters.json`` and ``_qc.json`` carry beside the floor's content (``outputs.write_product``).
 STAMP = ("recipe", "recipeVersion")
-# What the document keeps of the recording's row of the recordings table.
+# What the document keeps of the recording's row of the recordings table, and what a row of a
+# recording that did not succeed may say: one of the command's codes (``errors.Code``), a step id
+# (``errors.REASON``) and a detail that is a fixed word or an exception's class name, never a message
+# (``cli.outcome_of``).
 ROW_KEYS = ("status", "code", "step", "detail", "line_hz")
+CODES = frozenset(get_args(errors.Code))
+DETAIL = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 KEYS = (
     "format",
@@ -98,7 +107,19 @@ def _row(row: Mapping[str, Any]) -> dict[str, Any]:
         kept = {key: row.get(key) for key in ROW_KEYS}
     except AttributeError as error:
         raise DecisionsError("row_format") from error
-    if kept["status"] not in (SUCCEEDED, "failed", "skipped"):
+    status, code, step, detail = (kept[key] for key in ("status", "code", "step", "detail"))
+    if status == SUCCEEDED:
+        if (code, step, detail) != (None, None, None):
+            raise DecisionsError("row_format")
+        line_hz = kept["line_hz"]
+        if line_hz is not None and line_hz not in qc.LINE_FREQUENCIES:
+            raise DecisionsError("row_format")
+        return kept
+    if status not in ("failed", "skipped") or code not in CODES or kept["line_hz"] is not None:
+        raise DecisionsError("row_format")
+    if step is not None and not (isinstance(step, str) and errors.REASON.fullmatch(step)):
+        raise DecisionsError("row_format")
+    if detail is not None and not (isinstance(detail, str) and DETAIL.fullmatch(detail)):
         raise DecisionsError("row_format")
     return kept
 
@@ -215,10 +236,15 @@ def _from_record(
     kept: dict[str, Any],
 ) -> dict[str, Any]:
     # the fields every check below reads; one that is absent is a record that is not one
-    nemar = record["extensions"]["nemar"]
-    for key in ("plan_hash", "recipe", "recording", "outputs", "mask_grid", "inputs"):
-        nemar[key]
-    record["processingSteps"]
+    extensions = record.get("extensions") if isinstance(record, dict) else None
+    nemar = extensions.get("nemar") if isinstance(extensions, dict) else None
+    if not isinstance(nemar, dict) or not isinstance(record.get("processingSteps"), list):
+        raise DecisionsError("record_format")
+    if any(
+        key not in nemar
+        for key in ("plan_hash", "recipe", "recording", "outputs", "mask_grid", "inputs")
+    ):
+        raise DecisionsError("record_format")
     if plan.verify(record):
         raise DecisionsError("plan_hash")
     content_sha256 = records.content_sha256(record)

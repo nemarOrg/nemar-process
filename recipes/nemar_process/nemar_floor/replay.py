@@ -457,10 +457,20 @@ def replay(
         line_after=line_after,
     )
     # The excess is stored to three decimals, so the larger of the two can tie where the floor's did
-    # not: the line frequency the writers read (``outputs.line_frequency``) is held to the row's
-    if outputs.line_frequency(result) != row["line_hz"]:
+    # not: on such a tie the row's line frequency decides, and only stored values that do not tie and
+    # still name another frequency than the row are refused. On a tie ``outputs.line_frequency`` of
+    # this result names 50 Hz whatever the row says, so a writer that starts from the floor takes
+    # ``line_hz`` from the row (card P2).
+    if outputs.line_frequency(result) != row["line_hz"] and not _tied(line_before, row["line_hz"]):
         raise ReplayMismatch("line_noise_measure", "line_hz")
     return result
+
+
+def _tied(line_before: Mapping[int, float | None], line_hz: Any) -> bool:
+    """Whether the stored excess of every line frequency is measured and equal, and the row names one
+    of them: a tie the floor's unrounded values broke."""
+    values = [line_before[frequency] for frequency in qc.LINE_FREQUENCIES]
+    return line_hz in qc.LINE_FREQUENCIES and None not in values and len(set(values)) == 1
 
 
 def _hold_plan(recipe: plans.Plan, document: Mapping[str, Any]) -> None:

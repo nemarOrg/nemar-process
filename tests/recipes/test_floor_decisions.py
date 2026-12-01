@@ -197,7 +197,8 @@ def test_a_row_that_names_another_record_is_refused(two_runs, tmp_path):
     one = two_runs[0]
     row = {**one.product.row, "record_content_sha256": "0" * 64}
     assert _reason(one.directory, one, row) == "row_mismatch"
-    assert _reason(one.directory, one, {**one.product.row, "status": "failed"}) == "row_status"
+    failed = {**one.product.row, "status": "failed", "code": "step_failed", "line_hz": None}
+    assert _reason(one.directory, one, failed) == "row_status"
 
 
 @pytest.mark.parametrize("change", ["shifted_window", "changed_metric", "changed_reason"])
@@ -236,8 +237,59 @@ def test_a_recording_the_floor_failed_is_its_row_alone():
     assert all(document[key] is None for key in decisions.KEYS if key not in decisions.OUTCOME_KEYS)
     assert decisions.loads(decisions.text(document).encode("utf-8")) == document
     with pytest.raises(decisions.DecisionsError) as caught:
-        decisions.from_row({**row, "status": "succeeded"})
+        decisions.from_row({**row, "status": "succeeded", "code": None, "step": None})
     assert caught.value.reason == "row_status"
     with pytest.raises(decisions.DecisionsError) as caught:
         decisions.verify({**document, "metrics": {}})
     assert caught.value.reason == "format"
+
+
+FAILED_ROW = {
+    "path": "sub-01/eeg/sub-01_task-x_eeg.set",
+    "datatype": "eeg",
+    "status": "failed",
+    "code": "step_failed",
+    "step": "bad_channels",
+    "detail": "ValueError",
+}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"code": "not_a_code"},
+        {"code": None},
+        {"step": "Bad Channels"},
+        {"detail": "a message with spaces"},
+        {"line_hz": 60},
+        {"status": "lost"},
+    ],
+)
+def test_a_failed_row_that_the_command_could_not_have_written_is_refused(change):
+    assert decisions.from_row(FAILED_ROW)["row"]["code"] == "step_failed"
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.from_row({**FAILED_ROW, **change})
+    assert caught.value.reason == "row_format"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"code": "step_failed"},
+        {"step": "flatline"},
+        {"detail": "ValueError"},
+        {"line_hz": 55},
+    ],
+)
+def test_a_succeeded_row_that_carries_a_failure_is_refused(two_runs, change):
+    """A forged failure: a row that says succeeded, and a code, step or detail beside it."""
+    one = two_runs[0]
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.from_product(
+            one.directory, one.product.record_path, {**one.product.row, **change}
+        )
+    assert caught.value.reason == "row_format"
+    document = json.loads(one.document_bytes)
+    document["row"].update(change)
+    with pytest.raises(decisions.DecisionsError):
+        decisions.verify(document)

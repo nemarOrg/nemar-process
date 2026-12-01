@@ -166,7 +166,9 @@ def test_a_good_channel_the_decisions_call_bad_is_refused(fixture_run):
     row = next(r for r in document["channels"] if r["status"] == "good")
     row.update(status="bad", nemar_reason="ransac_correlation_or_noise")
     refused = _refused(fixture_run, resigned(document))
-    assert refused.step == "bad_channels"
+    # the channel is removed as the table says, and the step's measurements then differ from the
+    # stored ones (its removed channels)
+    assert (refused.step, refused.detail) == ("bad_channels", "quality")
 
 
 def test_a_flat_channel_the_recording_does_not_have_is_refused(fixture_run):
@@ -211,6 +213,36 @@ def test_a_band_stop_at_a_frequency_that_was_not_measured_is_refused(fixture_run
 
 def test_a_line_frequency_that_is_not_the_rows_is_refused(fixture_run):
     document = _changed(fixture_run)
+    document["row"]["line_hz"] = 50
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("line_noise_measure", "line_hz")
+
+
+def _tied(fixture_run, line_hz):
+    """The fixture's decisions with the stored excess at 50 Hz set to the one at 60 Hz, everywhere it
+    is stated (filters, the measurement step, the metrics): a three-decimal tie."""
+    document = _changed(fixture_run)
+    tie = document["filters"]["lineNoise"]["beforeDb"]["60"]
+    document["filters"]["lineNoise"]["beforeDb"]["50"] = tie
+    step = next(s for s in document["steps"] if s["step_id"] == "line_noise_measure")
+    step["quality"]["beforeDb"]["50"] = tie
+    document["metrics"]["lineNoise"]["beforeDb"]["50"] = tie
+    document["row"]["line_hz"] = line_hz
+    return resigned(document)
+
+
+@pytest.mark.parametrize("line_hz", [50, 60])
+def test_on_a_tie_of_the_stored_excess_the_rows_line_frequency_decides(fixture_run, line_hz):
+    replayed = replay.replay(fixture_run.load(), _tied(fixture_run, line_hz))
+    assert replayed.line_before[50] == replayed.line_before[60]
+
+
+def test_without_a_tie_a_line_frequency_that_is_not_the_rows_is_still_refused(fixture_run):
+    document = _changed(fixture_run)
+    assert (
+        document["filters"]["lineNoise"]["beforeDb"]["50"]
+        != (document["filters"]["lineNoise"]["beforeDb"]["60"])
+    )
     document["row"]["line_hz"] = 50
     refused = _refused(fixture_run, document)
     assert (refused.step, refused.detail) == ("line_noise_measure", "line_hz")
