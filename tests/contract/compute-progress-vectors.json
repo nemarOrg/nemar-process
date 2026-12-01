@@ -34,7 +34,7 @@
       ]
     },
     "nemar-ica": {
-      "version": "1.0.0-b2",
+      "version": "1.0.0-b3",
       "checkpoints": [
         {
           "checkpoint": "import",
