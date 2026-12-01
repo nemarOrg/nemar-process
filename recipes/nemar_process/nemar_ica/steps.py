@@ -42,6 +42,7 @@ CHECKPOINTS = (
     (
         "preprocess",
         (
+            "floor_decisions",
             "flatline",
             "drift",
             "line_noise_measure",
@@ -81,7 +82,7 @@ RECIPE_ROLES = (LAYOUT_ROLE,)
 
 # Step ids that are not steps of the record but name where a recording can end (the floor's, and the two
 # checks nemar-ica makes before ASR): counted at `preprocess`, in CHECKPOINTS and not in STEP_ORDER.
-PRE_CHECKS = ("qc_amplitude", "ica_eligibility", "iclabel_locations")
+PRE_CHECKS = ("floor_decisions", "qc_amplitude", "ica_eligibility", "iclabel_locations")
 
 DESCRIPTIONS = {
     "asr": (

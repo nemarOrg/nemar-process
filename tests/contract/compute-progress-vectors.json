@@ -46,6 +46,7 @@
         {
           "checkpoint": "preprocess",
           "steps": [
+            "floor_decisions",
             "flatline",
             "drift",
             "line_noise_measure",
@@ -436,7 +437,7 @@
     {
       "name": "ica_mixed",
       "recipe": "nemar-ica",
-      "total": 9,
+      "total": 10,
       "rows": [
         {
           "path": "a.set",
@@ -497,6 +498,12 @@
               "code": "plugin_failed"
             }
           ]
+        },
+        {
+          "path": "j.set",
+          "status": "failed",
+          "code": "floor_refused",
+          "step": "floor_decisions"
         }
       ],
       "outcomes": [
@@ -742,38 +749,65 @@
             "code": "plugin_failed",
             "step": "nemar-quality"
           }
+        ],
+        [
+          {
+            "status": "passed",
+            "code": null,
+            "step": null
+          },
+          {
+            "status": "failed",
+            "code": "floor_refused",
+            "step": "floor_decisions"
+          },
+          {
+            "status": "skipped",
+            "code": "floor_refused",
+            "step": "floor_decisions"
+          },
+          {
+            "status": "skipped",
+            "code": "floor_refused",
+            "step": "floor_decisions"
+          },
+          {
+            "status": "skipped",
+            "code": "floor_refused",
+            "step": "floor_decisions"
+          }
         ]
       ],
       "counts": {
         "import": {
-          "passed": 9,
+          "passed": 10,
           "failed": 0,
           "skipped": 0,
-          "total": 9
+          "total": 10
         },
         "preprocess": {
           "passed": 5,
-          "failed": 3,
+          "failed": 4,
           "skipped": 1,
-          "total": 9
+          "total": 10
         },
         "ica": {
           "passed": 4,
           "failed": 1,
-          "skipped": 4,
-          "total": 9
+          "skipped": 5,
+          "total": 10
         },
         "iclabel": {
           "passed": 3,
           "failed": 1,
-          "skipped": 5,
-          "total": 9
+          "skipped": 6,
+          "total": 10
         },
         "quality": {
           "passed": 1,
           "failed": 1,
-          "skipped": 7,
-          "total": 9
+          "skipped": 8,
+          "total": 10
         }
       },
       "failures": {
@@ -801,6 +835,12 @@
             "path": "h.set",
             "code": "step_failed",
             "step": "iclabel_locations",
+            "checkpoint": "preprocess"
+          },
+          {
+            "path": "j.set",
+            "code": "floor_refused",
+            "step": "floor_decisions",
             "checkpoint": "preprocess"
           }
         ],
