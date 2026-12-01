@@ -13,6 +13,7 @@ import shutil
 
 import pytest
 from floor_replay_support import CASES, run
+from nemar_process import sj
 from nemar_process.common import records
 from nemar_process.nemar_floor import decisions
 
@@ -141,16 +142,29 @@ def test_a_document_without_its_keys_is_not_written(two_runs):
         decisions.text(document)
 
 
-def _rewrite(one, copy, role, data: bytes):
-    """Replace one file of a product copy and make its record's ``outputs`` entry agree, so the file
-    itself, not its digest, is what is refused."""
+def _inline_block(record, location):
+    return next(
+        target
+        for step in record["processingSteps"]
+        for target in step["outputTargets"]
+        if target["targetType"] == "inlineData" and target["location"] == location
+    )
+
+
+def _rewrite(one, copy, role, data: bytes, *, inline: bool = True, file: bool = True):
+    """Replace one file's decisions in a product copy: the file (``file``), the record's inline block
+    (``inline``) and the ``outputs`` entry, which agrees with the new bytes, so the content itself,
+    or the disagreement between the carriers, not a digest, is what is refused."""
     location = next(e["location"] for e in one.document["files"] if e["role"] == role)
-    (copy / location).write_bytes(data)
+    if file:
+        (copy / location).write_bytes(data)
     record_path = copy / one.product.record_path
     record = json.loads(record_path.read_text(encoding="utf-8"))
     for entry in record["extensions"]["nemar"]["outputs"]:
         if entry["role"] == role:
             entry.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    if inline:
+        _inline_block(record, location)["data"] = data.decode("utf-8")
     record_path.write_text(json.dumps(record), encoding="utf-8")
     return {**one.product.row, "record_content_sha256": records.content_sha256(record)}
 
@@ -293,3 +307,145 @@ def test_a_succeeded_row_that_carries_a_failure_is_refused(two_runs, change):
     document["row"].update(change)
     with pytest.raises(decisions.DecisionsError):
         decisions.verify(document)
+
+
+# ---- the record is the canonical carrier: the files are projections of its inline text ------------
+
+
+def test_the_record_carries_each_decisions_file_inline_on_the_step_that_wrote_it(two_runs):
+    one = two_runs[0]
+    record = one.product.record
+    nemar = record["extensions"]["nemar"]
+    by_role = {entry["role"]: entry for entry in nemar["outputs"]}
+    producer = {"channels.tsv": "bad_channels", "samplemask.tsv": "bad_windows"}
+    producer |= {"filters.json": "line_noise_measure", "qc.json": "qc"}
+    carried = {
+        (step["stepId"], target["location"]): target
+        for step in record["processingSteps"]
+        for target in step["outputTargets"]
+        if target["targetType"] == "inlineData"
+    }
+    assert {(step, by_role[role]["location"]) for role, step in producer.items()} == set(carried)
+    for (step_id, location), target in carried.items():
+        data = (one.directory / location).read_bytes()
+        assert target["data"].encode("utf-8") == data
+        assert target["encoding"] == "utf-8"
+        assert target["formatDescription"].startswith("The exact UTF-8 text of the file")
+        step = next(s for s in record["processingSteps"] if s["stepId"] == step_id)
+        assert location in {
+            t.get("location") for t in step["outputTargets"] if t["targetType"] == "file"
+        }
+    # _badsegments.tsv is the sample mask divided by the rate: written, not carried
+    assert by_role["badsegments.tsv"]["location"] not in {loc for _, loc in carried}
+    # schema-valid against the pinned validator, and every record check passes
+    assert records.check(record, sj.validator()) == []
+
+
+def test_the_document_is_the_records_inline_decisions(two_runs, tmp_path):
+    """Each file of the document, rendered from its content, is the block the record carries, byte
+    for byte; a file that is not its block's bytes is refused."""
+    one = two_runs[0]
+    record = one.product.record
+    texts = decisions.rendered(one.document)
+    for entry in one.document["files"]:
+        block = _inline_block(record, entry["location"])
+        assert texts[entry["role"]] == block["data"]
+    copy = _product_copy(one, tmp_path)
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "qc.json")
+    (copy / location).write_text("{}\n", encoding="utf-8")
+    assert _reason(copy, one) == "file_digest"
+
+
+def test_an_inline_block_that_is_not_its_file_is_refused(two_runs, tmp_path):
+    """The file and its outputs entry agree, the record's block says otherwise: refused, and the
+    record fails its own checks."""
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "channels.tsv")
+    record_path = copy / one.product.record_path
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    block = _inline_block(record, location)
+    block["data"] = block["data"].replace("good", "bad", 1)
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    row = {**one.product.row, "record_content_sha256": records.content_sha256(record)}
+    assert _reason(copy, one, row) == "inline_mismatch"
+    found = records.problems_of(record, sj.validator())
+    assert [category for category, _ in found] == ["inline"]
+    assert "with other bytes than its outputs entry" in found[0][1]
+
+
+def test_a_changed_file_whose_block_was_changed_with_it_is_refused_on_its_content(
+    two_runs, tmp_path
+):
+    """The file, its block and its entry agree on new bytes: the content is read from the block, so a
+    window that is not a window is refused as one."""
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "samplemask.tsv")
+    lines = (one.directory / location).read_text(encoding="utf-8").split("\n")
+    start, stop, rest = lines[1].split("\t", 2)
+    lines[1] = "\t".join([stop, start, rest])
+    row = _rewrite(one, copy, "samplemask.tsv", "\n".join(lines).encode("utf-8"))
+    assert _reason(copy, one, row) == "bad_windows"
+
+
+def test_a_record_without_a_block_is_refused(two_runs, tmp_path):
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "filters.json")
+    record_path = copy / one.product.record_path
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    for step in record["processingSteps"]:
+        step["outputTargets"] = [
+            t
+            for t in step["outputTargets"]
+            if not (t["targetType"] == "inlineData" and t["location"] == location)
+        ]
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    row = {**one.product.row, "record_content_sha256": records.content_sha256(record)}
+    assert _reason(copy, one, row) == "inline_missing"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"encoding": "base64"},
+        {"data": {"not": "text"}},
+        {"location": "sub-01/eeg/elsewhere.tsv"},
+    ],
+)
+def test_a_block_that_is_not_its_files_text_fails_the_record_checks(two_runs, change):
+    one = two_runs[0]
+    record = json.loads(json.dumps(one.product.record))
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "qc.json")
+    _inline_block(record, location).update(change)
+    assert [c for c, _ in records.problems_of(record, sj.validator())] == ["inline"]
+
+
+def test_a_block_moved_to_another_step_fails_the_record_checks(two_runs):
+    one = two_runs[0]
+    record = json.loads(json.dumps(one.product.record))
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "qc.json")
+    steps = {step["stepId"]: step for step in record["processingSteps"]}
+    block = _inline_block(record, location)
+    steps["qc"]["outputTargets"].remove(block)
+    steps["drift"]["outputTargets"].append(block)
+    found = records.inline_problems(record)
+    assert found == ["drift carries {}, no file target of its step".format(location)]
+    steps["qc"]["outputTargets"].append(dict(block))
+    steps["drift"]["outputTargets"].remove(block)
+    steps["qc"]["outputTargets"].append(dict(block))
+    assert records.inline_problems(record) == ["qc carries {} a second time".format(location)]
+
+
+def test_a_skipped_window_step_carries_no_mask(short_run):
+    record = short_run.product.record
+    carried = [
+        target["location"]
+        for step in record["processingSteps"]
+        for target in step["outputTargets"]
+        if target["targetType"] == "inlineData"
+    ]
+    assert len(carried) == 3
+    assert not any(location.endswith("_samplemask.tsv") for location in carried)
+    assert records.check(record, sj.validator()) == []

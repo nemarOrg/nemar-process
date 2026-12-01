@@ -11,6 +11,15 @@ the grid of the samples that were read (``extensions.nemar.mask_grid``: how many
 whether they are the archived recording's or NEMAR's serving copy). Everything is TSV and JSON:
 nothing that carries samples is written, so the raw samples are never altered in outputs.
 
+The floor's own record is the canonical carrier of its decisions: the exact text of
+``_channels.tsv``, ``_samplemask.tsv``, ``_filters.json`` and ``_qc.json`` is in it, as an
+``inlineData`` output target of the step that wrote each file (``records.InlineTarget``), and the
+files are projections of the same text. Both are rendered from one in-memory structure,
+``FloorDecisions`` (``floor_decisions``), and ``records.inline_problems`` holds each block to its file's
+``outputs`` entry. ``_badsegments.tsv`` is not carried: it is ``_samplemask.tsv`` divided by the
+rate. A recipe that embeds the floor (nemar-ica) writes the same files and carries none of them
+(``INLINE_RECIPES``).
+
 ``run_recording`` is the per-recording function the command calls: load, process, write into a
 private directory, and return the product; it moves nothing into place and appends no row.
 """
@@ -284,6 +293,74 @@ def segment_tables_written(result: FloorResult, extra_segments: Sequence[Any] = 
     return result.sample_mask is not None or bool(extra_segments)
 
 
+# The roles (``extensions.nemar.outputs``) of the files whose text the floor's record carries inline,
+# and what each block says it is. ``_badsegments.tsv`` is ``_samplemask.tsv`` divided by the rate.
+CHANNELS_ROLE = "channels.tsv"
+SAMPLEMASK_ROLE = "samplemask.tsv"
+FILTERS_ROLE = "filters.json"
+QC_ROLE = "qc.json"
+INLINE_ABOUT = {
+    CHANNELS_ROLE: (
+        "Channel decisions, the text of _channels.tsv",
+        "The exact UTF-8 text of the file at location: tab-separated, one header line (name, type, "
+        "status, status_description, nemar_reason), one row per channel of the recording in file "
+        "order, n/a for a missing value.",
+    ),
+    SAMPLEMASK_ROLE: (
+        "Bad windows as sample indices, the text of _samplemask.tsv",
+        "The exact UTF-8 text of the file at location: tab-separated, one header line (start_sample, "
+        "stop_sample, label, nemar_reason), one row per bad window, [start_sample, stop_sample) in "
+        "the samples the floor read (extensions.nemar.mask_grid).",
+    ),
+    FILTERS_ROLE: (
+        "Filters applied, the text of _filters.json",
+        "The exact UTF-8 text of the file at location: a JSON object with the recipe stamp, the drift "
+        "filter with its kernel's SHA-256, and the line-noise measurement with each band-stop applied "
+        "and its taps' SHA-256.",
+    ),
+    QC_ROLE: (
+        "Quality-control metrics, the text of _qc.json",
+        "The exact UTF-8 text of the file at location: a JSON object with the recipe stamp and the "
+        "floor's metrics.",
+    ),
+}
+# The recipes whose record carries the floor's decisions inline: the floor's own, on either input. A
+# recipe that embeds the floor writes the same files under its own name and carries none of them.
+INLINE_RECIPES = frozenset({steps.RECIPE_ID})
+
+
+@dataclass(frozen=True)
+class FloorDecisions:
+    """The floor's decisions on one recording, in memory, as the texts that carry them.
+
+    By role: ``channels.tsv``, ``filters.json`` and ``qc.json`` always, and ``badsegments.tsv`` and
+    ``samplemask.tsv`` when the segment tables are written (``segment_tables_written``). The files
+    are written from these texts and the floor's record carries the same texts inline, so the two
+    are one rendering and cannot differ.
+    """
+
+    texts: Mapping[str, str]
+
+    def text(self, role: str) -> str | None:
+        return self.texts.get(role)
+
+
+def floor_decisions(
+    result: FloorResult,
+    stamp: Mapping[str, str],
+    extra_segments: Sequence[tuple[int, int, str, str]] = (),
+) -> FloorDecisions:
+    """The texts of the floor's files for one recording: the channel table, the segment tables, the
+    filters and the metrics, each stamped JSON with ``stamp`` (the recipe's name and version)."""
+    texts = {CHANNELS_ROLE: channels_text(result)}
+    tables = segment_texts(result, extra_segments)
+    if tables is not None:
+        texts["badsegments.tsv"], texts[SAMPLEMASK_ROLE] = tables
+    texts[FILTERS_ROLE] = files.json_text({**stamp, **result.filters})
+    texts[QC_ROLE] = files.json_text({**stamp, **result.metrics})
+    return FloorDecisions(texts)
+
+
 def channels_text(result: FloorResult) -> str:
     """The text of ``_channels.tsv``: every channel of the file, in file order (``channel_rows``)."""
     return files.tsv_text(CHANNEL_COLUMNS, channel_rows(result))
@@ -465,6 +542,10 @@ def write_product(
     The record's ``extensions.nemar.metrics`` are the floor's ``RECIPE_METRICS`` with their values
     (``metric_values``) and then ``extra_metrics``, the embedding recipe's own metrics with theirs,
     each produced by ``info``'s recipe (``records.recipe_metrics``).
+
+    The floor's files are written from one in-memory structure (``floor_decisions``), and when
+    ``info`` is the floor's (``INLINE_RECIPES``) the record carries the same texts inline on the steps
+    that wrote them (``INLINE_ABOUT``), which ``records.inline_problems`` holds to the files' entries.
     """
     for reserved in ("mask_grid", "views", "views_skipped", "metrics"):
         if reserved in (nemar_extra or {}):
@@ -492,8 +573,10 @@ def write_product(
             # a view named the file for another recording or another recipe's label: refused before
             # anything is written
             raise RecordingError(INTERNAL_ERROR, "record", "view_file_location")
-    # the files in the order they are listed: what each is, the step that produced it, how it is written
-    channels = channels_text(result)
+    # the files in the order they are listed: what each is, the step that produced it, how it is
+    # written; every one of the floor's is a text of the one in-memory structure
+    decided = floor_decisions(result, stamp, extra_segments)
+    channels = decided.texts[CHANNELS_ROLE]
     jobs = [
         Product(
             "channels",
@@ -503,9 +586,9 @@ def write_product(
             lambda path: files.write_text(path, channels),
         )
     ]
-    tables = segment_texts(result, extra_segments)
-    if tables is not None:
-        segments, samples = tables
+    samples = decided.text(SAMPLEMASK_ROLE)
+    if samples is not None:
+        segments = decided.texts["badsegments.tsv"]
         mask = result.sample_mask
         owner = "bad_windows" if mask is not None else extra_segments_step
         assert owner is not None  # refused above, before anything was written
@@ -528,20 +611,21 @@ def write_product(
                 lambda path: files.write_text(path, samples),
             )
         )
+    filters, metrics_text = decided.texts[FILTERS_ROLE], decided.texts[QC_ROLE]
     jobs += [
         Product(
             "filters",
             "json",
             "line_noise_measure",
             "Drift and line-noise filter record",
-            lambda path: files.write_json(path, {**stamp, **result.filters}),
+            lambda path: files.write_text(path, filters),
         ),
         Product(
             "qc",
             "json",
             "qc",
             "Quality control metrics",
-            lambda path: files.write_json(path, {**stamp, **result.metrics}),
+            lambda path: files.write_text(path, metrics_text),
         ),
     ]
     jobs += extra_products
@@ -560,6 +644,13 @@ def write_product(
         target = records.FileTarget(job.step_id, location, job.extension.upper(), job.description)
         written.append((location, role, target, entry_fields))
 
+    inline: list[records.InlineTarget] = []
+    if info.id in INLINE_RECIPES:
+        for location, role, target, _ in written:
+            text = decided.text(role)
+            if role in INLINE_ABOUT and text is not None:
+                about, form = INLINE_ABOUT[role]
+                inline.append(records.InlineTarget(target.step_id, location, about, form, text))
     metrics = summary_metrics(result)
     for name in summary_extra or {}:
         if name in metrics:
@@ -589,11 +680,12 @@ def write_product(
             "metrics": quality,
             **(view_set.extension() if view_set is not None else {}),
         },
+        inline_targets=inline,
     )
     problems = records.problems_of(record, context.validator)
     if problems:
-        # the category (schema, timestamp, reference, views, metrics, plan_hash) says what kind; the
-        # text is not kept
+        # the category (schema, timestamp, reference, views, metrics, inline, plan_hash) says what
+        # kind; the text is not kept
         raise RecordingError(INTERNAL_ERROR, "record", problems[0][0])
     record_path = place(views.RECORD_SUFFIX, "json")
     files.write_json(directory / record_path, record)

@@ -6,8 +6,12 @@ the channel table, the bad windows as sample indices, the filters it applied, th
 and the plan as executed. They are already in the product, spread over the recording's files, its
 signalJourney record and the recordings table; this module gathers them into one document.
 
-``from_product`` reads a recording the floor succeeded on: each file it reads must have the size and
-SHA-256 its record states (``extensions.nemar.outputs``), the record's plan hash must match its steps,
+``from_product`` reads a recording the floor succeeded on from its signalJourney record, the canonical
+carrier of the floor's decisions: the record holds the exact text of ``_channels.tsv``,
+``_samplemask.tsv``, ``_filters.json`` and ``_qc.json`` inline, on the steps that wrote them
+(``outputs.floor_decisions``, ``records.inline_problems``), and the document is read from that text.
+The files are projections held to it: each must exist and be the same bytes, which are the size and
+SHA-256 the record states (``extensions.nemar.outputs``). The record's plan hash must match its steps,
 and the table row must name the record (its ``record_content_sha256`` and ``plan_hash``).
 ``from_row`` describes a recording the floor failed or skipped: only its row, every other field null.
 
@@ -54,12 +58,13 @@ FORMAT = "nemar.floor-decisions.v1"
 SUCCEEDED = "succeeded"
 
 # The files of a recording's product the document is made from, by their role in the record's
-# ``outputs``: the segment table in seconds is the sample-index table divided by the rate, so it is
-# not read. ``samplemask.tsv`` is absent when the window step was skipped.
-CHANNELS_ROLE = "channels.tsv"
-SAMPLEMASK_ROLE = "samplemask.tsv"
-FILTERS_ROLE = "filters.json"
-QC_ROLE = "qc.json"
+# ``outputs``, each carried inline by the record (``outputs.INLINE_ABOUT``): the segment table in
+# seconds is the sample-index table divided by the rate, so it is neither carried nor read.
+# ``samplemask.tsv`` is absent when the window step was skipped.
+CHANNELS_ROLE = outputs.CHANNELS_ROLE
+SAMPLEMASK_ROLE = outputs.SAMPLEMASK_ROLE
+FILTERS_ROLE = outputs.FILTERS_ROLE
+QC_ROLE = outputs.QC_ROLE
 REQUIRED_ROLES = (CHANNELS_ROLE, FILTERS_ROLE, QC_ROLE)
 
 # The label and reason ``_samplemask.tsv`` gives the window step's own rows (``outputs.mask_rows``).
@@ -132,15 +137,33 @@ def _row(row: Mapping[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _verified_bytes(directory: Path, entry: Mapping[str, Any]) -> bytes:
-    """The bytes of one output, refused unless they have the size and SHA-256 the record states."""
+def _inline_texts(record: Mapping[str, Any]) -> dict[str, bytes]:
+    """The files the record carries inline, by location, as UTF-8 bytes. Refused ``inline_mismatch``
+    unless every block holds to its file's ``outputs`` entry (``records.inline_problems``)."""
+    if records.inline_problems(record):
+        raise DecisionsError("inline_mismatch")
+    return {
+        target["location"]: target["data"].encode("utf-8")
+        for step in record["processingSteps"]
+        for target in step["outputTargets"]
+        if target["targetType"] == records.INLINE
+    }
+
+
+def _carried(directory: Path, entry: Mapping[str, Any], inline: Mapping[str, bytes]) -> bytes:
+    """The decisions of one output as the record carries them, with the file held to them: the
+    record must carry the file's text (``inline_missing``), and the file must exist (``file_missing``)
+    and be those bytes, the size and SHA-256 the record states (``file_digest``)."""
+    carried = inline.get(entry["location"])
+    if carried is None:
+        raise DecisionsError("inline_missing")
     try:
         data = (directory / entry["location"]).read_bytes()
     except FileNotFoundError as error:
         raise DecisionsError("file_missing") from error
     if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
         raise DecisionsError("file_digest")
-    return data
+    return carried
 
 
 def _table(data: bytes, columns: tuple[str, ...]) -> list[dict[str, str | None]]:
@@ -266,14 +289,15 @@ def _from_record(
     by_role = {entry["role"]: entry for entry in nemar["outputs"]}
     if not all(role in by_role for role in REQUIRED_ROLES):
         raise DecisionsError("file_missing")
-    read = {role: _verified_bytes(directory, by_role[role]) for role in REQUIRED_ROLES}
+    inline = _inline_texts(record)
+    read = {role: _carried(directory, by_role[role], inline) for role in REQUIRED_ROLES}
     windows_ran = any(step["stepId"] == "bad_windows" for step in record["processingSteps"])
     grid = nemar["mask_grid"]
     bad_windows: list[list[int]] | None = None
     if windows_ran:
         if SAMPLEMASK_ROLE not in by_role:
             raise DecisionsError("file_missing")
-        read[SAMPLEMASK_ROLE] = _verified_bytes(directory, by_role[SAMPLEMASK_ROLE])
+        read[SAMPLEMASK_ROLE] = _carried(directory, by_role[SAMPLEMASK_ROLE], inline)
         rows = _table(read[SAMPLEMASK_ROLE], outputs.MASK_COLUMNS)
         bad_windows = _bad_windows(rows, int(grid["n_samples"]))
     document = {
