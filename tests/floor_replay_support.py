@@ -64,12 +64,39 @@ def _flat_nolocs(root: Path) -> Path:
 
 
 def _ransac_located(root: Path) -> Path:
-    """Sixteen correlated channels with positions on a sphere at 250 Hz: the RANSAC branch on a set,
-    with its noise criterion, whatever it removes."""
+    """Sixteen correlated channels with positions on a sphere at 250 Hz, one with added noise: the
+    RANSAC branch on a set, with its noise criterion."""
     names = ["E{}".format(i + 1) for i in range(16)]
     data = correlated_channels(np.random.default_rng(31), 16, 250 * 70)
     data[5] = data[5] + 4.0 * np.random.default_rng(32).standard_normal(250 * 70)
     return _set_dataset(root, data, labels=names, locations=sphere_positions(names, seed=3))
+
+
+def _flat_fixture(loaded: Any) -> Any:
+    """The fixture with its first channel (Fp1) held constant: flatline removes it, RANSAC still
+    removes its own."""
+    loaded.eeg["data"][0, :] = 5.0
+    return loaded
+
+
+def _flat_nolocs_removal(root: Path) -> Path:
+    """Eight correlated channels at 250 Hz, one flat and one sharing nothing: flatline removes the
+    first, the no-locations criterion the second."""
+    data = correlated_channels(np.random.default_rng(41), 8, 250 * 70)
+    data[2] = 3.0
+    data[7] = np.random.default_rng(42).standard_normal(250 * 70)
+    return _set_dataset(root, data)
+
+
+def _ransac_low_rate_unlocated(root: Path) -> Path:
+    """Sixteen correlated channels at 100 Hz, two without positions: the RANSAC branch at a rate where
+    its noise criterion does not apply (``steps.NOISE_CRITERION_SRATE_HZ``), so the two are not
+    assessed."""
+    names = ["E{}".format(i + 1) for i in range(16)]
+    data = correlated_channels(np.random.default_rng(51), 16, 100 * 70)
+    data[4] = np.random.default_rng(52).standard_normal(100 * 70)
+    located = sphere_positions(names[:14], seed=5)
+    return _set_dataset(root, data, labels=names, srate=100.0, locations=located)
 
 
 def _few(root: Path) -> Path:
@@ -94,18 +121,53 @@ class Case:
     name: str
     make: Callable[[Path], Path] | None = None
     change: Callable[[Any], Any] | None = None
+    # what the floor does on it, held by test_floor_replay_identity.py: the bad-channel branch (None
+    # when the step was skipped), whether flatline and the branch removed a channel, the band-stops,
+    # whether a channel was left not assessed by the branch, and whether the window step ran
+    branch: str | None = None
+    flat: bool = False
+    removed: bool = False
+    band_stops: tuple[int, ...] = ()
+    not_assessed: bool = False
+    windows: bool = True
 
 
 CASES = (
-    Case("fixture"),
-    Case("fixture_line_50", change=_line_noise((50.0,))),
-    Case("fixture_line_50_60", change=_line_noise((50.0, 60.0))),
-    Case("nolocs_removal", _nolocs),
-    Case("flat_then_nolocs", _flat_nolocs),
-    Case("ransac_located_set", _ransac_located),
+    Case("fixture", branch="ransac", removed=True),
+    Case("fixture_flat_ransac", change=_flat_fixture, branch="ransac", flat=True, removed=True),
+    Case(
+        "fixture_line_50",
+        change=_line_noise((50.0,)),
+        branch="ransac",
+        removed=True,
+        band_stops=(50,),
+    ),
+    Case(
+        "fixture_line_60",
+        change=_line_noise((60.0,)),
+        branch="ransac",
+        band_stops=(60,),
+    ),
+    Case(
+        "fixture_line_50_60",
+        change=_line_noise((50.0, 60.0)),
+        branch="ransac",
+        band_stops=(50, 60),
+    ),
+    Case("nolocs_removal", _nolocs, branch="nolocs", removed=True),
+    Case("flat_then_nolocs", _flat_nolocs, branch="nolocs", flat=True),
+    Case("flat_nolocs_removal", _flat_nolocs_removal, branch="nolocs", flat=True, removed=True),
+    Case("ransac_located_set", _ransac_located, branch="ransac", removed=True),
+    Case(
+        "ransac_low_rate_unlocated",
+        _ransac_low_rate_unlocated,
+        branch="ransac",
+        removed=True,
+        not_assessed=True,
+    ),
     Case("few_channels", _few),
     Case("low_rate_without_locations", _low_rate),
-    Case("short_smoke", _smoke),
+    Case("short_smoke", _smoke, flat=True, windows=False),
 )
 
 
@@ -151,7 +213,7 @@ def run(case: Case, root: Path) -> Run:
         reference = process(first)
         product = outputs.write_product(recording, make_context(), directory, reference, inputs)
         document_bytes = decisions.text(
-            decisions.from_product(directory, product.record_path)
+            decisions.from_product(directory, product.record_path, product.row)
         ).encode("utf-8")
         document = decisions.loads(document_bytes)
         replayed = replay.replay(load(), document)
@@ -195,3 +257,24 @@ def same_value(left: Any, right: Any, where: str = "") -> list[str]:
         both_nan = bool(np.isnan(left)) and bool(np.isnan(right))
         return [] if both_nan or left == right else ["{}: value".format(where)]
     return [] if left == right else ["{}: value".format(where)]
+
+
+def resigned(document: dict[str, Any]) -> dict[str, Any]:
+    """A document whose content was changed, with its file digests made to agree with the change: it
+    holds to itself (``decisions.verify``), so only what replay checks against the recording can
+    refuse it."""
+    import hashlib
+
+    from nemar_process.nemar_floor import decisions
+
+    texts = decisions.rendered(document)
+    document["files"] = [
+        {
+            **entry,
+            "size": len(texts[entry["role"]].encode("utf-8")),
+            "sha256": hashlib.sha256(texts[entry["role"]].encode("utf-8")).hexdigest(),
+        }
+        for entry in document["files"]
+    ]
+    decisions.verify(document)
+    return document

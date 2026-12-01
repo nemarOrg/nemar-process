@@ -1,8 +1,8 @@
 """``nemar.floor-decisions.v1``: the floor's decisions on a recording, read from its product.
 
 The document is canonical JSON, so two runs of the floor on the same recording give the same bytes;
-every file it is made from is held to the size and SHA-256 its record states, and a product or a
-document that fails a check is refused, never read around.
+every file it is made from is held to the size and SHA-256 its record states, the document's content
+to those digests, and a product or a document that fails a check is refused, never read around.
 """
 
 from __future__ import annotations
@@ -54,6 +54,14 @@ def test_the_digests_are_the_records(two_runs):
         "content_sha256": records.content_sha256(one.product.record),
     }
     assert one.document["plan_hash"] == nemar["plan_hash"]
+    row = one.product.row
+    assert one.document["row"] == {
+        "status": "succeeded",
+        "code": None,
+        "step": None,
+        "detail": None,
+        "line_hz": row["line_hz"],
+    }
     assert one.document["inputs"] == nemar["inputs"]
 
 
@@ -88,7 +96,7 @@ def test_a_changed_file_is_refused(two_runs, tmp_path):
     path = copy / location
     path.write_text(path.read_text(encoding="utf-8").replace("good", "bad", 1), encoding="utf-8")
     with pytest.raises(decisions.DecisionsError) as caught:
-        decisions.from_product(copy, one.product.record_path)
+        decisions.from_product(copy, one.product.record_path, one.product.row)
     assert caught.value.reason == "file_digest"
 
 
@@ -98,7 +106,7 @@ def test_a_missing_file_is_refused(two_runs, tmp_path):
     location = next(e["location"] for e in one.document["files"] if e["role"] == "samplemask.tsv")
     (copy / location).unlink()
     with pytest.raises(decisions.DecisionsError) as caught:
-        decisions.from_product(copy, one.product.record_path)
+        decisions.from_product(copy, one.product.record_path, one.product.row)
     assert caught.value.reason == "file_missing"
 
 
@@ -109,7 +117,7 @@ def test_a_record_whose_plan_hash_is_not_its_steps_is_refused(two_runs, tmp_path
     record["extensions"]["nemar"]["plan_hash"] = "sha256:" + "0" * 64
     (copy / one.product.record_path).write_text(json.dumps(record), encoding="utf-8")
     with pytest.raises(decisions.DecisionsError) as caught:
-        decisions.from_product(copy, one.product.record_path)
+        decisions.from_product(copy, one.product.record_path, one.product.row)
     assert caught.value.reason == "plan_hash"
 
 
@@ -131,3 +139,105 @@ def test_a_document_without_its_keys_is_not_written(two_runs):
     del document["metrics"]
     with pytest.raises(decisions.DecisionsError):
         decisions.text(document)
+
+
+def _rewrite(one, copy, role, data: bytes):
+    """Replace one file of a product copy and make its record's ``outputs`` entry agree, so the file
+    itself, not its digest, is what is refused."""
+    location = next(e["location"] for e in one.document["files"] if e["role"] == role)
+    (copy / location).write_bytes(data)
+    record_path = copy / one.product.record_path
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    for entry in record["extensions"]["nemar"]["outputs"]:
+        if entry["role"] == role:
+            entry.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    return {**one.product.row, "record_content_sha256": records.content_sha256(record)}
+
+
+def _reason(copy, one, row=None):
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.from_product(copy, one.product.record_path, row or one.product.row)
+    return caught.value.reason
+
+
+def test_a_missing_record_is_refused(two_runs, tmp_path):
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    (copy / one.product.record_path).unlink()
+    assert _reason(copy, one) == "record_missing"
+
+
+@pytest.mark.parametrize("text", ["not json", "{}", '{"extensions": {"nemar": {}}}'])
+def test_a_record_that_is_not_one_is_refused(two_runs, tmp_path, text):
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    (copy / one.product.record_path).write_text(text, encoding="utf-8")
+    assert _reason(copy, one) == "record_format"
+
+
+def test_a_filters_file_that_is_not_json_is_refused(two_runs, tmp_path):
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    row = _rewrite(one, copy, "filters.json", b"not json\n")
+    assert _reason(copy, one, row) == "file_format"
+
+
+def test_a_sample_cell_that_is_not_a_number_is_refused(two_runs, tmp_path):
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "samplemask.tsv")
+    lines = (one.directory / location).read_text(encoding="utf-8").split("\n")
+    lines[1] = "n/a\t" + lines[1].split("\t", 1)[1]
+    row = _rewrite(one, copy, "samplemask.tsv", "\n".join(lines).encode("utf-8"))
+    assert _reason(copy, one, row) == "bad_windows"
+
+
+def test_a_row_that_names_another_record_is_refused(two_runs, tmp_path):
+    one = two_runs[0]
+    row = {**one.product.row, "record_content_sha256": "0" * 64}
+    assert _reason(one.directory, one, row) == "row_mismatch"
+    assert _reason(one.directory, one, {**one.product.row, "status": "failed"}) == "row_status"
+
+
+@pytest.mark.parametrize("change", ["shifted_window", "changed_metric", "changed_reason"])
+def test_bytes_whose_content_disagrees_with_its_digests_are_refused(two_runs, change):
+    document = json.loads(two_runs[0].document_bytes)
+    if change == "shifted_window":
+        document["bad_windows"][-1][1] -= 1
+    elif change == "changed_metric":
+        document["metrics"]["durationS"] += 1.0
+    else:
+        document["channels"][-1]["nemar_reason"] = "flatline"
+    data = (json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.loads(data)
+    assert caught.value.reason == "content_digest"
+
+
+def test_a_recording_the_floor_failed_is_its_row_alone():
+    row = {
+        "path": "sub-01/eeg/sub-01_task-x_eeg.set",
+        "datatype": "eeg",
+        "status": "failed",
+        "code": "all_channels_flat",
+        "step": "flatline",
+        "detail": None,
+    }
+    document = decisions.from_row(row)
+    assert document["row"] == {
+        "status": "failed",
+        "code": "all_channels_flat",
+        "step": "flatline",
+        "detail": None,
+        "line_hz": None,
+    }
+    assert document["recording"] == {"path": row["path"], "datatype": "eeg"}
+    assert all(document[key] is None for key in decisions.KEYS if key not in decisions.OUTCOME_KEYS)
+    assert decisions.loads(decisions.text(document).encode("utf-8")) == document
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.from_row({**row, "status": "succeeded"})
+    assert caught.value.reason == "row_status"
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.verify({**document, "metrics": {}})
+    assert caught.value.reason == "format"
