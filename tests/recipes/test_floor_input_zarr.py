@@ -141,6 +141,57 @@ def test_every_eeg_store_is_processed_or_counted(ran):
     assert rows[z.FLAT]["step"] == "flatline"
 
 
+def test_the_decisions_file_holds_every_store_of_the_table_failed_and_skipped_ones_too(ran):
+    """The dataset's decisions file on the Zarr input: one document per row, in the table's (the
+    index's) order, read from the files the run wrote; a store that failed or was skipped is its row
+    alone. The dataset record lists the file by its digest."""
+    from nemar_process.common import table as tables
+    from nemar_process.nemar_floor import decisions
+    from nemar_process.nemar_floor.recipe import COLUMNS
+
+    _, _, out, *_ = ran
+    data = (out / "desc-nemarfloor_decisions.json").read_bytes()
+    found = decisions.loads_dataset(data)
+    rows = tables.read_rows(out / "desc-nemarfloor_recordings.tsv", COLUMNS)
+    assert [d["recording"]["path"] for d in found["recordings"]] == IN_INDEX_ORDER
+    assert [d["row"]["status"] for d in found["recordings"]] == [r["status"] for r in rows]
+    assert found["input"] == "zarr"
+    assert found["recipe"] == {"id": "nemar-floor", "version": PINNED_RECIPE_VERSION}
+    assert found["dataset"] == {
+        "id": z.DATASET,
+        "version": z.VERSION,
+        "source_commit": z.SOURCE_COMMIT,
+    }
+    for row in rows:
+        document = decisions.recording_of(found, row["path"])
+        if row["status"] == "succeeded":
+            record_path = product(out, row["path"], "signalJourney.json").relative_to(out)
+            assert document == decisions.from_product(
+                out, record_path.as_posix(), decisions.untexted(row)
+            )
+            assert document["mask_grid"]["profile"] == "serving"
+        else:
+            assert document == decisions.from_row(decisions.untexted(row))
+    missing = decisions.recording_of(found, z.MISSING)["row"]
+    assert (missing["status"], missing["code"], missing["step"], missing["detail"]) == (
+        "failed",
+        "read_failed",
+        "load",
+        "TransportError",
+    )
+    nemar = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())["extensions"][
+        "nemar"
+    ]
+    assert nemar["dataset_files"] == [
+        {
+            "role": "decisions.json",
+            "location": "desc-nemarfloor_decisions.json",
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "size": len(data),
+        }
+    ]
+
+
 def test_every_store_is_in_exactly_one_count(ran):
     _, line, *_ = ran
     keys = ("processed", "too_large", "read_failed", "convert_failed", "other")
@@ -154,8 +205,8 @@ def test_the_floors_files_are_written_under_the_label_for_each_processed_store_o
         for suffix in PRODUCT_SUFFIXES:
             assert product(out, path, suffix).is_file(), (path, suffix)
     written = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
-    # the table, the record and the QC summary
-    assert len(written) == len(PROCESSED) * len(PRODUCT_SUFFIXES) + 3
+    # the table, the record, the QC summary and the dataset's decisions file
+    assert len(written) == len(PROCESSED) * len(PRODUCT_SUFFIXES) + 4
     assert all("desc-nemarfloor" in name for name in written)
     assert all(
         name.endswith((".tsv", ".json")) for name in written

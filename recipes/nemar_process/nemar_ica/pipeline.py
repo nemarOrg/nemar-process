@@ -656,8 +656,9 @@ def process(
     )
     plan = result.plan
     # the hash of the floor's part of this plan (its steps to qc), named as the floor's recipe: with
-    # nemar-ica's three embedded values (FLOOR_EMBEDDING) it is not the hash of a nemar-floor product
-    floor_plan_hash = plan.hash_as(floor_steps.RECIPE_ID, floor_steps.RECIPE_VERSION, "qc")
+    # nemar-ica's three embedded values (FLOOR_EMBEDDING) it is not the hash of a nemar-floor product;
+    # the floor version it is named with is nemar-ica's pin (steps.FLOOR_PLAN_VERSION)
+    floor_plan_hash = plan.hash_as(floor_steps.RECIPE_ID, steps.FLOOR_PLAN_VERSION, "qc")
     # The floor's samples are dropped as soon as ASR has them (a long recording is gigabytes a copy);
     # its header stays, because the floor's writer reads it (`pnts` for `mask_grid`).
     eeg, result.work = (

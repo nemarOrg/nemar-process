@@ -33,7 +33,9 @@ Exit codes (the launcher records any non-zero one as ``runtime_error``, ``entry_
 numbers 10 to 16 are not used here):
 
     0  the run completed and the dataset record was written, whatever the mix of outcomes
-    1  internal_error: an uncaught error in the program itself (the class name only)
+    1  internal_error: an uncaught error in the program itself (the class name only); a dataset
+       document the product cannot give (the floor's decisions file) is ``internal_error:
+       DatasetDocumentRefused <file> <word>`` and no dataset record is written
     2  usage
     3  no_recordings: no EEG recording was found (the dataset record is still written)
     4  no_recording_succeeded: recordings were found, at least one was not skipped for its format
@@ -121,7 +123,17 @@ from nemar_process.common.errors import (
     Status,
     is_cuda_out_of_memory,
 )
-from nemar_process.common.recipe import INPUTS, Identity, Option, Recipe, RunContext
+from nemar_process.common.recipe import (
+    DETAIL_RE,
+    INPUTS,
+    INVALID_DETAIL,
+    INVALID_STEP,
+    STEP_RE,
+    Identity,
+    Option,
+    Recipe,
+    RunContext,
+)
 from nemar_process.recipes import REGISTRY, RETIRED
 
 EXIT_OK = 0
@@ -336,7 +348,16 @@ def outcome_of(error: BaseException) -> tuple[Status, Code, str | None, str | No
 def row_for(
     path: str, status: Status, code: Code, step: str | None = None, detail: str | None = None
 ) -> dict[str, Any]:
-    """The table row of a recording that did not succeed: only a class name or a fixed word as detail."""
+    """The table row of a recording that did not succeed: only a class name or a fixed word as detail.
+
+    A step that is not a step word (``STEP_RE``) is written as ``invalid_step`` and a detail that is
+    not a word (``DETAIL_RE``) as ``invalid_detail``: whatever a recipe raised, the row holds only
+    words a reader of the table accepts, so one recording cannot make the dataset's files unreadable
+    (the floor's decisions file reads every row)."""
+    if step is not None and not (isinstance(step, str) and STEP_RE.fullmatch(step)):
+        step = INVALID_STEP
+    if detail is not None and not (isinstance(detail, str) and DETAIL_RE.fullmatch(detail)):
+        detail = INVALID_DETAIL
     return {
         "path": path,
         "datatype": "eeg",
@@ -488,15 +509,20 @@ def finalize(
     table_path = out / naming.dataset_path(label, "recordings", "tsv")
     rows = table.read_rows(table_path, recipe.columns)
     size, digest = files.size_and_sha256(table_path)
+    table_info = {"location": table_path.name, "sha256": digest, "size": size}
+    extras = recipe.dataset_extras(context)
+    written = write_dataset_documents(recipe, out, rows, context, table_info)
+    if written:
+        extras = {**extras, "dataset_files": written}
     record = records.build_dataset_record(
         recipe,
         rows=rows,
-        table_info={"location": table_path.name, "sha256": digest, "size": size},
+        table_info=table_info,
         context=context,
         ignored_datatypes=ignored,
         started_utc=started_utc,
         finished_utc=determinism.utc_now(),
-        nemar_extra=recipe.dataset_extras(context),
+        nemar_extra=extras,
         built_by=built_by,
     )
     if resumed is not None:  # beside pending_count, which counts the budget rows still left
@@ -513,12 +539,64 @@ def finalize(
     )
 
 
+class DatasetDocumentRefused(Exception):
+    """A dataset document could not be built from the product (``Recipe.dataset_documents``): the
+    run ends with exit 1 and the line ``internal_error: DatasetDocumentRefused <file> <word>``, and
+    no dataset record is written."""
+
+    def __init__(self, location: str, word: str) -> None:
+        super().__init__("{} {}".format(location, word))
+        self.location = location
+        self.word = word
+
+
+def write_dataset_documents(
+    recipe: Recipe,
+    out: Path,
+    rows: list[dict[str, Any]],
+    context: RunContext,
+    table_info: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Write the recipe's dataset documents (``Recipe.dataset_documents``) into ``out`` and return the
+    entries the dataset record lists for them: ``role``, ``location``, ``sha256`` and ``size``. Each is
+    rendered from the files already in ``out`` and the table's rows, before the record that names it."""
+    entries = []
+    for document in recipe.dataset_documents:
+        location = naming.dataset_path(recipe.label, document.suffix, document.extension)
+        try:
+            text = document.render(recipe, out, rows, context, table_info)
+        except ValueError as error:
+            # the product contradicts itself: the reason is a fixed word (a DecisionsError's), never a
+            # value, or else the class name
+            reason = getattr(error, "reason", None)
+            word = reason if isinstance(reason, str) else type(error).__name__
+            raise DatasetDocumentRefused(location, word) from error
+        files.write_text(out / location, text)
+        size, digest = files.size_and_sha256(out / location)
+        entries.append(
+            {
+                "role": "{}.{}".format(document.suffix, document.extension),
+                "location": location,
+                "sha256": digest,
+                "size": size,
+            }
+        )
+    return entries
+
+
 def dataset_files(recipe: Recipe) -> list[str]:
-    """The files at the root of a product besides its table and its record: the dataset dataQuality
-    document (``common/dataquality.py``), which every recipe writes. ``run`` writes them from the table
-    and the record, and ``aggregate`` writes them from the merged table and record and never copies an
-    input's."""
-    return [dataquality.path(recipe)]
+    """The files at the root of a product besides its table and its record: the recipe's dataset
+    documents (``write_dataset_documents``) and the dataset dataQuality document
+    (``common/dataquality.py``), which every recipe writes. ``run`` writes them from the table, the
+    recordings' files and the record, and ``aggregate`` writes them from the merged product and never
+    copies an input's."""
+    return [
+        *(
+            naming.dataset_path(recipe.label, document.suffix, document.extension)
+            for document in recipe.dataset_documents
+        ),
+        dataquality.path(recipe),
+    ]
 
 
 def result_line(
@@ -1700,6 +1778,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             return run_command(args, parser)
         return aggregate_command(args, parser)
+    except DatasetDocumentRefused as error:
+        # the file's name and the refusal's fixed word: which document, and why
+        print(
+            "internal_error: DatasetDocumentRefused {} {}".format(error.location, error.word),
+            file=sys.stderr,
+        )
+        return EXIT_INTERNAL
     except Exception as error:  # noqa: BLE001  the last boundary: the class name, never a traceback
         print("internal_error: {}".format(type(error).__name__), file=sys.stderr)
         return EXIT_INTERNAL
