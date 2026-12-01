@@ -25,8 +25,15 @@ never by the SHA-256 of its bytes, which hold the clock.
 Verification of v1 depends on ``files.tsv_text`` and ``files.json_text`` staying byte-stable: a
 change to either changes the floor's files and is a ``nemar-floor`` version (docs/recipes.md).
 
-Every refusal is a ``DecisionsError`` with one fixed word. This is library code: no recipe writes the
-document yet, and the floor's product is unchanged.
+Every refusal is a ``DecisionsError`` with one fixed word.
+
+``nemar-floor`` writes the documents of every recording of a run into one file at the root of its
+product, ``desc-nemarfloor_decisions.json`` (``for_dataset``, format word
+``nemar.floor-decisions-dataset.v1``): the run's recipe, dataset, engine, input and recordings table,
+and one document per row of the table, in its order, so a recording the floor failed or skipped is
+in it too (``from_row``). The command builds it after the last recording and before the dataset
+record, which lists it (``Recipe.dataset_documents``); it is canonical JSON like a document, with no
+clock, so two runs give the same bytes.
 """
 
 from __future__ import annotations
@@ -34,11 +41,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, get_args
 
-from nemar_process.common import errors, files, plan, qc, records
+from nemar_process.common import errors, files, naming, plan, qc, records
 from nemar_process.common.determinism import canonical_json
 from nemar_process.nemar_floor import outputs
 
@@ -387,3 +394,123 @@ def plan_of(document: Mapping[str, Any]) -> dict[str, Any]:
         ],
         "skipped": [dict(skip) for skip in document["skipped_steps"]],
     }
+
+
+# ---- the dataset's decisions file: ``desc-nemarfloor_decisions.json`` ---------------------------
+
+# The file ``nemar-floor`` writes at the root of its product (``Recipe.dataset_documents``): one
+# document per row of the recordings table, in the table's order, each ``from_product`` for a
+# recording that succeeded and ``from_row`` for one that failed or was skipped, so it is made from the
+# files and rows the run wrote and cannot disagree with them.
+DATASET_FORMAT = "nemar.floor-decisions-dataset.v1"
+DATASET_SUFFIX = "decisions"
+DATASET_KEYS = ("format", "recipe", "dataset", "engine", "input", "recordings_table", "recordings")
+TABLE_KEYS = ("location", "sha256", "size")
+RECORD_SUFFIX = "signalJourney"
+
+
+def for_dataset(
+    directory: Path,
+    label: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    recipe: Mapping[str, str],
+    dataset: Mapping[str, Any],
+    engine: Mapping[str, Any],
+    input_kind: str,
+    table: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The dataset's decisions file from a product in ``directory``: every row of its recordings table
+    (``rows``, typed, in the table's order), each recording's document read from the files the run
+    wrote under its ``label``. ``recipe`` is the run's ``{"id", "version"}``, ``dataset`` its
+    ``{"id", "version", "source_commit"}``, ``engine`` the engine stamp (its ``package`` and
+    ``version`` are kept), ``input_kind`` what it read (``bids`` or ``zarr``) and ``table`` the
+    recordings table's ``location``, ``sha256`` and ``size``. A recording whose files disagree with
+    its row or record is refused (``DecisionsError``), and so is the whole file."""
+    documents = []
+    for typed in rows:
+        row = untexted(typed)
+        if row.get("status") == SUCCEEDED:
+            record_path = naming.product_path(row["path"], label, RECORD_SUFFIX, "json")
+            document = from_product(directory, record_path, row)
+            if document["recipe"] != dict(recipe):
+                raise DecisionsError("recipe")
+        else:
+            document = from_row(row)
+        documents.append(document)
+    found = {
+        "format": DATASET_FORMAT,
+        "recipe": {"id": recipe["id"], "version": recipe["version"]},
+        "dataset": {key: dataset.get(key) for key in ("id", "version", "source_commit")},
+        "engine": {"package": engine["package"], "version": engine["version"]},
+        "input": input_kind,
+        "recordings_table": {key: table[key] for key in TABLE_KEYS},
+        "recordings": documents,
+    }
+    verify_dataset(found)
+    return found
+
+
+# The table's ``text`` columns among the row keys: the table reader keeps a missing value as the word
+# ``n/a`` there (``recipe.Column``), where the row the run returned held None.
+TEXT_ROW_KEYS = ("code", "step", "detail")
+
+
+def untexted(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A row read back from the table, with ``n/a`` in its text columns as the None the run wrote."""
+    return {
+        key: None if key in TEXT_ROW_KEYS and value == files.MISSING else value
+        for key, value in row.items()
+    }
+
+
+def verify_dataset(found: Mapping[str, Any]) -> None:
+    """Hold a dataset's decisions file to itself: its keys and format, each recording's document
+    (``verify``) made by the file's recipe, and each recording once (in the table's order: path order
+    on a dataset directory, the index's order on the Zarr input)."""
+    if not isinstance(found, Mapping) or tuple(sorted(found)) != tuple(sorted(DATASET_KEYS)):
+        raise DecisionsError("format")
+    if found["format"] != DATASET_FORMAT or found["input"] not in ("bids", "zarr"):
+        raise DecisionsError("format")
+    recordings = found["recordings"]
+    if not isinstance(recordings, list):
+        raise DecisionsError("format")
+    paths = []
+    for document in recordings:
+        verify(document)
+        if succeeded(document) and document["recipe"] != found["recipe"]:
+            raise DecisionsError("recipe")
+        paths.append(document["recording"]["path"])
+    if len(set(paths)) != len(paths):
+        raise DecisionsError("format")
+
+
+def dataset_text(found: Mapping[str, Any]) -> str:
+    """The file's bytes as text: canonical JSON and one newline."""
+    verify_dataset(found)
+    return canonical_json(found) + "\n"
+
+
+def loads_dataset(data: bytes) -> dict[str, Any]:
+    """A dataset's decisions file from its bytes, refused unless the bytes are its canonical form
+    (``dataset_text``) and it holds to itself (``verify_dataset``)."""
+    try:
+        found = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise DecisionsError("format") from error
+    if not isinstance(found, dict) or dataset_text(found).encode("utf-8") != data:
+        raise DecisionsError("format")
+    return found
+
+
+def read_dataset(path: Path) -> dict[str, Any]:
+    return loads_dataset(path.read_bytes())
+
+
+def recording_of(found: Mapping[str, Any], path: str) -> dict[str, Any]:
+    """The document of the recording at ``path`` in a dataset's decisions file; ``DecisionsError``
+    ``recording_absent`` when the file has none (the run did not discover it)."""
+    for document in found["recordings"]:
+        if document["recording"]["path"] == path:
+            return document
+    raise DecisionsError("recording_absent")
