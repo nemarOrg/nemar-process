@@ -8,6 +8,7 @@ electrode row (docs/upstream.md), and has no EDF writer.
 from __future__ import annotations
 
 import copy
+import hashlib
 
 import numpy as np
 import pytest
@@ -16,6 +17,17 @@ from nemar_process.common.plan import recorded_band_stop
 from nemar_process.nemar_floor import process
 from nemar_process.nemar_floor.steps import DESCRIPTIONS
 from recipe_support import loaded_fixture, step_of
+
+
+def taps_sha256(srate, frequency):
+    """The SHA-256 of the taps eegprep designs for the floor's band-stop, as little-endian float64,
+    computed here from eegprep's design function, not from what the floor recorded."""
+    from eegprep.plugins.firfilt._filtering import design_eegfiltnew
+
+    taps, _ = design_eegfiltnew(
+        float(srate), locutoff=frequency - 1.0, hicutoff=frequency + 1.0, revfilt=True
+    )
+    return hashlib.sha256(np.asarray(taps, dtype="<f8").tobytes()).hexdigest()
 
 
 def contaminated(frequency, amplitude):
@@ -59,6 +71,7 @@ def test_the_applied_design_is_recorded_and_the_other_frequency_is_left_alone(no
         "order": 660,
         "transitionHz": 1.0,
         "cutoffHz": [49.5, 50.5],
+        "tapsSha256": taps_sha256(200.0, 50),
     }
     assert not noisy.plan.has_step("line_noise_60")
     assert {"step_id": "line_noise_60", "reason": "below_threshold"}.items() <= next(
@@ -73,7 +86,13 @@ def test_the_measurement_step_carries_before_after_and_whether_it_was_remeasured
     assert quality["afterDb"]["50"] < quality["beforeDb"]["50"] - 20.0
     assert noisy.filters["lineNoise"]["remeasured"] is True
     assert noisy.filters["lineNoise"]["filters"] == [
-        {"frequencyHz": 50, "order": 660, "transitionHz": 1.0, "cutoffHz": [49.5, 50.5]}
+        {
+            "frequencyHz": 50,
+            "order": 660,
+            "transitionHz": 1.0,
+            "cutoffHz": [49.5, 50.5],
+            "tapsSha256": taps_sha256(200.0, 50),
+        }
     ]
     assert noisy.metrics["lineNoise"]["removedHz"] == [50]
 
@@ -119,6 +138,19 @@ def test_both_frequencies_can_be_removed_and_in_ascending_order():
     ids = [s.step_id for s in result.plan.steps]
     assert ids.index("line_noise_50") < ids.index("line_noise_60") < ids.index("bad_channels")
     assert result.plan.rules[1:3] == ["line-noise-50", "line-noise-60"]
+    stops = result.filters["lineNoise"]["filters"]
+    assert [stop["tapsSha256"] for stop in stops] == [taps_sha256(200.0, f) for f in (50, 60)]
+    assert stops[0]["tapsSha256"] != stops[1]["tapsSha256"]
+
+
+def test_the_taps_digest_is_of_the_coefficients_the_band_stop_applied(noisy):
+    """``pop_eegfiltnew`` keeps the design it applied under ``etc.eegfiltnew``: the recorded digest is
+    of those coefficients, the 661 taps of an order-660 filter."""
+    (applied,) = noisy.work["etc"]["eegfiltnew"]
+    taps = np.asarray(applied["coefficients"], dtype="<f8")
+    assert taps.size == 661
+    digest = hashlib.sha256(taps.tobytes()).hexdigest()
+    assert step_of(noisy.plan, "line_noise_50").quality["tapsSha256"] == digest
 
 
 def test_a_recording_too_slow_to_see_60_hz_reports_it_as_not_measurable():
