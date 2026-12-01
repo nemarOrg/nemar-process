@@ -80,8 +80,10 @@ PLUGIN_PROVIDES = ("nemar-floor", "nemar-ica")
 LAYOUT_ROLE = "layout"
 RECIPE_ROLES = (LAYOUT_ROLE,)
 
-# Step ids that are not steps of the record but name where a recording can end (the floor's, and the two
-# checks nemar-ica makes before ASR): counted at `preprocess`, in CHECKPOINTS and not in STEP_ORDER.
+# Step ids that are not steps of the record but name where a recording can end (the floor's
+# `qc_amplitude`, and nemar-ica's three: `floor_decisions`, the stored floor's decisions checked before
+# the floor's steps, then `ica_eligibility` and `iclabel_locations` before ASR): counted at `preprocess`,
+# in CHECKPOINTS and not in STEP_ORDER.
 PRE_CHECKS = ("floor_decisions", "qc_amplitude", "ica_eligibility", "iclabel_locations")
 
 DESCRIPTIONS = {
