@@ -87,6 +87,7 @@ def test_a_run_on_the_fixture_exits_zero_and_writes_the_product_tree(first_run):
     assert product_files(out) == sorted(
         [
             "desc-nemarfloor_dataquality.json",
+            "desc-nemarfloor_decisions.json",
             "desc-nemarfloor_recordings.tsv",
             "desc-nemarfloor_signalJourney.json",
             base + "badsegments.tsv",

@@ -6,17 +6,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from nemar_process.common import qc
 from nemar_process.common.recipe import (
     INPUT_OPTION,
     Column,
+    DatasetDocument,
     DatasetStep,
     Recipe,
+    RunContext,
     distributions_of,
 )
-from nemar_process.nemar_floor import outputs, steps
+from nemar_process.nemar_floor import decisions, outputs, steps
 
 COLUMNS = (
     Column("path", "text"),
@@ -47,6 +51,39 @@ DISTRIBUTIONS = distributions_of(
     outputs.RECIPE_METRICS,
     ("percentGoodChannels", "percentGoodSamples", "lineNoiseBeforeDb", "lineNoiseAfterDb"),
 )
+
+
+def decisions_text(
+    recipe: Recipe,
+    directory: Path,
+    rows: Sequence[Mapping[str, Any]],
+    context: RunContext,
+    table_info: Mapping[str, Any],
+) -> str:
+    """The dataset's decisions file (``decisions.for_dataset``) of the product in ``directory``: every
+    row of the table, from the files the run wrote. The same on both inputs."""
+    identity = context.identity
+    return decisions.dataset_text(
+        decisions.for_dataset(
+            directory,
+            recipe.label,
+            rows,
+            recipe={"id": recipe.id, "version": recipe.version},
+            dataset={
+                "id": identity.dataset_id,
+                "version": identity.dataset_version,
+                "source_commit": identity.source_commit,
+            },
+            engine=context.engine,
+            input_kind=recipe.input,
+            table=table_info,
+        )
+    )
+
+
+# ``desc-nemarfloor_decisions.json``: what a recipe that starts from the floor reads (card P1 of
+# nemarOrg/nemar-process#137; docs/recipes.md, "The floor's decisions and replaying the floor").
+DECISIONS = DatasetDocument(decisions.DATASET_SUFFIX, "json", decisions_text)
 
 
 def steps_with_load(
@@ -98,4 +135,5 @@ BIDS_RECIPE = Recipe(
     run_recording=outputs.run_recording,
     options=(INPUT_OPTION,),
     checkpoints=steps.CHECKPOINTS,
+    dataset_documents=(DECISIONS,),
 )

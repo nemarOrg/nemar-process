@@ -28,6 +28,7 @@ STATE_SUFFIXES = (
     "_filters.json",
     "_qc.json",
     "_recordings.tsv",
+    "_decisions.json",
 )
 
 
@@ -97,13 +98,14 @@ def names(directory: Path, endings=("",)):
 def test_two_separate_processes_write_the_same_files(two_runs):
     first, second = two_runs
     assert names(first) == names(second)
-    assert len(names(first)) == 9  # the table, two records, the summary and five state files
+    # the table, two records, the summary, the dataset's decisions file and five state files
+    assert len(names(first)) == 10
 
 
 def test_every_tsv_and_state_file_is_byte_identical(two_runs):
     first, second = two_runs
     state = names(first, STATE_SUFFIXES)
-    assert len(state) == 6
+    assert len(state) == 7
     for name in state:
         assert (first / name).read_bytes() == (second / name).read_bytes(), name
 
