@@ -271,6 +271,17 @@ def band_stop_skips(line_before: dict[int, float | None]) -> dict[int, str | Non
     return decided
 
 
+def applied_taps_sha256(work: dict[str, Any], step_id: str) -> str:
+    """The SHA-256 of the taps the band-stop just applied, as little-endian float64 bytes, like the
+    drift kernel's: ``pop_eegfiltnew`` appends the design it applied, coefficients included, to
+    ``etc.eegfiltnew``, so the digest is of what filtered the samples, not of a second design."""
+    designs = work.get("etc", {}).get("eegfiltnew")
+    if not isinstance(designs, list) or not designs:
+        raise RecordingError(INTERNAL_ERROR, step_id, "band_stop_design_missing")
+    taps = np.asarray(designs[-1]["coefficients"], dtype="<f8")
+    return hashlib.sha256(taps.tobytes()).hexdigest()
+
+
 def band_stops(
     recipe: plans.Plan, work: dict[str, Any], srate: float, skips: dict[int, str | None]
 ) -> tuple[dict[str, Any], list[int], list[dict[str, Any]]]:
@@ -286,7 +297,10 @@ def band_stops(
             continue
         with guarded(step_id):
             work = pop_eegfiltnew(work, **steps.band_stop_call(frequency))
-            design = plans.recorded_band_stop(srate, frequency)
+            design = {
+                **plans.recorded_band_stop(srate, frequency),
+                "tapsSha256": applied_taps_sha256(work, step_id),
+            }
             recipe.add_step(
                 step_id,
                 steps.BAND_STOP_FUNCTION,

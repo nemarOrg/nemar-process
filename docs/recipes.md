@@ -139,6 +139,7 @@ Every discovered recording ends in exactly one row of the recordings table:
 | `failed` | `file_not_found` | a `--recording` path is not a file |
 | `failed` | `load_failed` | eegprep raised while loading (a garbage EDF raises `ValueError`), or a file it was loaded with cannot be read (the detail is the exception's class name), or the dataset it returned is not one the checks that make it safe can read (a set with no sampling rate; the detail is the class name again), or the data are epoched (`epoched_data`), or the sampling rate is not a positive finite number (`invalid_sampling_rate`), or there are no samples (`no_samples`), or the header names a file other than the recording's own companions (`external_reference`, below) |
 | `failed` | `too_large` | the recording declares or holds more channels times samples than the provisional limit of 1,000,000,000 values (step `load`; below) |
+| `failed` | `too_large` | the recording's record (the floor's or nemar-ica's) would be over 4 MiB, the most nemar-cli reads (step `record`, detail `record_too_large`; "The record is canonical; the files and the bundle are projections" below); nothing of the recording is written |
 | `failed` | `non_finite_samples` | the loaded data contain NaN or infinity |
 | `failed` | `all_channels_flat` | every channel has a flat portion longer than 5 s, so eegprep removes nothing and the recording cannot be annotated honestly (step `flatline`) |
 | `failed` | `all_channels_flagged` | the no-locations criterion flags every channel, so eegprep removes none and the recording cannot be annotated honestly (step `bad_channels`); on the RANSAC branch eegprep itself raises when more than 75 percent are flagged, which is `step_failed` |
@@ -269,7 +270,7 @@ product/
   desc-nemarfloor_dataquality.json                the dataset's QC in one small file (at most 65,536 bytes)
   desc-nemarfloor_decisions.json                  every recording's decisions, for a recipe that starts from the floor
   sub-<id>/[ses-<id>/]eeg/
-    <entities>_desc-nemarfloor_signalJourney.json
+    <entities>_desc-nemarfloor_signalJourney.json  the canonical record: carries the decisions the next four files project
     <entities>_desc-nemarfloor_channels.tsv
     <entities>_desc-nemarfloor_badsegments.tsv    absent when bad_windows was skipped
     <entities>_desc-nemarfloor_samplemask.tsv     the same windows as sample indices; absent likewise
@@ -297,7 +298,7 @@ Each row is the matching `_badsegments.tsv` row multiplied out by the rate: `ons
 It holds indices of samples and never the samples, and it is absent whenever `_badsegments.tsv` is.
 The grid the indices count is in the recording's record: `extensions.nemar.mask_grid` is `{"n_samples", "rate", "profile"}`, the number of samples the floor read, their rate in hertz (for the Zarr input, the serving copy's rate) and the `profile`, `archive` (the floor read the archived recording itself) or `serving` (it read NEMAR's Zarr serving copy).
 Every recording that succeeded has a `mask_grid`, whether or not a mask file was written.
-`_filters.json` states the drift filter (with the kernel's SHA-256) and the line-noise measurements and the band-stops that were applied with their order, transition and cutoffs.
+`_filters.json` states the drift filter (with the kernel's SHA-256) and the line-noise measurements and the band-stops that were applied with their order, transition, cutoffs and `tapsSha256`, the SHA-256 of the taps the band-stop applied (little-endian float64, read from the design `pop_eegfiltnew` keeps under `etc.eegfiltnew`, as the drift kernel's is read from `etc.clean_drifts_kernel`); the band-stop's step states the same four in its measurements.
 `_qc.json` is described below.
 
 ### The per-recording record
@@ -308,8 +309,39 @@ Every recording that succeeded has a `mask_grid`, whether or not a mask file was
 A recording whose recipe writes quality views (nemar-cli ADR 0137) adds `views`, its view declarations as neuroschema 0.6.0 defines them, and, when the run skipped a view it declares for other recordings, `views_skipped` (`{key, kind, reason}`); each view file is an output target of the step that wrote it and an `outputs` entry, and `records.views_problems` holds every declaration to the files written ([plugins.md](plugins.md#as-built-loading-running-rendering)). The floor writes no view, so its record has neither key. No plugin's view file may take a name of a recipe's own files, the record's included, compared case-folded (`views.RESERVED_SUFFIXES`), and `write_product` refuses two files of one case-folded name (`duplicate_file`).
 
 Records validate against the signalJourney schema packaged with the validator release (pinned by its tree digest, [upstream.md](upstream.md)).
-That validator checks neither timestamps nor non-finite numbers nor references, so `records.check` does: timestamps match `YYYY-MM-DDTHH:MM:SSZ`, the writer refuses NaN and infinity, every `dependsOn` and `previousStepOutput` names an earlier step and one of its outputs, and the plan hash matches the steps.
+That validator checks neither timestamps nor non-finite numbers nor references, so `records.check` does: timestamps match `YYYY-MM-DDTHH:MM:SSZ`, the writer refuses NaN and infinity, every `dependsOn` and `previousStepOutput` names an earlier step and one of its outputs, every file the record carries inline is its file's bytes (below), and the plan hash matches the steps.
 A record that fails its own checks is never written (the recording ends `failed`, `internal_error`).
+
+### The record is canonical; the files and the bundle are projections
+
+The floor's per-recording record is the canonical, self-sufficient carrier of the floor's decisions.
+It holds the exact text of `_channels.tsv`, `_samplemask.tsv`, `_filters.json` and `_qc.json` as output targets of the steps that wrote them: `{"targetType": "inlineData", "description", "location", "data", "encoding": "utf-8", "formatDescription"}`, placed after the step's file targets, on `bad_channels` (or `flatline` when `bad_channels` was skipped), `bad_windows`, `line_noise_measure` and `qc`.
+`data` is the file's whole text and `location` names the file target it is the text of; `_samplemask.tsv` is carried only when the window step ran, and `_badsegments.tsv` is not carried, because it is `_samplemask.tsv` divided by `mask_grid.rate`.
+The files are projections: `outputs.floor_decisions` renders the five texts once, from the one in-memory result, and `write_product` writes each file and the record's block from the same text.
+The dataset's decisions file (below) is a projection too: `decisions.from_product` reads each recording's decisions from its record's blocks and holds the files to them.
+`records.inline_problems` (in `records.check`) holds every block to its file: it is UTF-8 text, it names a file target of its own step, it is the only block naming that file, and its bytes have the size and SHA-256 of that file's `outputs` entry, so the block and the file are one byte string under one digest and neither can change alone; a record that fails is never written (`internal_error` at `record`, category `inline`).
+
+The carrier is the schema's own `inlineData` output target, chosen over a block of `extensions.nemar`: signalJourney 0.2.0 (the validator release this repository pins by its schema's tree digest) defines `inlineData` with `data`, `encoding` and `formatDescription`, every one of the four files has a producing step to sit on, and the pinned schema then validates the carrier itself, where `extensions.nemar` is open and checked by nothing but this repository.
+It is used for all four files alike: no file of the four needed `extensions.nemar.decisions`.
+`data` is the file's exact text, not its parsed content, so the block's bytes are the file's bytes and one generic check in the common layer holds them together, with no second serializer whose byte stability would have to be pinned as well.
+
+The record grows with the recording: on the fixture (22 channels, 40 bad windows) it is 30,638 bytes, of which 8,740 are the blocks; at 256 channels and 1,000 bad windows on a four-hour grid at 1,000 Hz (every channel judged bad on the noise criterion, the longest row there is, and the bad-channel step naming every channel twice) it is 120,320 bytes, within the 256 KB that `tests/recipes/test_record_size.py` holds it to.
+Each bad window adds about 46 bytes (its row in the `_samplemask.tsv` block) and each channel about 100.
+
+A recording's record is at most 4 MiB, `records.RECORDING_RECORD_BYTES_LIMIT`: nemar-cli reads a recording's record at most that far (`QUALITY_RECORD_MAX_BYTES` in its `shared/contract/quality-route.ts`, the same 4 MiB as one view file) and refuses a longer one as `record_too_large`, and `tests/contract/test_progress_drift.py` holds the two equal at the progress pin.
+The limit is about nemar-cli reading the record, so it holds for every recording's record nemar-cli reads, not the floor's alone: `nemar_floor.outputs.write_product` writes nemar-ica's record too and applies it there.
+nemar-ica's record carries no block, but it holds every span ASR repaired (`extensions.nemar.ica.asr_bursts.spans`, about 62 bytes a span as written), so about 66,000 repaired spans take it past the limit; the same spans are rows of `_badsegments.tsv`, whose renderer reads at most 87,381 rows (262,144 cells over three columns), so a recording with that many spans of ASR's own fails, while one whose crowded table is mostly the floor's bad windows (which nemar-ica's record does not hold) is kept with its two table views skipped as `cap_exceeded` (`tests/recipes/test_nemar_ica_views.py`).
+The writer refuses a record over the limit, after the record's own checks and before it is written: the recording fails with the code `too_large` at the step `record` and the detail `record_too_large`, the files that call wrote are removed (and the command discards the recording's private directory, as for any failure), and no block is ever dropped to make a record fit.
+On the Zarr input `too_large` was a skip before any read; this failure is the same word at another step, and the final line's `too_large` count includes it.
+
+The envelope, held by `tests/recipes/test_record_size.py` with the floor's own writer:
+`clean_windows` runs 1 s windows that start every 0.34 s (`window_len` 1 and `window_overlap` 0.66, eegprep's defaults, which the floor keeps), and a bad run is the union of the removed windows, so two removed windows two starts apart overlap and merge, and the most runs a recording can have is one every third start, a run every 1.02 s.
+The longest store the Zarr input reads is `DEFAULT_MAX_BYTES / PEAK_BYTES_PER_SAMPLE`, 2 GiB at 24 bytes, 89,478,485 channel-samples, so at that length the run count is 89,478,485 / (channels times 1.02 times the rate), and the record is largest for few channels at a low rate.
+At that worst pattern and length the record fits with 4 channels at 250 Hz (88,768 bad windows, 4,112,160 bytes) and with 8 at 128 Hz (86,703, 3,931,763 bytes), and is refused with 3 channels at 250 Hz and with 1 at 100 Hz.
+Put another way, a record holds about 90,000 bad windows, which is about 25 hours of the worst pattern whatever the rate; a store whose channels times rate is below about 1,000 channel-hertz can reach it only with near-maximal windowing at the read limit, and is refused then rather than written.
+A dataset directory admits longer recordings (`MAX_CHANNEL_SAMPLES`, a billion values), and the same refusal applies to it.
+The blocks change no rule of `records.content_sha256`: they are content, so they are in the digest, and only the clock, the run id and the width facts are left out.
+A recipe that embeds the floor writes the floor's files under its own label and carries none of them (`outputs.INLINE_RECIPES` is the floor alone), so `nemar-ica`'s record has no block.
 
 ### The build a record names
 
@@ -446,9 +478,10 @@ Two library modules prepare a recipe that starts from a stored floor product ins
 `nemar_floor/decisions.py` reads one recording's decisions into one document, format word `nemar.floor-decisions.v1`.
 For a recording the floor succeeded on (`from_product`, given the product, the record's place and the recording's row of the recordings table) it holds the recording, its row (`status`, `code`, `step`, `detail`, `line_hz`), the recipe, the plan hash, the dataset, the inputs, the record's `content_sha256`, the files it read with their size and SHA-256, `mask_grid`, the rules, the skipped steps, the executed steps (function, description, parameters, measurements), the channel table, the window step's bad windows as `[start, stop)` sample indices (null when the step was skipped), and the content of `_filters.json` and `_qc.json` without their recipe stamp.
 For a recording the floor failed or skipped (`from_row`) it holds the recording and its row, and every other field is null.
-Every file it reads must have the size and SHA-256 its record states, the record's plan hash must match its steps, and the row must name the record (its `record_content_sha256` and `plan_hash`).
+The decisions are read from the record, the canonical carrier: from the text its blocks carry ("The record is canonical; the files and the bundle are projections" above), never from the files.
+The record's blocks must pass `records.inline_problems` (`inline_mismatch`) and carry each file the document is made from (`inline_missing`), and each such file must exist (`file_missing`) and be the same bytes, the size and SHA-256 its record states (`file_digest`); the record's plan hash must match its steps, and the row must name the record (its `record_content_sha256` and `plan_hash`).
 `verify` holds a document to itself: each file is rendered again from the document's content as the floor's writer renders it and must have the listed size and SHA-256, so content changed after it was read (a shifted window, a changed metric, a changed reason) is refused; `loads` and `replay` call it.
-Every refusal is a `DecisionsError` with one fixed word (`record_missing`, `record_format`, `file_missing`, `file_digest`, `file_format`, `table_format`, `bad_windows`, `stamp`, `plan_hash`, `row_format`, `row_status`, `row_mismatch`, `format`, `content_digest`).
+Every refusal is a `DecisionsError` with one fixed word (`record_missing`, `record_format`, `inline_missing`, `inline_mismatch`, `file_missing`, `file_digest`, `file_format`, `table_format`, `bad_windows`, `stamp`, `plan_hash`, `row_format`, `row_status`, `row_mismatch`, `format`, `content_digest`).
 The document is canonical JSON (keys sorted, no spaces, ASCII) and one newline, so two runs on the same recording give the same bytes; it holds no clock, run id or byte digest of the record.
 
 `desc-nemarfloor_decisions.json` is that file, written by `nemar-floor` on both inputs at the root of its product (`decisions.for_dataset`, format word `nemar.floor-decisions-dataset.v1`).
@@ -901,7 +934,7 @@ sub-<id>/[ses-<id>/]eeg/<entities>_desc-nemarica_
   signalJourney.json
 ```
 
-The floor's files are the decisions that define the good-channel set (`_channels.tsv`) and the floor's measurements; `_badsegments.tsv` and `_samplemask.tsv` are absent when the window step was skipped, and the record's `mask_grid` says what a sample index of the mask counts (the samples the floor read, before ASR and the decomposition).
+The floor's files are the decisions that define the good-channel set (`_channels.tsv`) and the floor's measurements, written as the floor writes them, though the record carries none of them inline (only the floor's own record is their canonical carrier); `_badsegments.tsv` and `_samplemask.tsv` are absent when the window step was skipped, and the record's `mask_grid` says what a sample index of the mask counts (the samples the floor read, before ASR and the decomposition).
 Every matrix is `format(x, ".17g")` text under a header of labels, so float64 values read back exactly: channel labels (or `Ch001` and so on when the labels cannot head columns) and `IC001` and `PC001` for components and principal components.
 The record's `outputs` entry of each matrix carries its `shape`, `dtype`, `rowLabels`, `columnLabels` and encoding, and the SHA-256 of the bytes on disk.
 `_asr.json` is `json.dumps(state, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=True)` plus one newline, so its digest is stable.
@@ -1098,6 +1131,8 @@ A stored floor is read once and shared by every recording of the run (`StoredFlo
 The stored floor (`--floor-decisions`), the code `floor_refused` (`errors.FLOOR_REFUSED`) and the refusal of a run with a fixed word (`recipe.RunRefused`, `run_refused: <word>`, exit 2) are a change the common layer's bump is skipped for, and `COMMON_VERSION` stays `1.0.0-b2`: only `nemar-ica` `1.0.0-b3`, which no published image wrote, writes the code or takes the option, and the floor's records are byte-identical (`plan.recorded_highpass`, which only the removed FIR step called, is gone and changes no byte).
 The floor's step functions shared by its run and its replay (`pipeline.py`) and the line frequency a replayed result carries (`FloorResult.line_hz`) change no byte the floor writes: its golden files and gate I1 are unchanged.
 The floor's decisions file gained `image_digest` with this change, inside the unpublished `nemar-floor` `1.0.0-b3`, so the floor's version does not move.
+The record became the canonical carrier of the floor's decisions (the owner's decision of 2026-12-01, "The record is canonical; the files and the bundle are projections" above) inside the same unpublished `1.0.0-b3`, before any image published it, so no version moves: the blocks and the band-stop's `tapsSha256` are added only to records of `nemar-floor` `1.0.0-b3` and (the digest alone, when a band-stop runs) `nemar-ica` `1.0.0-b3`, which no published image wrote, and `COMMON_VERSION` stays `1.0.0-b2`, because `records.InlineTarget` and `records.inline_problems` change no byte of a record that carries no block.
+No decision changed: the golden files are byte-identical, and the floor's files are byte-identical except where a band-stop ran, where `_filters.json` and the band-stop step's measurements in the record gain `tapsSha256` (rendering them from one structure changed no byte: the floor wrote `_filters.json` and `_qc.json` with `files.write_json`, which is `files.json_text` written, the text the block carries); on the fixture no band-stop runs, so the floor's files and `nemar-ica`'s product are byte-identical there.
 nemar-cli's registry and progress vectors name the floor's version, so the progress and runner pins on the epic branch name nemarOrg/nemar-cli#2586, the draft that moves the floor and `nemar-ica` to `1.0.0-b3` there ([contracts.md](contracts.md)); they move to its merged commit after the image release.
 
 A second recipe that embeds the floor uses these, none of which the floor sets:
