@@ -30,7 +30,9 @@ detail              when
 ``recording_absent`` the file has no document for the recording (the floor did not discover it)
 ``input_mismatch``  the recording read here is not the one the floor read (its content digest, or the
                     locations digest, differs)
-``record_mismatch`` the document does not hold to itself (``decisions.DecisionsError``)
+``record_mismatch`` the document does not hold to itself (``decisions.DecisionsError``); a file read
+                    from disk is held to itself whole first (``floor_decisions_unusable``), so this
+                    is reached only by a document handed to the recipe directly
 ``replay_mismatch`` the replay found the recording disagrees with the decisions (``replay.ReplayMismatch``)
 =================== ===================================================================================
 
@@ -42,6 +44,8 @@ the dataset record what the run was given (``facts``, ``extensions.nemar.floor``
 
 from __future__ import annotations
 
+import copy
+import functools
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -89,6 +93,22 @@ class StoredFloor:
     sha256: str | None
     size: int | None
     word: str | None = None
+
+    # The file is read once and shared, never copied: the command hands every recording a deep copy of
+    # the run's options (``cli.frozen``), and a copy of a dataset's decisions file (tens of MB for a
+    # thousand recordings) per recording would make a run quadratic in its recordings. Nothing changes
+    # it after ``read``: ``document_for`` hands a recording a copy of its own document only.
+    def __deepcopy__(self, memo: dict[int, Any]) -> StoredFloor:
+        return self
+
+    def __copy__(self) -> StoredFloor:
+        return self
+
+    @functools.cached_property
+    def by_path(self) -> dict[str, int]:
+        """The position of each recording's document in the file, by its path (one lookup each)."""
+        found = self.found or {"recordings": []}
+        return {d["recording"]["path"]: i for i, d in enumerate(found["recordings"])}
 
     def facts(self) -> dict[str, Any]:
         """What the dataset record says of the stored floor (``extensions.nemar.floor``)."""
@@ -155,17 +175,20 @@ def refused(detail: str) -> RecordingError:
 
 
 def document_for(stored: StoredFloor, path: str) -> dict[str, Any]:
-    """The recording's document in the stored file, or ``floor_refused`` / ``recording_absent``."""
-    try:
-        return decisions.recording_of(stored.found or {"recordings": []}, path)
-    except decisions.DecisionsError as error:
-        raise refused(RECORDING_ABSENT) from error
+    """A copy of the recording's document in the stored file, or ``floor_refused`` /
+    ``recording_absent``. The copy is the recording's own: nothing it does reaches the shared file."""
+    index = stored.by_path.get(path)
+    if index is None or stored.found is None:
+        raise refused(RECORDING_ABSENT)
+    return copy.deepcopy(stored.found["recordings"][index])
 
 
 def replayed(loaded: Loaded, document: Mapping[str, Any]) -> FloorResult:
     """The floor's result on the recording, rebuilt from its stored decisions under nemar-ica's name.
     Consumes ``loaded.eeg``. A recording the floor failed or skipped ends as the floor's row says;
-    every other refusal is ``floor_refused`` at ``floor_decisions`` (module docstring)."""
+    every other refusal is ``floor_refused`` at ``floor_decisions`` (module docstring). The document
+    is held to itself here (``record_mismatch``), and ``replay`` holds it again, which then cannot
+    refuse it."""
     try:
         decisions.verify(document)
     except decisions.DecisionsError as error:
@@ -180,8 +203,6 @@ def replayed(loaded: Loaded, document: Mapping[str, Any]) -> FloorResult:
         )
     except replay.ReplayMismatch as error:
         raise refused(REPLAY_MISMATCH) from error
-    except decisions.DecisionsError as error:
-        raise refused(RECORD_MISMATCH) from error
 
 
 def input_digest(inputs: Any) -> str:

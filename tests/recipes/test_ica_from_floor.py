@@ -559,3 +559,43 @@ def test_the_replayed_result_names_the_floors_row_frequency(both, stored_floor):
     _, (fit, _), _, _ = both
     assert fit.floor_result.line_hz == stored_floor[1]["recordings"][0]["row"]["line_hz"]
     assert steps.FLOOR_VERSION == floor_steps.RECIPE_VERSION
+
+
+# ---- the stored floor is shared, never copied per recording -----------------------------------------
+
+
+def test_the_stored_floor_is_shared_by_every_recordings_options_and_never_copied(stored_floor):
+    """The command gives each recording a deep copy of the run's options (``cli.frozen``): the stored
+    floor in them is the same object, so a dataset's decisions file is not copied once per recording
+    (a run would be quadratic in its recordings). Each recording gets a copy of its own document only,
+    found by one lookup."""
+    path, found, _, recording = stored_floor
+    stored = floor_source.read(str(path))
+    options = command.frozen({"floor_decisions": stored, "ica_threads": 1})
+    assert options["floor_decisions"] is stored
+    assert copy.deepcopy(stored) is stored
+    assert copy.copy(stored) is stored
+    assert stored.by_path == {recording.path: 0}
+    document = floor_source.document_for(stored, recording.path)
+    assert document == found["recordings"][0]
+    document["row"]["status"] = "changed"
+    assert floor_source.document_for(stored, recording.path) == found["recordings"][0]
+
+
+def test_a_large_file_is_looked_up_once_per_recording(stored_floor, tmp_path):
+    """Two thousand recordings (the fixture's document under other paths): copying the options and
+    finding one recording's document stays a constant cost, the per-recording cost S1 sizes."""
+    found = edited(stored_floor[1], lambda f: None)
+    template = found["recordings"][0]
+    found["recordings"] = [
+        {
+            **copy.deepcopy(template),
+            "recording": {**template["recording"], "path": "r{}.edf".format(i)},
+        }
+        for i in range(2000)
+    ]
+    stored = floor_source.read(str(floor_file(found, tmp_path / "large.json")))
+    assert stored.word is None
+    assert command.frozen({"floor_decisions": stored})["floor_decisions"] is stored
+    assert len(stored.by_path) == 2000
+    assert floor_source.document_for(stored, "r1999.edf")["recording"]["path"] == "r1999.edf"
