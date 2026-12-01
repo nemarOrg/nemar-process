@@ -163,6 +163,7 @@ include = [
     "tests/plugin_fixtures/**",
     "tests/recipe_plugin.py",
     "tests/recipe_support.py",
+    "tests/floor_replay_support.py",
     "tests/zarr_support.py",
 ]
 
