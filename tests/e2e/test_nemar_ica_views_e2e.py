@@ -496,6 +496,14 @@ def test_the_kept_copy_is_this_recipes_product(produced):
     assert kept == fresh
 
 
+def test_the_floor_plan_hash_is_the_kept_copys(produced):
+    """The skeleton masks digests; the hash of the floor's part of the plan is compared whole, so a
+    move of the floor's version that nemar-ica does not take (nemar-floor 1.0.0-b3) changes nothing
+    in nemar-ica's product."""
+    kept = record_of(SNAPSHOT)["extensions"]["nemar"]["floor_plan_hash"]
+    assert record_of(produced)["extensions"]["nemar"]["floor_plan_hash"] == kept
+
+
 def test_the_skeleton_masks_only_what_a_machine_or_a_release_changes():
     """Floats, clocks, digests, sizes and the listed machine and release values are masked; the keys,
     texts, integers and list shapes stay, so any other difference is a difference of the product."""

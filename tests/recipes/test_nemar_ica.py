@@ -223,6 +223,17 @@ def test_the_plan_is_the_floors_steps_then_the_four_of_the_recipe_then_its_plugi
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", nemar["floor_plan_hash"])
     assert nemar["floor_plan_hash"] != nemar["plan_hash"]
     assert fit.floor_plan_hash == nemar["floor_plan_hash"]
+    # named with nemar-ica's pin of the floor version, not the floor's current one: nemar-floor
+    # 1.0.0-b3 changed no step of the embedded floor, so nemar-ica 1.0.0-b2's product is unchanged
+    assert nemar["floor_plan_hash"] == fit.floor_result.plan.hash_as(
+        "nemar-floor", steps.FLOOR_PLAN_VERSION, "qc"
+    )
+
+
+def test_the_floor_version_the_embedded_plan_is_named_with_moves_with_nemar_icas_own():
+    """nemar-ica 1.0.0-b2 was cut with nemar-floor 1.0.0-b2, and its records name the floor's part of
+    their plan with that version; the pin moves only with nemar-ica's version (card P2)."""
+    assert (steps.RECIPE_VERSION, steps.FLOOR_PLAN_VERSION) == ("1.0.0-b2", "1.0.0-b2")
 
 
 # ---- test 1: the same seed, threads and device give the same files ------------------------------

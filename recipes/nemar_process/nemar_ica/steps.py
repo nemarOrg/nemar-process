@@ -20,6 +20,13 @@ from typing import Any
 RECIPE_ID = "nemar-ica"
 RECIPE_VERSION = "1.0.0-b2"
 
+# The floor version the floor's part of nemar-ica's plan is hashed as (``floor_plan_hash`` in each
+# record, ``pipeline.process``). It is nemar-floor's version when nemar-ica 1.0.0-b2 was cut, held
+# here so that a floor version that changes no step of the embedded floor (nemar-floor 1.0.0-b3 only
+# adds the dataset decisions file) leaves nemar-ica's product unchanged; it moves with nemar-ica's
+# own version (card P2 of nemarOrg/nemar-process#137 starts nemar-ica from the stored floor).
+FLOOR_PLAN_VERSION = "1.0.0-b2"
+
 STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 
 # The checkpoints nemar-ica reports progress at (ADR 0134 decision 2), over the whole run: the floor's
