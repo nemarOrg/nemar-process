@@ -31,6 +31,7 @@ presigned address.
 from __future__ import annotations
 
 import os
+import re
 import threading
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -41,6 +42,11 @@ from .provenance import Log
 
 MISMATCH = "derivative_input_mismatch"
 ROUTE = "derivative-input"
+# The schema's patterns for an entry's recipe and path (nemar-cli: ``COMPUTE_RECIPE_NAME_RE`` and
+# ``COMPUTE_DERIVATIVE_INPUT_PATH_RE``), checked again here before either is joined to a path, so a
+# caller that bypassed ``spec.parse_text`` cannot name ``..`` or a separator.
+_RECIPE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
+_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
 def container_path(entry: Mapping[str, Any]) -> str:
@@ -76,25 +82,30 @@ def fetch(
         return None
     if repeated(entries) >= 0:  # spec.parse_text refuses it first; never two files in one place
         raise Failure("runtime_error", "invalid_spec", "two derivative inputs name one file")
+    for entry in entries:  # the schema's patterns again, before any name is joined to a path
+        if not (_RECIPE.match(entry["recipe"]) and _PATH.match(entry["path"])):
+            raise Failure(
+                "runtime_error", "invalid_spec", "a derivative input names an unsafe path"
+            )
     root = os.path.join(scratch, DERIVATIVE_INPUT_DIR_NAME)
-    directories = [root]
-    try:
-        os.makedirs(root, exist_ok=False)
-    except OSError:
-        raise staged_file.fail(
-            "disk_error", "the derivative input directory could not be created"
-        ) from None
+    directories: list[str] = []
     for entry in entries:
         directory = os.path.join(root, entry["recipe"])
         target = os.path.join(directory, entry["path"])
-        if directory not in directories:
-            try:
-                os.mkdir(directory)
-            except OSError:
-                raise staged_file.fail(
-                    "disk_error", "the derivative input directory could not be created"
-                ) from None
-            directories.append(directory)
+
+        def prepare(directory: str = directory) -> None:
+            # once the route answered with an https address, as for the serving index
+            for wanted in (root, directory):
+                if wanted in directories:
+                    continue
+                try:
+                    os.mkdir(wanted)
+                except OSError:
+                    raise staged_file.fail(
+                        "disk_error", "the derivative input directory could not be created"
+                    ) from None
+                directories.append(wanted)
+
         staged_file.fetch(
             job,
             route=ROUTE,
@@ -105,6 +116,7 @@ def fetch(
             sha256=entry["sha256"],
             mismatch=MISMATCH,
             label="derivative input {}/{}".format(entry["recipe"], entry["path"]),
+            prepare=prepare,
             sleep=sleep,
             log=log,
             stop=stop,

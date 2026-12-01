@@ -5,7 +5,9 @@ fetched the same way, before the container runs and before the job's network is 
 route under ``<api_base>/compute/jobs/<job_id>/`` with the job token (and a runner's lease) returns a
 short-lived presigned GET of the copy the Worker kept (the open ``{url, expires_at}`` answer of the
 schema's ``$defs``), which is downloaded to node-local scratch with the same retry, size and SHA-256
-checks as a dataset file. Where the file lands and how its directory is made read-only is the caller's.
+checks as a dataset file. Where the file lands and how its directory is made read-only is the caller's;
+the caller's ``prepare`` (which creates that directory) runs only once the route answered with an
+address of the right shape that is HTTPS, so a refusal leaves nothing behind in scratch.
 
 Every failure is ``dataset_fetch_failed``: a size or SHA-256 that is not the specification's is the
 caller's ``mismatch`` word; the route's refusal, a transport fault, an expired or missing address, or
@@ -16,6 +18,7 @@ cannot be written is ``disk_error``. Nothing here logs the token or a presigned 
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from . import net, spec
@@ -38,14 +41,16 @@ def fetch(
     sha256: str,
     mismatch: str,
     label: str,
+    prepare: Callable[[], None],
     sleep: net.Sleep,
     log: Log,
     stop: threading.Event | None = None,
     lease: str | None = None,
 ) -> None:
     """Ask ``route`` (a path under the job's routes) with ``body``, read its answer against the
-    ``$defs`` entry ``response``, and download the address into ``target`` (whose directory exists),
-    checked against ``size`` and ``sha256``. ``label`` names the file in the log."""
+    ``$defs`` entry ``response``, run ``prepare`` (which creates ``target``'s directory and raises a
+    ``Failure`` when it cannot), and download the address into ``target``, checked against ``size``
+    and ``sha256``. ``label`` names the file in the log."""
 
     def retry_note(attempt: int, failure: net.HttpFailure, delay: float) -> None:
         log.warning(
@@ -71,6 +76,7 @@ def fetch(
     download_url = answer["url"]
     if not net.url_allowed(download_url):
         raise fail("bad_response", "the {} address is not https".format(label))
+    prepare()
     log.info("{}: downloading {}".format(label, net.redact(download_url)))
     checker = net.Checker(size, "SHA256", sha256)
 

@@ -47,12 +47,15 @@ def fetch(
         return None
     directory = os.path.join(scratch, SERVING_INDEX_DIR_NAME)
     target = os.path.join(directory, SERVING_INDEX_FILE_NAME)
-    try:
-        os.makedirs(directory, exist_ok=False)
-    except OSError:
-        raise staged_file.fail(
-            "disk_error", "the serving index directory could not be created"
-        ) from None
+
+    def prepare() -> None:  # once the route answered with an https address, as before
+        try:
+            os.makedirs(directory, exist_ok=False)
+        except OSError:
+            raise staged_file.fail(
+                "disk_error", "the serving index directory could not be created"
+            ) from None
+
     staged_file.fetch(
         job,
         route=ROUTE,
@@ -63,6 +66,7 @@ def fetch(
         sha256=staged["sha256"],
         mismatch=MISMATCH,
         label="serving index",
+        prepare=prepare,
         sleep=sleep,
         log=log,
         stop=stop,

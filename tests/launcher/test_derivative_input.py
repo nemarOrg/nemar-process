@@ -16,7 +16,8 @@ import json
 
 import pytest
 from harness import JOB_ID, TOKEN, encode_spec, make_bundle, sha256_hex
-from nemar_launch import codes, derivative_input, run, spec, stage
+from nemar_launch import codes, derivative_input, run, serving_index, spec, stage
+from nemar_launch.provenance import Log
 from test_golden import GOLDEN_SHA256, GOLDEN_TEXT
 from test_serving_index import INDEX
 from test_serving_index import staged as staged_index
@@ -390,3 +391,93 @@ def test_under_a_real_runtime_the_job_reads_the_copy_and_cannot_change_it(real_r
     assert (outputs / "file.state").read_text() == "read-only\n"
     assert (outputs / "dir.state").read_text() == "read-only\n"
     assert (outputs / "root.state").read_text() == "read-only\n"
+
+
+# ---- what a refusal leaves in scratch, and the path rules again ---------------------------------------
+
+
+def parsed(rig, **overrides) -> spec.Spec:
+    return spec.parse_text(json.dumps(rig.spec(command=["true"], **overrides)).encode("ascii"))
+
+
+def no_sleep(_seconds: float) -> None:
+    return None
+
+
+@pytest.fixture
+def scratch(tmp_path):
+    """An empty scratch directory of its own (the rig keeps its files in ``tmp_path``)."""
+    made = tmp_path / "staging-scratch"
+    made.mkdir()
+    return made
+
+
+def test_a_route_refusal_creates_no_directory_for_either_staged_file(rig, scratch):
+    """The directory is made only once the route answered with an https address (v0.1.5's order for
+    the serving index, kept, and the same for the derivative files)."""
+    job = parsed(rig, serving_index=staged_index(rig), derivative_inputs=[entry(rig)])
+    rig.callbacks.serving_index_refusal = (404, "job_not_found")
+    rig.callbacks.derivative_input_refusal = (404, "derivative_input_not_found")
+    for fetch, name in (
+        (serving_index.fetch, codes.SERVING_INDEX_DIR_NAME),
+        (derivative_input.fetch, codes.DERIVATIVE_INPUT_DIR_NAME),
+    ):
+        with pytest.raises(codes.Failure) as refused:
+            fetch(job, str(scratch), sleep=no_sleep, log=Log(None))
+        assert (refused.value.code, refused.value.detail) == (
+            "dataset_fetch_failed",
+            "fetch_failed",
+        )
+        assert not (scratch / name).exists(), name
+    rig.callbacks.serving_index_refusal = rig.callbacks.derivative_input_refusal = None
+    rig.callbacks.serving_index_response_override = {"url": "ftp://x/y", "expires_at": "x"}
+    rig.callbacks.derivative_input_response_override = {
+        "url": "http://example.test/d.json",
+        "expires_at": "2026-12-01T12:00:00Z",
+    }
+    for fetch, name in (
+        (serving_index.fetch, codes.SERVING_INDEX_DIR_NAME),
+        (derivative_input.fetch, codes.DERIVATIVE_INPUT_DIR_NAME),
+    ):
+        with pytest.raises(codes.Failure) as refused:
+            fetch(job, str(scratch), sleep=no_sleep, log=Log(None))
+        assert refused.value.detail == "bad_response"
+        assert not (scratch / name).exists(), name
+
+
+def test_a_mismatch_of_the_second_file_leaves_the_first_in_place_and_no_third_directory(
+    rig, scratch
+):
+    first = entry(rig)
+    second = entry(rig, recipe="nemar-other", sha256="d" * 64)
+    job = parsed(rig, derivative_inputs=[first, second])
+    with pytest.raises(codes.Failure) as refused:
+        derivative_input.fetch(job, str(scratch), sleep=no_sleep, log=Log(None))
+    assert refused.value.detail == "derivative_input_mismatch"
+    root = scratch / codes.DERIVATIVE_INPUT_DIR_NAME
+    assert (root / FLOOR / NAME).read_bytes() == DECISIONS
+    assert sorted(p.name for p in root.iterdir()) == [FLOOR, "nemar-other"]
+    assert not (root / "nemar-other" / NAME).exists()  # a failed download leaves no partial file
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"recipe": ".."}, {"recipe": "a/b"}, {"path": ".."}, {"path": "a/b"}, {"path": "x\n"}],
+)
+def test_a_name_that_bypassed_the_parser_is_refused_before_any_path_is_joined(rig, scratch, bad):
+    job = parsed(rig, derivative_inputs=[entry(rig)])
+    job.derivative_inputs[0].update(bad)  # as a caller that skipped spec.parse_text could
+    with pytest.raises(codes.Failure) as refused:
+        derivative_input.fetch(job, str(scratch), sleep=no_sleep, log=Log(None))
+    assert (refused.value.code, refused.value.detail) == ("runtime_error", "invalid_spec")
+    assert list(scratch.iterdir()) == []
+    assert not [r for r in rig.server.requests if "derivative-input" in r.path]
+
+
+def test_the_rechecked_patterns_are_the_schemas():
+    item = spec.load_schema()["properties"]["derivative_inputs"]["items"]["properties"]
+    for name, pattern in (("recipe", derivative_input._RECIPE), ("path", derivative_input._PATH)):
+        schema = item[name]["pattern"]
+        assert schema.startswith("^")
+        assert schema.endswith(r"(?![\s\S])")
+        assert pattern.pattern == schema[1 : -len(r"(?![\s\S])")] + r"\Z"
