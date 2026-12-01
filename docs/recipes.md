@@ -438,6 +438,30 @@ It is written to a temporary file and moved into place, so a reader never sees h
 The recipe opens no connection for it: the launcher reads it from outside the container and reports from it ([progress.md](progress.md)).
 A run killed before its end leaves the directory in the outputs, where it is uploaded like any other output file and never stored as a derivative.
 
+### The floor's decisions and replaying the floor
+
+Two library modules prepare a recipe that starts from a stored floor product instead of running the floor again (nemarOrg/nemar-process#137); no recipe uses them yet, and no product changes.
+`nemar_floor/decisions.py` reads one recording's decisions into one document, format word `nemar.floor-decisions.v1`.
+For a recording the floor succeeded on (`from_product`, given the product, the record's place and the recording's row of the recordings table) it holds the recording, its row (`status`, `code`, `step`, `detail`, `line_hz`), the recipe, the plan hash, the dataset, the inputs, the record's `content_sha256`, the files it read with their size and SHA-256, `mask_grid`, the rules, the skipped steps, the executed steps (function, description, parameters, measurements), the channel table, the window step's bad windows as `[start, stop)` sample indices (null when the step was skipped), and the content of `_filters.json` and `_qc.json` without their recipe stamp.
+For a recording the floor failed or skipped (`from_row`) it holds the recording and its row, and every other field is null.
+Every file it reads must have the size and SHA-256 its record states, the record's plan hash must match its steps, and the row must name the record (its `record_content_sha256` and `plan_hash`).
+`verify` holds a document to itself: each file is rendered again from the document's content as the floor's writer renders it and must have the listed size and SHA-256, so content changed after it was read (a shifted window, a changed metric, a changed reason) is refused; `loads` and `replay` call it.
+Every refusal is a `DecisionsError` with one fixed word (`record_missing`, `record_format`, `file_missing`, `file_digest`, `file_format`, `table_format`, `bad_windows`, `stamp`, `plan_hash`, `row_format`, `row_status`, `row_mismatch`, `format`, `content_digest`).
+The document is canonical JSON (keys sorted, no spaces, ASCII) and one newline, so two runs on the same recording give the same bytes; it holds no clock, run id or byte digest of the record.
+
+`nemar_floor/replay.py` rebuilds the floor's `FloorResult` from a loaded recording and its decisions, with the floor's own values only.
+A recording the floor failed or skipped is not replayed: it ends with the floor's status, code and step.
+Replay runs again only what changes the samples, by the same eegprep calls in the same order: `pop_select` of the signal channels, `clean_flatlines` (its removed channels must be the table's flat ones), `clean_drifts` (its kernel's SHA-256 must be the stored one), and the band-stops `_filters.json` lists (a listed frequency must have been measured, and an unlisted one's skip reason must agree with whether it was).
+The location guard is evaluated again and must give the stored branch; the channels the table calls bad are removed as `clean_channels` and `clean_channels_nolocs` remove what they flag (samples to float64, `pop_select(nochannel=...)`, eegprep's `update_clean_channel_mask`), without running RANSAC or the no-locations criterion.
+The bad windows, the line-noise excess and the metrics are read, not measured.
+The excess is stored to three decimals, so the larger of the two could tie where the floor's did not: the line frequency derived from it (`outputs.line_frequency`) is held to the row's `line_hz`, and on a tie of the stored values the row's decides.
+On such a tie `outputs.line_frequency` of the replayed result still names 50 Hz, so a writer that starts from the floor takes `line_hz` from the decisions' row (card P2).
+Every step, skip, rule and the plan hash (named as the decisions' recipe) are then held to the decisions.
+A difference raises `ReplayMismatch`, a plain exception with the step and one word; the recipe that starts from the floor (card P2) maps it to `floor_refused` at step `floor_decisions` with the detail `replay_mismatch`, and a `DecisionsError` to the detail `record_mismatch`.
+The bookkeeping of each step repeats `pipeline.process`'s for now; the two share their step helpers when the in-job path and the replay are unified (card P2).
+`tests/recipes/test_floor_replay_identity.py` holds the replay to the run on thirteen recordings: the fixture as published, with a flat channel, and with 50 Hz, 60 Hz and both added (the RANSAC branch with and without a removal); a set with positions at 250 Hz (RANSAC with its noise criterion) and one at 100 Hz with two unlocated channels (RANSAC without it, those two not assessed); three no-locations sets (a removal, a flat channel, both); a set of three channels; a 100 Hz set without positions (no criterion can run); and the short smoke set (window step skipped).
+It compares the samples byte for byte, every header field, the keep vectors, the sample mask, the filters, the metrics, the plan hash, and the product written from the replay.
+
 ## The fixture
 
 `tests/fixtures/eeg/` holds one real recording and its sidecars (see its README for the source, the license and the checksums).
