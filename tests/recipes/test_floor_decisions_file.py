@@ -220,6 +220,12 @@ def test_a_product_whose_files_disagree_with_its_rows_is_refused_and_names_no_va
         lambda f: f["recordings_table"].update(location="../" + TABLE),
         lambda f: f["recordings_table"].update(location=""),
         lambda f: f.update(recordings={}),
+        lambda f: f.update(image_digest="sha256:" + "A" * 64),
+        lambda f: f.update(image_digest="sha256:" + "0" * 63),
+        lambda f: f.update(image_digest="0" * 64),
+        lambda f: f.update(image_digest=""),
+        lambda f: f.update(image_digest=7),
+        lambda f: f.pop("image_digest"),
     ],
 )
 def test_a_file_whose_run_level_shapes_are_wrong_is_refused(mixed, change):
@@ -324,3 +330,36 @@ def test_a_failed_rows_step_and_detail_are_words_and_its_document_can_be_made(
     assert (row["step"], row["detail"]) == written
     document = decisions.from_row(row)
     assert (document["row"]["step"], document["row"]["detail"]) == written
+
+
+def test_the_file_names_the_image_the_run_was_told_it_ran_in(tmp_path):
+    """``--image-digest`` reaches the decisions file (``image_digest``), which nemar-ica's lineage names
+    as the stored floor's image; a run told none writes null (the ``mixed`` run)."""
+    from contextlib import redirect_stderr, redirect_stdout
+    from io import StringIO
+
+    from nemar_process import cli as command
+
+    digest = "sha256:" + "c" * 64
+    dataset = copy_fixture(tmp_path / "on007823")
+    out = tmp_path / "product"
+    with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        code = command.main(
+            [
+                "run",
+                "nemar-floor",
+                "--dataset-dir",
+                str(dataset),
+                "--out",
+                str(out),
+                *IDENTITY,
+                "--image-digest",
+                digest,
+            ]
+        )
+    assert code == 0
+    assert decisions.read_product(out)["image_digest"] == digest
+
+
+def test_a_run_told_no_image_writes_null(mixed):
+    assert decisions.read_dataset(mixed / FILE)["image_digest"] is None
