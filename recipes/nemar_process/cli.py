@@ -769,7 +769,8 @@ def zarr_items(
 def zarr_counts(rows: list[dict[str, Any]], discovered: int) -> dict[str, int]:
     """What the final line of a zarr recipe adds: every store is in exactly one of these counts.
 
-    ``processed`` succeeded; ``too_large`` was skipped before any read; ``read_failed`` could not be
+    ``processed`` succeeded; ``too_large`` was skipped before any read, or failed at ``record`` because its
+    record would be over ``records.RECORDING_RECORD_BYTES_LIMIT``; ``read_failed`` could not be
     read; ``convert_failed`` was read and could not be turned into the floor's input; ``other`` is
     everything else (the floor's own failures and skips, running out of memory), so that the five
     add up to ``discovered``.

@@ -54,6 +54,15 @@ RECORD_BYTES_LIMIT = 262_144
 RECORD_BYTES_BUDGET = 200_000
 REPORT_RECORDS_CAP = 200
 
+# The most bytes of one recording's record (4 MiB). nemar-cli reads a recording's record at most this far
+# (``QUALITY_RECORD_MAX_BYTES`` in its ``shared/contract/quality-route.ts``, the same 4 MiB as one view
+# file) and refuses a longer one as ``record_too_large``; ``tests/contract/test_progress_drift.py`` holds
+# the two equal at the pin. The floor's record carries its decisions inline and grows with the bad
+# windows, so its writer refuses a record over the limit (``RECORD_TOO_LARGE``) rather than write one
+# nemar-cli would not read; nothing of the recording is kept, and no block is dropped to make it fit.
+RECORDING_RECORD_BYTES_LIMIT = 4 * 1024 * 1024
+RECORD_TOO_LARGE = "record_too_large"
+
 
 @dataclass(frozen=True)
 class FileTarget:
@@ -777,7 +786,8 @@ def build_dataset_record(
     return record
 
 
-def _size(record: Mapping[str, Any]) -> int:
+def size_of(record: Mapping[str, Any]) -> int:
+    """The bytes of a record as the writer writes it (``files.json_text``, UTF-8)."""
     return len(files.json_text(record).encode("utf-8"))
 
 
@@ -789,7 +799,7 @@ def _fit(record: dict[str, Any], cells: list[list[Any]]) -> None:
         nemar["recordings"] = cells[:count]
         nemar["recordings_table"]["rows_in_record"] = count
         nemar["recordings_table"]["rows_truncated"] = len(cells) - count
-        return _size(record)
+        return size_of(record)
 
     if with_rows(len(cells)) <= RECORD_BYTES_BUDGET:
         return

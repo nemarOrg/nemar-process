@@ -34,7 +34,7 @@ from typing import Any
 import numpy as np
 
 from nemar_process.common import files, io, naming, qc, records, views
-from nemar_process.common.errors import INTERNAL_ERROR, RecordingError
+from nemar_process.common.errors import INTERNAL_ERROR, TOO_LARGE, RecordingError
 from nemar_process.common.io import Loaded, Recording
 from nemar_process.common.recipe import RecipeInfo, RecipeMetric, RecordingProduct, RunContext
 from nemar_process.nemar_floor import steps
@@ -687,6 +687,12 @@ def write_product(
         # the category (schema, timestamp, reference, views, metrics, inline, plan_hash) says what
         # kind; the text is not kept
         raise RecordingError(INTERNAL_ERROR, "record", problems[0][0])
+    if records.size_of(record) > records.RECORDING_RECORD_BYTES_LIMIT:
+        # a record nemar-cli would not read: the recording fails, and the files this call wrote go
+        # with it, so nothing of it is left beside the record that was never written
+        for location, _, _, _ in written:
+            (directory / location).unlink(missing_ok=True)
+        raise RecordingError(TOO_LARGE, "record", records.RECORD_TOO_LARGE)
     record_path = place(views.RECORD_SUFFIX, "json")
     files.write_json(directory / record_path, record)
     return RecordingProduct(
