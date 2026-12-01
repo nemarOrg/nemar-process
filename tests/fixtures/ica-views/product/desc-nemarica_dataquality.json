@@ -38,9 +38,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 0.294025,
-          "median": 0.294025,
-          "min": 0.294025,
+          "max": 0.240089,
+          "median": 0.240089,
+          "min": 0.240089,
           "n": 1,
           "unit": "fraction"
         },
@@ -172,9 +172,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 0.0222,
-          "median": 0.0222,
-          "min": 0.0222,
+          "max": 0.019334,
+          "median": 0.019334,
+          "min": 0.019334,
           "n": 1,
           "unit": "nat"
         },
@@ -186,8 +186,8 @@
               0,
               0,
               0,
-              1,
               0,
+              1,
               0,
               0,
               0,
@@ -210,9 +210,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 44.4444,
-          "median": 44.4444,
-          "min": 44.4444,
+          "max": 50.0,
+          "median": 50.0,
+          "min": 50.0,
           "n": 1,
           "unit": "%"
         },
@@ -286,9 +286,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 40.7872,
-          "median": 40.7872,
-          "min": 40.7872,
+          "max": 49.4043,
+          "median": 49.4043,
+          "min": 49.4043,
           "n": 1,
           "unit": "%"
         }
@@ -298,8 +298,8 @@
       "not_processed_truncated": 0,
       "observed_range": {
         "asrBurstFraction": {
-          "max": 0.294025,
-          "min": 0.294025
+          "max": 0.240089,
+          "min": 0.240089
         },
         "icaIterations": {
           "max": 5,
@@ -314,25 +314,25 @@
           "min": 7.48
         },
         "nemar-quality:mutualInformationReduction": {
-          "max": 0.0222,
-          "min": 0.0222
+          "max": 0.019334,
+          "min": 0.019334
         },
         "nemar-quality:percentBrainComponents": {
-          "max": 44.4444,
-          "min": 44.4444
+          "max": 50.0,
+          "min": 50.0
         },
         "percentGoodChannels": {
           "max": 90.4762,
           "min": 90.4762
         },
         "percentGoodSamples": {
-          "max": 40.7872,
-          "min": 40.7872
+          "max": 49.4043,
+          "min": 49.4043
         }
       },
       "profile": "archive",
-      "recipe_version": "1.0.0-b2",
-      "record_sha256": "79068dee0d5d770e4d03e572fd5f0661bee6ef6c545a55323487c32eda2a9370"
+      "recipe_version": "1.0.0-b3",
+      "record_sha256": "86b33f437d844488360f045e7bfb3aec533f908001e4c5667060656edf7708fe"
     }
   }
 }
