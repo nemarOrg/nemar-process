@@ -402,6 +402,28 @@ def test_the_outputs_request_caps_are_the_workers():
     assert codes.OUTPUTS_REQUEST_MAX_BYTES == codes.OUTPUTS_BODY_CEILING_BYTES
 
 
+def py_product(source: str, name: str) -> int:
+    """A module constant of a Python file written as a whole number or a product of them."""
+    found = re.search(
+        r"^{} = ([0-9_]+(?: \* [0-9_]+)*)$".format(re.escape(name)), source, re.MULTILINE
+    )
+    assert found, name
+    product = 1
+    for factor in found.group(1).split(" * "):
+        product *= int(factor.replace("_", ""))
+    return product
+
+
+def test_the_floors_record_limit_is_the_size_nemar_cli_reads():
+    """The floor's writer refuses a recording's record over ``RECORDING_RECORD_BYTES_LIMIT`` because
+    nemar-cli reads at most ``QUALITY_RECORD_MAX_BYTES`` of it and refuses a longer one: the two are one
+    number. Read from the source, so this runs without the recipes' runtime."""
+    records = (ROOT / "recipes" / "nemar_process" / "common" / "records.py").read_text("utf-8")
+    ours = py_product(records, "RECORDING_RECORD_BYTES_LIMIT")
+    assert ours == 4 * 1024 * 1024
+    assert ts_product(ts_source("quality_route"), "QUALITY_RECORD_MAX_BYTES") == ours
+
+
 def test_the_recipes_standard_checkpoints_are_nemar_clis():
     """The recipe layer's list is the contract's without `stored`, which only the backend sets."""
     import importlib.util
