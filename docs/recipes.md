@@ -438,6 +438,20 @@ It is written to a temporary file and moved into place, so a reader never sees h
 The recipe opens no connection for it: the launcher reads it from outside the container and reports from it ([progress.md](progress.md)).
 A run killed before its end leaves the directory in the outputs, where it is uploaded like any other output file and never stored as a derivative.
 
+### The floor's decisions and replaying the floor
+
+Two library modules prepare a recipe that starts from a stored floor product instead of running the floor again (nemarOrg/nemar-process#137); no recipe uses them yet, and no product changes.
+`nemar_floor/decisions.py` reads one recording's decisions from its product into one document, format word `nemar.floor-decisions.v1`: the recipe, the plan hash, the recording, the dataset, the inputs, the record's `content_sha256`, the files it read with their size and SHA-256, `mask_grid`, the rules, the skipped steps, the executed steps (function, description, parameters, measurements), the channel table, the window step's bad windows as `[start, stop)` sample indices (null when the step was skipped), and the content of `_filters.json` and `_qc.json` without their recipe stamp.
+Every file it reads must have the size and SHA-256 its record states, and the record's plan hash must match its steps; anything else is refused with one word (`DecisionsError`).
+The document is canonical JSON (keys sorted, no spaces, ASCII) and one newline, so two runs on the same recording give the same bytes; it holds no clock, run id or byte digest of the record.
+
+`nemar_floor/replay.py` rebuilds the floor's `FloorResult` from a loaded recording and its decisions, with the floor's own values only.
+It runs again only what changes the samples, by the same eegprep calls in the same order: `pop_select` of the signal channels, `clean_flatlines` (its removed channels must be the table's flat ones), `clean_drifts` (its kernel's SHA-256 must be the stored one), and the band-stops `_filters.json` lists.
+The location guard is evaluated again and must give the stored branch; the channels the table calls bad are removed as `clean_channels` and `clean_channels_nolocs` remove what they flag (samples to float64, `pop_select(nochannel=...)`, eegprep's `update_clean_channel_mask`), without running RANSAC or the no-locations criterion.
+The bad windows, the line-noise excess and the metrics are read, not measured; the excess is therefore the stored value, to three decimals, which is all the writers use.
+Every step, skip, rule and the plan hash (named as the decisions' recipe) are then held to the decisions, and a difference raises `ReplayMismatch` with the step and what differed.
+`tests/recipes/test_floor_replay_identity.py` holds the replay to the run on nine recordings covering every branch: the samples byte for byte, every header field, the keep vectors, the sample mask, the filters, the metrics, the plan hash, and the product written from it.
+
 ## The fixture
 
 `tests/fixtures/eeg/` holds one real recording and its sidecars (see its README for the source, the license and the checksums).
