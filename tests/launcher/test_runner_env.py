@@ -198,6 +198,45 @@ def test_the_lease_never_reaches_the_storage_requests_or_the_logs(rig):
     assert LEASE not in written
 
 
+def test_the_lease_goes_with_the_staged_file_routes_and_never_to_their_downloads(rig):
+    """A runner's job with a serving index and a derivative input (nemar-cli ADR 0141 and 0148): both
+    routes are asked with the lease, the presigned downloads never carry it, and it is written nowhere."""
+    index = b'{"format_version": 3}\n'
+    decisions = b'{"format": "nemar.floor-decisions.v1"}\n'
+    derived = {
+        "recipe": "nemar-floor",
+        "key": "c" * 64,
+        "path": "desc-nemarfloor_decisions.json",
+        "sha256": harness.sha256_hex(decisions),
+        "size": len(decisions),
+    }
+    rig.callbacks.serving_index_bytes = index
+    rig.callbacks.derivative_inputs[derived["sha256"]] = decisions
+    spec = entry_spec(
+        rig,
+        serving_index={"sha256": harness.sha256_hex(index), "size": len(index)},
+        derivative_inputs=[derived],
+        args=["--floor-decisions", "/data/derived/nemar-floor/desc-nemarfloor_decisions.json"],
+    )
+    code, stderr = launch_with(rig, spec, NEMAR_LEASE_ID=LEASE)
+    assert code == 0, stderr
+    posts = [
+        r for r in compute_requests(rig) if r.path.endswith(("/serving-index", "/derivative-input"))
+    ]
+    assert [r.path.rsplit("/", 1)[1] for r in posts] == ["serving-index", "derivative-input"]
+    assert [r.headers.get(LEASE_HEADER) for r in posts] == [LEASE, LEASE]
+    gets = [
+        r
+        for r in rig.server.requests
+        if r.path.startswith(("/s3/serving-index/", "/s3/derivative-input/"))
+    ]
+    assert len(gets) == 2
+    assert all(LEASE_HEADER not in r.headers for r in gets)
+    written = "".join(p.read_text() for p in (rig.out / "launcher").glob("*"))
+    assert LEASE not in written
+    assert LEASE not in stderr
+
+
 @pytest.mark.parametrize(
     "bad",
     [

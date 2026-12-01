@@ -13,6 +13,14 @@ response, the outputs request and response):
     test supplied (``serving_index_bytes``), with an extra key a reader must ignore.
 ``GET  /s3/serving-index/<id>.json``
     those bytes, with ``Range`` support.
+``POST /compute/jobs/<id>/derivative-input``
+    header required; the body must be the closed ``derivative_input_request`` (``{sha256}``) naming one
+    of the staged copies the test supplied (``derivative_inputs``, by SHA-256), else 404
+    ``derivative_input_not_found``; answers ``{url, expires_at}``, a presigned-style GET of that copy,
+    with an extra key a reader must ignore. The bodies received are kept in ``derivative_input_requests``.
+``GET  /s3/derivative-input/<sha256>``
+    those bytes, with ``Range`` support; ``derivative_input_get_status`` answers every GET with that
+    status instead (403: an address that expired).
 ``POST /compute/jobs/<id>/outputs``
     header required; the body is the outputs request; answers ``{uploads, expires_at}`` with one
     presigned-style PUT address per requested file, each carrying a signature in its query string.
@@ -79,6 +87,12 @@ class Callbacks:
         self.serving_index_bytes: bytes = b""
         self.serving_index_refusal: tuple[int, str] | None = None
         self.serving_index_response_override: dict | None = None
+        # the staged derivative copies, by the SHA-256 the request names (the bytes need not match it)
+        self.derivative_inputs: dict[str, bytes] = {}
+        self.derivative_input_refusal: tuple[int, str] | None = None
+        self.derivative_input_response_override: dict | None = None
+        self.derivative_input_get_status: int | None = None
+        self.derivative_input_requests: list = []
         # failure modes -------------------------------------------------------------------------
         self.bundle_route_statuses: list[int] = []  # answered in order before success
         self.bundle_refusal: tuple[int, str] | None = None
@@ -139,6 +153,10 @@ class Callbacks:
             self.job_id
         ):
             return self._ranged(request, self.serving_index_bytes)
+        if request.method == "POST" and request.path == base + "derivative-input":
+            return self._derivative_input(request)
+        if request.method == "GET" and request.path.startswith("/s3/derivative-input/"):
+            return self._derivative_input_get(request)
         if request.method == "POST" and request.path == base + "outputs":
             return self._outputs(request)
         if request.method == "POST" and request.path == base + "outputs/complete":
@@ -243,6 +261,42 @@ class Callbacks:
         return Response.json_body(
             200, {"url": url, "expires_at": _expires(), "a_key_added_later": {"x": 1}}
         )
+
+    def _derivative_input(self, request: Request) -> Response:
+        self._event("derivative-input")
+        if not self._token_ok(request):
+            return self._refuse(404, "job_not_found")
+        try:
+            body = request.json()
+        except ValueError:
+            body = None
+        with self._lock:
+            self.derivative_input_requests.append(body)
+        if self.derivative_input_refusal is not None:
+            return self._refuse(*self.derivative_input_refusal)
+        if not isinstance(body, dict) or set(body) != {"sha256"}:
+            return self._refuse(
+                400, "invalid_spec"
+            )  # the request is closed: {sha256} and nothing else
+        if body["sha256"] not in self.derivative_inputs:
+            return self._refuse(404, "derivative_input_not_found")
+        if self.derivative_input_response_override is not None:
+            return Response.json_body(200, self.derivative_input_response_override)
+        assert self.server is not None
+        url = "{}/s3/derivative-input/{}?{}".format(
+            self.server.base_url, body["sha256"], PRESIGN_QUERY
+        )
+        return Response.json_body(
+            200, {"url": url, "expires_at": _expires(), "a_key_added_later": {"x": 1}}
+        )
+
+    def _derivative_input_get(self, request: Request) -> Response:
+        if self.derivative_input_get_status is not None:
+            return Response(status=self.derivative_input_get_status, body=b"<Error>expired</Error>")
+        data = self.derivative_inputs.get(request.path[len("/s3/derivative-input/") :])
+        if data is None:
+            return Response(status=404, body=b"<Error>NoSuchKey</Error>")
+        return self._ranged(request, data)
 
     @staticmethod
     def _ranged(request: Request, data: bytes) -> Response:

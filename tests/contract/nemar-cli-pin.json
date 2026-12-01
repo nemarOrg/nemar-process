@@ -1,12 +1,12 @@
 {
   "comment": "The one place the nemar-cli commit this repository's contract copies are pinned to is recorded. Bump it deliberately: see docs/contracts.md. CI checks out exactly this commit; tests/launcher/test_drift.py compares against it.",
   "repository": "nemarOrg/nemar-cli",
-  "ref": "32ec6a42c49c48c818e1e8b2fa0c7f3bda220851",
+  "ref": "ed88f1747693cd2edb11d63128a9615b47450f28",
   "schema": {
     "source": "shared/contract/compute-launch.schema.json",
-    "copy": "launcher/schema/launch-spec.v2.json",
-    "sha256": "a36d841af7e2305655045c972876aaeb572eb7613290a3db43f85d17aa990e9b",
-    "bytes": 25330
+    "copy": "launcher/schema/launch-spec.v3.json",
+    "sha256": "8c1b6d91b68ecf3a15487512bde92b7d7150dcf4ef22e44c20d49379919b6c6c",
+    "bytes": 28915
   },
   "words": {
     "failure_codes": "shared/compute-state.ts",

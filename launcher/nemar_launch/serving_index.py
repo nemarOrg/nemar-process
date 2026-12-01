@@ -1,10 +1,11 @@
-"""The serving index the Worker staged for the job (``serving_index`` of ``nemar.launch-spec.v2``).
+"""The serving index the Worker staged for the job (``serving_index`` of ``nemar.launch-spec.v3``).
 
 A recipe run of the archive copy is handed the serving copy's ``index.json`` as a file
 (``--serving-index``), and the job's network admits no host, so the launcher fetches it here, before the
 container runs, exactly as it fetches the bundle: ``POST <api_base>/compute/jobs/<job_id>/serving-index``
 with the job token returns a ten-minute presigned GET of the copy the Worker kept, which is downloaded
-to node-local scratch with the same retry, size and SHA-256 checks as a dataset file.
+to node-local scratch with the same retry, size and SHA-256 checks as a dataset file
+(``staged_file.fetch``, shared with the stored derivative files of ``derivative_input.py``).
 
 The file is placed at ``<scratch>/serving-index/index.json``, the file read-only (0444) and the
 directory read-only (0555), and that directory is bound read-only at ``/data/serving-index``
@@ -22,19 +23,12 @@ from __future__ import annotations
 import os
 import threading
 
-from . import net, spec
-from .codes import SERVING_INDEX_DIR_NAME, SERVING_INDEX_FILE_NAME, Failure
+from . import net, spec, staged_file
+from .codes import SERVING_INDEX_DIR_NAME, SERVING_INDEX_FILE_NAME
 from .provenance import Log
 
 MISMATCH = "serving_index_mismatch"
-
-
-def route_url(api_base: str, job_id: str) -> str:
-    return "{}/compute/jobs/{}/serving-index".format(api_base.rstrip("/"), job_id)
-
-
-def _fail(detail: str, message: str) -> Failure:
-    return Failure("dataset_fetch_failed", detail, message)
+ROUTE = "serving-index"
 
 
 def fetch(
@@ -54,59 +48,36 @@ def fetch(
     directory = os.path.join(scratch, SERVING_INDEX_DIR_NAME)
     target = os.path.join(directory, SERVING_INDEX_FILE_NAME)
 
-    def retry_note(attempt: int, failure: net.HttpFailure, delay: float) -> None:
-        log.warning(
-            "serving index route attempt {} failed ({}); retrying in {:.1f}s".format(
-                attempt, failure.word, delay
-            )
-        )
+    def prepare() -> None:  # once the route answered with an https address, as before
+        try:
+            os.makedirs(directory, exist_ok=False)
+        except OSError:
+            raise staged_file.fail(
+                "disk_error", "the serving index directory could not be created"
+            ) from None
 
-    url = route_url(job.api_base, job.job_id)
-    log.info("serving index: asking {}".format(net.redact(url)))
-    try:
-        _status, answer = net.retrying(
-            lambda _n: net.post_json(url, {}, job.job_token, lease),
-            attempts=net.ATTEMPTS,
-            sleep=sleep,
-            on_retry=retry_note,
-        )
-    except net.HttpFailure as failure:
-        log.error("serving index route failed ({})".format(net.describe(failure)))
-        raise _fail(net.transport_detail(failure), "serving index route failed") from None
-    if spec.validate(answer, spec.schema_def("serving_index_response")):
-        raise _fail("bad_response", "serving index route answered with the wrong shape")
-    download_url = answer["url"]
-    if not net.url_allowed(download_url):
-        raise _fail("bad_response", "the serving index address is not https")
-    log.info("serving index: downloading {}".format(net.redact(download_url)))
-    checker = net.Checker(staged["size"], "SHA256", staged["sha256"])
-
-    def download_note(attempt: int, word: str, delay: float) -> None:
-        log.warning(
-            "serving index download attempt {} failed ({}); retrying in {:.1f}s".format(
-                attempt, word, delay
-            )
-        )
-
-    try:
-        os.makedirs(directory, exist_ok=False)
-    except OSError:
-        raise _fail("disk_error", "the serving index directory could not be created") from None
-    try:
-        net.download(download_url, target, checker, sleep=sleep, stop=stop, on_retry=download_note)
-    except net.Download as failure:
-        log.error("serving index download failed ({})".format(failure.original))
-        if failure.word in ("checksum_mismatch", "size_mismatch"):
-            detail = MISMATCH
-        elif failure.word == "file_not_found":
-            detail = "fetch_failed"  # a presigned address that is gone is a fault of the exchange
-        else:
-            detail = failure.word
-        raise _fail(detail, "serving index download failed") from None
+    staged_file.fetch(
+        job,
+        route=ROUTE,
+        body={},
+        response="serving_index_response",
+        target=target,
+        size=staged["size"],
+        sha256=staged["sha256"],
+        mismatch=MISMATCH,
+        label="serving index",
+        prepare=prepare,
+        sleep=sleep,
+        log=log,
+        stop=stop,
+        lease=lease,
+    )
     try:
         os.chmod(target, 0o444)
         os.chmod(directory, 0o555)  # noqa: S103 - a directory the job reads, as the bundle's
     except OSError:
-        raise _fail("disk_error", "the serving index could not be made read-only") from None
+        raise staged_file.fail(
+            "disk_error", "the serving index could not be made read-only"
+        ) from None
     log.info("serving index: {} bytes, sha256 verified".format(staged["size"]))
     return directory

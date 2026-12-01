@@ -273,6 +273,7 @@ run|create --name <name> --label nemar.job=<job id> --label nemar.runner=<runner
     [--mount type=bind,src=<scratch>/code,dst=/code,readonly]
     [--mount type=bind,src=<dataset dir>,dst=/data/<id>,readonly ...]
     [--mount type=bind,src=<scratch>/serving-index,dst=/data/serving-index,readonly]
+    [--mount type=bind,src=<scratch>/derived,dst=/data/derived,readonly]
     [--gpus <n>|device=<GPU id>]  --env <allowlisted>=<value> ...  [--env NVIDIA_VISIBLE_DEVICES=void]
     --env NEMAR_OUT=/work/outputs
     [--env NEMAR_DEVICE=<cpu|cuda> --env NEMAR_DEVICE_REASON=<word> [--env NEMAR_GPU_MEMORY_MB=<n>]]
@@ -290,7 +291,7 @@ Every Apptainer isolation flag has a counterpart, and the engine adds restrictio
 | `--no-home` | no home mount: the engine mounts none by default | |
 | `--no-mount bind-paths` | no counterpart flag: Docker has no site-wide mount list. Podman's site and user configuration is shut out on every call (an empty `CONTAINERS_CONF`, `--default-mounts-file=/dev/null`, an empty `--hooks-dir`), and the OCI configuration is checked before the container starts | [Podman](#podman-one-verified-path); verified on rootless Podman 4.9.3 in CI |
 | `--pwd /work` | `--workdir /work` | |
-| `--bind <src>:<dst>[:ro]`, and the one file bind `--bind /etc/resolv.conf:/etc/resolv.conf:ro` ([the container](#the-container)) | `--mount type=bind,src=<src>,dst=<dst>[,readonly]` for the directories; no resolver bind, since the engine writes the container's own `/etc/resolv.conf` | Docker and Podman: the directory binds only (`/work`, `/tmp`, and when the job has them `/code`, each `/data/<id>` and `/data/serving-index`), no file bind; Apptainer: the same directory binds and one more, the read-only file bind of `/etc/resolv.conf`; `--mount` fails on a missing source instead of creating it, and a source holding `"`, a comma, a colon or a line break is refused as `bind_source_unsafe`; an image `VOLUME` is refused before the run, and Podman is also given `--image-volume=ignore` |
+| `--bind <src>:<dst>[:ro]`, and the one file bind `--bind /etc/resolv.conf:/etc/resolv.conf:ro` ([the container](#the-container)) | `--mount type=bind,src=<src>,dst=<dst>[,readonly]` for the directories; no resolver bind, since the engine writes the container's own `/etc/resolv.conf` | Docker and Podman: the directory binds only (`/work`, `/tmp`, and when the job has them `/code`, each `/data/<id>`, `/data/serving-index` and `/data/derived`), no file bind; Apptainer: the same directory binds and one more, the read-only file bind of `/etc/resolv.conf`; `--mount` fails on a missing source instead of creating it, and a source holding `"`, a comma, a colon or a line break is refused as `bind_source_unsafe`; an image `VOLUME` is refused before the run, and Podman is also given `--image-volume=ignore` |
 | `--nv` | `--gpus <n>`, only when `resources.gpus` is above zero; otherwise `NVIDIA_VISIBLE_DEVICES=void`; with a runner's decision, `--gpus device=<GPU id>` for `cuda` and `NVIDIA_VISIBLE_DEVICES=void` for `cpu` ([the device](#the-device)) | |
 | the invoking user's identity | `--user <uid>:<gid>` of the launcher, refused when it is 0; `--userns=keep-id` under Podman, so rootless Podman keeps that identity and can write the bind directories | |
 | the image file is read-only | `--read-only` root file system; `/tmp` is the writable scratch bind, so no `--tmpfs /tmp` (the engines refuse a duplicate mount point); Podman also gets `--read-only-tmpfs=false` | |
@@ -325,7 +326,7 @@ The Apptainer tests' SIF of the same digest is built the same way, `public.ecr.a
 
 The Worker hands the launcher one document, in the environment variable `NEMAR_LAUNCH_SPEC`.
 The document is JSON text, printable ASCII only (every byte is 0x20 to 0x7E: a control character is a JSON escape, and every character at or above U+007F, DEL included, is a `\uXXXX` escape), at most 64 KiB.
-`launcher/schema/launch-spec.v2.json` is its JSON Schema, shared byte for byte with nemar-cli (see [contracts.md](contracts.md)).
+`launcher/schema/launch-spec.v3.json` is its JSON Schema, shared byte for byte with nemar-cli (see [contracts.md](contracts.md)).
 The launcher validates against it with a small validator of its own, because it may use only the standard library; a schema keyword the validator does not implement is an error, never ignored.
 
 ### The environment value: base64url
@@ -387,6 +388,7 @@ No job with a real token is to be submitted before then either ([unverified.md](
 | `args` | arguments, after the entry or the command |
 | `bundle` | `{sha256, size}` of the code archive; required with `entry`, optional with `command`; no URL |
 | `serving_index` | `{sha256, size}` of the serving index the Worker staged for the job (version 2; [serving index](#serving-index)); optional; no URL |
+| `derivative_inputs` | `[{recipe, key, path, sha256, size}]`, 1 to 4 stored derivative files the Worker staged for the job (version 3; [derivative inputs](#derivative-inputs)); optional; no URL; no two entries with one `recipe` and `path` |
 | `datasets` | `[{id, version, include?}]`, each id at most once; `version` is the data-plane tag; `include` is a list of globs |
 | `api_base` | NEMAR's API; the launcher calls it with `job_token`; HTTPS, or HTTP on loopback only |
 | `image` | `{uri, digest, sif}`; `sif` is `<64 hex digits of the digest>.sif`, relative to `NEMAR_SIF_ROOT` |
@@ -453,6 +455,7 @@ exec --containall --cleanenv --no-home --no-mount bind-paths --pwd /work
      --bind <out>/work:/work  --bind <scratch>/tmp:/tmp
      [--bind <scratch>/code:/code:ro]  [--bind <dataset>:/data/<id>:ro ...]
      [--bind <scratch>/serving-index:/data/serving-index:ro]
+     [--bind <scratch>/derived:/data/derived:ro]
      --bind /etc/resolv.conf:/etc/resolv.conf:ro
      [--nv]  --env <name>=<value> ... [--env CUDA_VISIBLE_DEVICES=<ids>]  --env NEMAR_OUT=/work/outputs
      [--env NEMAR_DEVICE=<cpu|cuda> --env NEMAR_DEVICE_REASON=<word> [--env NEMAR_GPU_MEMORY_MB=<n>]]
@@ -473,7 +476,7 @@ exec --containall --cleanenv --no-home --no-mount bind-paths --pwd /work
 - The runtime process itself gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR` and `XDG_RUNTIME_DIR`, because `APPTAINERENV_*` and `SINGULARITY_BIND` style variables in the launcher's environment would otherwise be honored.
   Under Apptainer and Podman (not Docker) it also gets `DBUS_SESSION_BUS_ADDRESS=unix:path=<XDG_RUNTIME_DIR>/bus`, only when `XDG_RUNTIME_DIR` is a directory the user owns with mode 0700 and `bus` in it is a socket the user owns and not a link (`run.session_bus_address`): rootless Apptainer and Podman apply `--memory` and `--cpus` under cgroup v2 through the user's systemd instance, over that bus. An inherited `DBUS_SESSION_BUS_ADDRESS` is never passed on.
 - `launcher/` is a sibling of `work/` and is not mounted, so the container can neither read nor forge the result, the provenance or the manifest.
-- `/code`, `/data/<id>` and `/data/serving-index` are read-only.
+- `/code`, `/data/<id>`, `/data/serving-index` and `/data/derived` are read-only.
 - The container is started in a session of its own, with `oom_score_adj` raised to 1000, so the kernel's OOM killer ends the entry rather than the launcher that has to record it.
   After a SIGTERM the container gets 10 seconds to stop, and the whole process group is then killed (a process that is PID 1 of its namespace ignores a SIGTERM it has no handler for); whatever the entry left running in the group is killed when the container exits.
 - **The launcher enforces the end time itself.**
@@ -515,10 +518,21 @@ Extraction is hand-written, creates regular files and directories only, and remo
 
 ## Serving index
 
-A specification of version 2 (`nemar.launch-spec.v2`) may carry `serving_index`, the SHA-256 and size of the serving copy's `index.json` that NEMAR's Worker staged for a recipe run of the archive copy (nemar-cli ADR 0141); every version 1 document is a version 2 document.
+A specification of version 2 (`nemar.launch-spec.v2`, read by this launcher as version 3) may carry `serving_index`, the SHA-256 and size of the serving copy's `index.json` that NEMAR's Worker staged for a recipe run of the archive copy (nemar-cli ADR 0141); every version 1 document is a version 2 document.
 After the datasets are staged, `POST <api_base>/compute/jobs/<job_id>/serving-index` with the token returns a ten-minute presigned address of that copy, which the launcher downloads to scratch with the same retry, size and SHA-256 checks as a dataset file, before the container runs and so before the job's network is fenced.
 The file is placed at `<scratch>/serving-index/index.json`, read-only, in a read-only directory that is bound read-only at `/data/serving-index`: the Worker names `/data/serving-index/index.json` after `--serving-index` in the job's arguments.
 Any failure ends the job `dataset_fetch_failed` before the container runs: `serving_index_mismatch`, the platform's, for a size or SHA-256 that differs, and `fetch_failed`, `bad_response` or `disk_error` as for the bundle.
+
+## Derivative inputs
+
+A specification of version 3 (`nemar.launch-spec.v3`) may carry `derivative_inputs`, the stored derivative files NEMAR's Worker staged for a recipe that starts from another recipe's stored product (nemar-cli ADR 0148; `nemar-ica` from `nemar-floor`'s `desc-nemarfloor_decisions.json`): each entry names the parent `recipe`, the parent derivative's `key`, the file's `path` at the root of that product (one segment), and the `sha256` and `size` (at most 256 MiB) of the staged bytes.
+Every version 1 or 2 document is a version 3 document with the same bytes.
+After the serving index, for each entry in order, `POST <api_base>/compute/jobs/<job_id>/derivative-input` with the token and the body `{"sha256": <the entry's sha256>}` returns a short-lived presigned address of the staged copy, which the launcher downloads to scratch with the same retry, size and SHA-256 checks as the serving index, before the container runs and so before the job's network is fenced.
+Each file is placed at `<scratch>/derived/<recipe>/<path>`, read-only, in read-only directories, and `<scratch>/derived` is bound read-only at `/data/derived`, so the job reads the file at `/data/derived/<recipe>/<path>`.
+The launcher adds no argument: the Worker writes the path in the job's `args` (for `nemar-ica`, `--floor-decisions /data/derived/nemar-floor/<path>`).
+Two entries with one `recipe` and `path` would put two files in one place; the schema cannot state that rule, so the launcher refuses such a specification as `runtime_error`, detail `invalid_spec`, before anything is fetched.
+Any other failure ends the job `dataset_fetch_failed` before the container runs: `derivative_input_mismatch`, the platform's, for a size or SHA-256 that differs, and `fetch_failed` (a refusal of the route, an address that expired or is gone, a transport fault), `bad_response` or `disk_error` as for the bundle.
+A launcher older than version 3 refuses a specification that carries the member (the root is closed), so NEMAR hands one only to a runner whose version reads it (nemar-cli ADR 0148; runner 0.1.3 is the first).
 
 ## Datasets
 
@@ -628,7 +642,7 @@ Exactly these seven codes, in nemar-cli's order; the first failure wins.
 |---|---|---|
 | 0 | none | nothing failed |
 | 10 | `code_fetch_failed` | the bundle route refused, the download failed, the digest or size differs, the archive is unsafe |
-| 11 | `dataset_fetch_failed` | a manifest, file, checksum, size, path or cap failure while staging, or a staged serving index that cannot be fetched or is not the one named |
+| 11 | `dataset_fetch_failed` | a manifest, file, checksum, size, path or cap failure while staging, or a staged serving index or derivative input that cannot be fetched or is not the one named |
 | 12 | `entry_not_found` | the entry is not a file in the bundle |
 | 13 | `runtime_error` | the entry exited non-zero; an unsupported runtime or invalid specification; the output directory, bind sources, PID namespace, runtime or image refused; an output that cannot be read; a SIGTERM before the time limit |
 | 14 | `out_of_memory` | exit status 137 (SIGKILL) |
@@ -640,7 +654,7 @@ Exactly these seven codes, in nemar-cli's order; the first failure wins.
 | Code | Details |
 |---|---|
 | `code_fetch_failed` | `unsafe_archive`, `archive_too_large`, `bad_response`, `fetch_failed`, `checksum_mismatch`, `digest_mismatch`, `size_mismatch`, `content_missing`, `disk_error` |
-| `dataset_fetch_failed` | `bad_include`, `too_many_files`, `too_many_bytes`, `dataset_not_found`, `bad_manifest`, `manifest_too_large`, `unsafe_path`, `bad_response`, `fetch_failed`, `checksum_mismatch`, `size_mismatch`, `content_missing`, `file_not_found`, `disk_error`, `serving_index_mismatch` |
+| `dataset_fetch_failed` | `bad_include`, `too_many_files`, `too_many_bytes`, `dataset_not_found`, `bad_manifest`, `manifest_too_large`, `unsafe_path`, `bad_response`, `fetch_failed`, `checksum_mismatch`, `size_mismatch`, `content_missing`, `file_not_found`, `disk_error`, `serving_index_mismatch`, `derivative_input_mismatch` |
 | `runtime_error` | `entry_failed`, `terminated`, `outputs_unreadable`, `invalid_spec`, `unsupported_runtime`, `scratch_in_output`, `scratch_unavailable`, `no_container_runtime`, `image_missing`, `image_unverified`, `runtime_unusable`, `internal_error`, `output_dir_not_empty`, `bind_source_unsafe`, `pid_namespace_unavailable` |
 | `result_upload_failed` | `results_too_large`, `results_quota_exceeded`, `too_many_outputs`, `outputs_unreadable`, `bad_response`, `fetch_failed`, `incomplete_plan`, `upload_failed`, `outputs_refused`, `complete_refused`, `internal_error` |
 | `entry_not_found`, `out_of_memory`, `time_limit` | none |
