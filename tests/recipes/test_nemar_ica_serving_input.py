@@ -1,8 +1,8 @@
 """``nemar-ica --input zarr``: the full chain on the serving copy, and the browser's matrix
 (nemarOrg/nemar-process#79).
 
-The decomposition gets the same preprocessing on both inputs (the floor's channel removal with
-RANSAC at 0.85, a 0.5 Hz FIR high-pass and the line-noise band-stop, ASR with the owner's cutoff of 30
+The decomposition gets the same preprocessing on both inputs (the floor's own chain: ``clean_drifts``,
+the line-noise band-stop and RANSAC at 0.8 with ``max_broken_time`` 0.4, then ASR with the owner's cutoff of 30
 repairing, the share of samples it repairs measured, the average reference), and pAMICA runs with
 AMICA's convergence stops on and its sample rejection off (its schedule recorded). On the serving copy the product adds the browser's
 matrix, ``_servingunmixing.tsv``: the unmixing with the average reference over the kept channels and
@@ -27,8 +27,8 @@ only the two external hosts):
 * ASR repairs and nothing is cut; the share of samples it repairs (``asrBurstFraction``) follows
   eegprep's own rule for what a repair changed, and its spans are flagged rows of
   ``_badsegments.tsv`` and ``_samplemask.tsv``, the record, the summary and the table;
-* the floor runs with nemar-ica's 0.5 Hz FIR high-pass and RANSAC's 0.85, and the floor itself keeps
-  its own;
+* the floor runs with its own values (``clean_drifts``, RANSAC at 0.8 and 0.4), the values nemar-ica
+  states for its floor steps;
 * the rank: the decomposition keeps one component fewer than the kept channels, which is the
   numerical rank of its input after the average reference.
 """
@@ -456,7 +456,7 @@ def test_the_serving_copy_gets_the_full_chain(runs):
     preprocessing = block_of(run)["decomposition_input"]["preprocessing"]
     assert [(entry["step"], entry["function"]) for entry in preprocessing] == [
         ("flatline", "eegprep.clean_flatlines"),
-        ("drift", "eegprep.pop_eegfiltnew"),
+        ("drift", "eegprep.clean_drifts"),
         ("line_noise_50", "eegprep.pop_eegfiltnew"),
         ("bad_channels", "eegprep.clean_channels"),
         ("asr", "eegprep.clean_asr"),
@@ -833,10 +833,7 @@ def test_the_share_follows_eegpreps_rule_for_what_a_repair_changed(stand_in, no_
     loaded = source.load(STORE)
     with determinism.pinned_threads(1), command.quiet():
         result = floor.process(
-            loaded,
-            recipe_id=steps.RECIPE_ID,
-            recipe_version=steps.RECIPE_VERSION,
-            embedding=pipeline.FLOOR_EMBEDDING,
+            loaded, recipe_id=steps.RECIPE_ID, recipe_version=steps.RECIPE_VERSION
         )
         eeg = result.work
         repaired, _state = pipeline.asr_repair(eeg)
@@ -871,46 +868,35 @@ def test_the_share_follows_eegpreps_rule_for_what_a_repair_changed(stand_in, no_
 # ---- the floor's values ------------------------------------------------------------------------
 
 
-def test_the_floor_runs_with_a_half_hertz_fir_high_pass_and_ransac_at_085(runs):
+def test_the_floor_runs_with_its_own_drift_step_and_ransac_values(runs):
+    """nemar-ica 1.0.0-b3 starts from the floor as it is (the owner's option A): ``clean_drifts`` and
+    RANSAC at 0.8 with ``max_broken_time`` 0.4, the floor's own call, and its plan hash follows them."""
     run = runs[STORE]
     record = run.product.record
     drift = step_of(record, "drift")
-    assert drift["name"] == "eegprep.pop_eegfiltnew"
-    assert {key: drift["parameters"][key] for key in ("locutoff", "hicutoff", "revfilt")} == {
-        "locutoff": 0.5,
-        "hicutoff": None,
-        "revfilt": False,
-    }
-    # eegprep's own design at 250 Hz: a 0.5 Hz transition band, -6 dB at 0.25 Hz, order 1650
-    quality = drift["qualityMetrics"]
-    assert (quality["order"], quality["transitionHz"], quality["cutoffHz"]) == (1650, 0.5, [0.25])
+    assert drift["name"] == "eegprep.clean_drifts"
+    assert drift["parameters"] == {"transition": [0.25, 0.75], "attenuation": 80.0, "method": "fft"}
     written = json.loads(named(run.directory, "filters.json").read_text(encoding="utf-8"))
-    assert written["drift"]["function"] == "eegprep.pop_eegfiltnew"
-    assert written["drift"]["passbandHz"] == 0.5
-    assert written["drift"]["order"] == 1650
+    assert written["drift"]["function"] == "eegprep.clean_drifts"
+    assert written["drift"]["kernelSha256"] == drift["qualityMetrics"]["kernelSha256"]
     bad = step_of(record, "bad_channels")
-    assert bad["parameters"]["corr_threshold"] == 0.85
-    # legacy's clean_rawdata default and eegprep's clean_artifacts default (ChannelCriterionMaxBadTime)
-    assert bad["parameters"]["max_broken_time"] == 0.5
+    assert bad["parameters"]["corr_threshold"] == 0.8
+    assert bad["parameters"]["max_broken_time"] == 0.4
     stored = record["extensions"]["nemar"]["plan_hash"]
     changed = copy.deepcopy(plans.resolved_plan(record))
     (entry,) = [entry for entry in changed["steps"] if entry["step_id"] == "bad_channels"]
-    entry["parameters"]["max_broken_time"] = 0.4
+    entry["parameters"]["max_broken_time"] = 0.5
     assert plans.plan_hash(changed) != stored
 
 
-def test_the_floor_itself_keeps_its_own_high_pass_and_threshold():
+def test_nemar_ica_states_the_floors_own_steps():
     from nemar_process.nemar_floor import recipe as floor_recipe
 
-    floor_steps = {step.step_id: step for step in floor_recipe.dataset_steps()}
-    assert floor_steps["drift"].function == "eegprep.clean_drifts"
-    assert floor_steps["bad_channels"].parameters["corr_threshold"] == 0.8
-    assert floor_steps["bad_channels"].parameters["max_broken_time"] == 0.4
-    ica_steps = {step.step_id: step for step in RECIPE.dataset_steps()}
-    assert ica_steps["drift"].function == "eegprep.pop_eegfiltnew"
-    assert ica_steps["drift"].parameters["locutoff"] == 0.5
-    assert ica_steps["bad_channels"].parameters["corr_threshold"] == 0.85
-    assert ica_steps["bad_channels"].parameters["max_broken_time"] == 0.5
+    floor_steps = [
+        (step.step_id, step.function, step.parameters) for step in floor_recipe.dataset_steps()
+    ]
+    ica_steps = [(step.step_id, step.function, step.parameters) for step in RECIPE.dataset_steps()]
+    assert ica_steps[: len(floor_steps)] == floor_steps
 
 
 # ---- AMICA's convergence ------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 {
-  "comment": "The nemar-cli commit the live progress contract is copied from (ADR 0134, epic nemarOrg/nemar-cli#2324): the closed nemar.progress.v1 schema and the counting vectors, the plugin manifest schema and its vectors, the vendored neuroschema bundle and its view registry the recipes validate plugin outputs against (ADR 0137), the naming vectors of nemar-cli's port of common/naming.py, four of neuroschema's view vectors (the record checks, the preset checks, the view digest and the component activations) that the views writer's tests replay, and the three standalone contracts (the local launch specification, the recipe progress file and the results report). All are written in nemar-cli and copied here byte for byte. The commit is the head of nemar-cli's draft #2586 (card C5 preview: nemar-floor 1.0.0-b3 in the registry and vectors), on top of nemar-cli's dev branch, for the epic branch epic/floor-then-ica; it is re-pinned to the merged commit after that pull request merges. The neuroschema bundle is the 0.6.2 copy on nemar-cli's dev branch (the 0.6.1 re-vendor was nemar-cli #2439, issue #2411). Bump it deliberately: see docs/contracts.md. CI checks out exactly this commit; tests/contract/test_progress_drift.py compares against it.",
+  "comment": "The nemar-cli commit the live progress contract is copied from (ADR 0134, epic nemarOrg/nemar-cli#2324): the closed nemar.progress.v1 schema and the counting vectors, the plugin manifest schema and its vectors, the vendored neuroschema bundle and its view registry the recipes validate plugin outputs against (ADR 0137), the naming vectors of nemar-cli's port of common/naming.py, four of neuroschema's view vectors (the record checks, the preset checks, the view digest and the component activations) that the views writer's tests replay, and the three standalone contracts (the local launch specification, the recipe progress file and the results report). All are written in nemar-cli and copied here byte for byte. The commit is the head of nemar-cli's draft #2586 (card C5 preview: nemar-floor 1.0.0-b3 and, for card P2, nemar-ica 1.0.0-b3 in the registry and vectors), on top of nemar-cli's dev branch, for the epic branch epic/floor-then-ica; it is re-pinned to the merged commit after that pull request merges. The neuroschema bundle is the 0.6.2 copy on nemar-cli's dev branch (the 0.6.1 re-vendor was nemar-cli #2439, issue #2411). Bump it deliberately: see docs/contracts.md. CI checks out exactly this commit; tests/contract/test_progress_drift.py compares against it.",
   "repository": "nemarOrg/nemar-cli",
-  "ref": "73ed44046bbcd93cf9fe2e6e23b22e59e92fc6ac",
+  "ref": "b9e629ef97d9ab7f3f9403be38fc3586a744dea3",
   "schema": {
     "source": "shared/contract/compute-progress.schema.json",
     "copy": "launcher/schema/compute-progress.v1.json",
@@ -11,8 +11,8 @@
   "vectors": {
     "source": "shared/contract/compute-progress-vectors.json",
     "copy": "tests/contract/compute-progress-vectors.json",
-    "sha256": "bf63a46e8f54a7214640c868fd23b477b688dbfdd7143347f3d4edb8a2b24139",
-    "bytes": 20596
+    "sha256": "dedd99b52ce1147c9c8b3b84a7598a3774552b5916b1a8f9fcc85f42c7fc861a",
+    "bytes": 21611
   },
   "plugin_manifest": {
     "source": "shared/contract/plugin-manifest.schema.json",

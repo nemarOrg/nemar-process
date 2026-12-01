@@ -72,12 +72,16 @@ from nemar_process.common.params import jsonable
 from nemar_process.common.recipe import RecipeInfo, RecipeMetric, RecordingProduct, RunContext
 from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor.pipeline import FloorResult
-from nemar_process.nemar_ica import pipeline, steps, tally
+from nemar_process.nemar_ica import floor_source, pipeline, steps, tally
 from nemar_process.nemar_ica.options import Settings
 
 LABEL = naming.label(steps.RECIPE_ID)
 MATRIX_ENCODING = "text/%.17g"
 STATE_ENCODING = "application/json;canonical"
+# The keys of the record's ``ica`` block that ``_ica.json`` leaves out besides the width's: where the
+# floor came from (``floor_source.lineage``), so the recipe's files are the same whether the floor ran in
+# the job or was replayed from its stored decisions (gate I2).
+LINEAGE_FACTS = ("floor",)
 PERCENT_DECIMALS = 4
 PROBABILITY_DECIMALS = 6
 
@@ -428,13 +432,19 @@ def products(recording: Recording, fit: pipeline.Decomposition, block: Mapping[s
             "json",
             "ica",
             "What the run says of its decomposition: engine, settings, start, device",
-            # the block less the facts of the job's width, which only the record states, so this
-            # file and every digest over it are the same at every width (records.WIDTH_FACTS)
+            # the block less the facts of the job's width and the floor's lineage, which only the
+            # record states, so this file and every digest over it are the same at every width and
+            # whether the floor ran here or was replayed from its stored decisions
+            # (records.WIDTH_FACTS, LINEAGE_FACTS)
             lambda path: files.write_json(
                 path,
                 {
                     **stamp,
-                    **{k: v for k, v in block.items() if k not in records.WIDTH_FACTS},
+                    **{
+                        k: v
+                        for k, v in block.items()
+                        if k not in records.WIDTH_FACTS and k not in LINEAGE_FACTS
+                    },
                 },
             ),
         ),
@@ -949,6 +959,7 @@ def plugin_inputs(fit: pipeline.Decomposition, host: views.Host) -> dict[str, di
             "sphere": np.asarray(fit.eeg["icasphere"]),
             "icachansind": np.asarray(fit.eeg["icachansind"]),
         },
+        # the floor's own line frequency: on a replayed floor its table's (``FloorResult.line_hz``)
         "nemar-floor": {"line_hz": floor_outputs.line_frequency(fit.floor_result)},
     }
 
@@ -1077,6 +1088,7 @@ def write_product(
     profile: str,
     nemar_extra: Mapping[str, Any] | None = None,
     serving: serving_index.ServingIndex | None = None,
+    lineage: Mapping[str, Any] | None = None,
 ) -> RecordingProduct:
     """Write the recording's files and record into ``directory``; return what was written.
 
@@ -1126,6 +1138,13 @@ def write_product(
         None
         if serving is None or resolved is None
         else serving.facts(resolved, identity.dataset_id),
+    )
+    block["floor"] = (
+        dict(lineage)
+        if lineage is not None
+        else floor_source.lineage(
+            None, None, fit.floor_plan_hash, inputs, context.identity.image_digest
+        )
     )
     values = (
         block["rank"],
@@ -1196,6 +1215,7 @@ def produce(
     profile: str,
     nemar_extra: Mapping[str, Any] | None = None,
     serving: serving_index.ServingIndex | None = None,
+    stored: floor_source.StoredFloor | None = None,
 ) -> RecordingProduct:
     """Process a loaded recording and write its product: the recipe's ``run_recording`` after the
     input's own load (``recipe.py``); ``serving`` is the serving index a run of a dataset directory
@@ -1206,11 +1226,16 @@ def produce(
     move to the CPU an earlier recording made (``tally.begin``) and may make one during this
     recording's fit (``pipeline.process``). The recording says which device ran it and why, and is
     counted on that device only once its product is written.
+
+    ``stored`` is the stored floor the run was given (``--floor-decisions``): the recording's document
+    is taken from it (a recording it does not list ends ``floor_refused``, ``recording_absent``) and the
+    floor is replayed from it; without it the floor runs here.
     """
     settings = Settings.from_options(context.options)
+    document = None if stored is None else floor_source.document_for(stored, recording.path)
     resolution = tally.begin(device.resolve("cpu" if settings.native else settings.device))
     inputs = loaded.inputs
-    fit = pipeline.process(loaded, settings, resolution, recording.path)
+    fit = pipeline.process(loaded, settings, resolution, recording.path, floor_document=document)
     product = write_product(
         recording,
         context,
@@ -1220,6 +1245,9 @@ def produce(
         profile=profile,
         nemar_extra=nemar_extra,
         serving=serving,
+        lineage=floor_source.lineage(
+            stored, document, fit.floor_plan_hash, inputs, context.identity.image_digest
+        ),
     )
     tally.note(fit.resolution.device)
     return product

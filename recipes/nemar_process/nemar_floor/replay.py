@@ -1,7 +1,7 @@
 """The floor's working copy rebuilt from a loaded recording and its stored decisions (``decisions.py``).
 
 ``replay`` returns the ``FloorResult`` that ``pipeline.process`` returns on the same recording with
-the floor's own values (``steps.FLOOR``), without running the floor's searches: what the floor
+the floor's own values, without running the floor's searches: what the floor
 measured or detected is read from its decisions, and only what changes the samples is run again,
 by the same eegprep calls in the same order (docs/recipes.md, "The floor's decisions and replaying the floor"):
 
@@ -31,19 +31,18 @@ recipe that starts from the floor (nemar-ica, card P2) maps them explicitly, a `
 ``DecisionsError`` refuses to ``record_mismatch`` (docs/recipes.md). Raised inside an eegprep step's
 ``guarded`` block they would become that step's failure, so none is raised inside one.
 
-The bookkeeping of each step (its parameters, measurements and rules) repeats ``pipeline.process``'s
-on purpose: P0 leaves ``pipeline.py`` untouched. When the in-job path and the replay are unified
-(card P2), the two share the step helpers.
+The steps and their bookkeeping (parameters, measurements and rules) are ``pipeline.py``'s own
+functions, which ``pipeline.process`` runs too: the floor run here and the floor replayed are one
+function of the data, and only what the floor measured or detected comes from the decisions.
 """
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
-from eegprep import clean_drifts, clean_flatlines, pop_eegfiltnew, pop_select
+from eegprep import pop_select
 
 # eegprep's own mask update after a channel removal, the function clean_channels and
 # clean_channels_nolocs call (eegprep 0.5.0 at the commit tests/recipe_support.py pins). It is a
@@ -51,27 +50,13 @@ from eegprep import clean_drifts, clean_flatlines, pop_eegfiltnew, pop_select
 # (tests/recipes/test_floor_replay_identity.py), which compares the header it writes.
 from eegprep.plugins.clean_rawdata.private.channel_removal import update_clean_channel_mask
 
-from nemar_process.common import io, qc
 from nemar_process.common import plan as plans
-from nemar_process.common.capture import logged_warnings
-from nemar_process.common.determinism import canonical_json, rounded
-from nemar_process.common.errors import (
-    ALL_CHANNELS_FLAT,
-    INTERNAL_ERROR,
-    NO_SIGNAL_CHANNELS,
-    RecordingError,
-    RecordingSkipped,
-    guarded,
-)
+from nemar_process.common import qc
+from nemar_process.common.determinism import canonical_json
+from nemar_process.common.errors import INTERNAL_ERROR, RecordingError, RecordingSkipped
 from nemar_process.common.io import Loaded
-from nemar_process.nemar_floor import decisions, outputs, steps
-from nemar_process.nemar_floor.pipeline import (
-    Branch,
-    FloorResult,
-    channel_mask,
-    judged_by,
-    names_where,
-)
+from nemar_process.nemar_floor import decisions, outputs, pipeline, steps
+from nemar_process.nemar_floor.pipeline import Branch, FloorResult
 
 
 class ReplayMismatch(Exception):
@@ -145,10 +130,12 @@ def replay(
 ) -> FloorResult:
     """The floor's result on ``loaded`` rebuilt from its decisions. Consumes ``loaded.eeg``.
 
-    The floor's own values are replayed (``steps.FLOOR``), never an embedding's: decisions made with
-    other values are refused. ``recipe_id`` and ``recipe_version`` are ``process``'s and name the
-    plan (a recipe that starts from the floor names it as its own); its floor part, named as the
-    decisions' recipe, must hash to the decisions' plan hash (``Plan.hash_as``).
+    The steps are ``pipeline.process``'s own functions (``open_recording``, ``flatline``, ``drift``,
+    ``band_stops``, ``bad_channels``, ``judged``, ``windows_step``, ``qc_step``, ``filters_of``), each
+    given what the floor decided in place of what it measured. ``recipe_id`` and ``recipe_version``
+    are ``process``'s and name the plan (a recipe that starts from the floor names it as its own); its
+    floor part, named as the decisions' recipe, must hash to the decisions' plan hash
+    (``Plan.hash_as``).
     """
     decisions.verify(document)
     row = document["row"]
@@ -162,217 +149,70 @@ def replay(
     filters_stored = document["filters"]
     line_stored = filters_stored["lineNoise"]
     recipe = plans.Plan(recipe_id, recipe_version)
-    eeg = loaded.take()
+    power_line_hz_declared = loaded.power_line_hz_declared
 
-    # 1 load
-    with guarded("load"):
-        n_input = int(eeg["nbchan"])
-        srate = float(eeg["srate"])
-        duration = int(eeg["pnts"]) / srate
-        all_names, all_types = io.channel_labels(eeg), io.channel_types(eeg)
-        recipe.add_step(
-            "load",
-            loaded.function,
-            loaded.parameters,
-            description=steps.DESCRIPTIONS["load"],
-            quality={
-                "nChannels": n_input,
-                "nSamples": int(eeg["pnts"]),
-                "samplingRateHz": rounded(srate, 6),
-                "durationS": rounded(duration, 6),
-                "dtype": str(eeg["data"].dtype),
-                "etcNormalized": loaded.etc_normalized,
-                "etcKeysDropped": loaded.etc_keys_dropped,
-                "nChannelsWithLocations": loaded.n_channels_with_locations,
-                "locationSource": loaded.location_source,
-                "powerLineHzDeclared": loaded.power_line_hz_declared,
-            },
-        )
-    table_names = [row["name"] for row in document["channels"]]
-    if table_names != all_names:
+    # 1 load and 2 signal channels, as the floor runs them
+    opened = pipeline.open_recording(recipe, loaded)
+    if [row["name"] for row in document["channels"]] != opened.all_names:
         raise ReplayMismatch("load", "channel_names")
-
-    # 2 signal channels
-    with guarded("signal_channels"):
-        indices = io.signal_channel_indices(eeg)
-        if not indices:
-            raise RecordingSkipped(NO_SIGNAL_CHANNELS)
-        if len(indices) == n_input:
-            recipe.add_skip("signal_channels", steps.SELECT_FUNCTION, "all_channels_are_signal")
-            work = eeg
-        else:
-            work = pop_select(eeg, channel=indices)
-            recipe.add_step(
-                "signal_channels",
-                steps.SELECT_FUNCTION,
-                {"channel_types": steps.SIGNAL_CHANNEL_TYPES},
-                description=steps.DESCRIPTIONS["signal_channels"],
-                quality={
-                    "nInputChannels": n_input,
-                    "nSignalChannels": len(indices),
-                    "excludedChannels": [n for i, n in enumerate(all_names) if i not in indices],
-                },
-            )
-            recipe.add_rule("signal-channels-typed")
-        signal_names = [all_names[i] for i in indices]
-        n_signal = len(signal_names)
-    del eeg
-    table = _table_masks(document, indices)
+    srate, signal_names = opened.srate, opened.signal_names
+    table = _table_masks(document, opened.indices)
 
     # 3 flatline, run again: its removal changes the copy, and it must remove the table's flat channels
-    with guarded("flatline"):
-        with logged_warnings(steps.FLATLINE_LOGGER) as notices:
-            work = clean_flatlines(work, **steps.FLATLINE_CALL)
-        kept_after_flatline = channel_mask(work, n_signal, "flatline")
-        if notices and kept_after_flatline.all():
-            raise RecordingError(ALL_CHANNELS_FLAT, "flatline")
-        flat = names_where(signal_names, ~kept_after_flatline)
-        recipe.add_step(
-            "flatline",
-            steps.FLATLINE_FUNCTION,
-            steps.FLATLINE_CALL,
-            description=steps.DESCRIPTIONS["flatline"],
-            quality={"nRemoved": len(flat), "removedChannels": flat},
-        )
+    work, kept_after_flatline = pipeline.flatline(recipe, opened.work, signal_names)
     if not np.array_equal(~kept_after_flatline, table["flat"]):
         raise ReplayMismatch("flatline", "flat_channels")
 
     # 4 drift, run again and held to the stored filter
-    with guarded("drift"):
-        work = clean_drifts(work, **steps.DRIFT_CALL)
-        kernel = np.asarray(work["etc"]["clean_drifts_kernel"], dtype="<f8")
-        kernel_sha256 = hashlib.sha256(kernel.tobytes()).hexdigest()
-        drift_filter: dict[str, Any] = {
-            "function": steps.DRIFT_FUNCTION,
-            "transitionHz": list(steps.DRIFT_CALL["transition"]),
-            "attenuationDb": steps.DRIFT_CALL["attenuation"],
-            "method": steps.DRIFT_CALL["method"],
-            "zeroPhase": True,
-            "kernelLength": int(kernel.size),
-            "kernelSha256": kernel_sha256,
-        }
-        recipe.add_step(
-            "drift",
-            steps.DRIFT_FUNCTION,
-            dict(steps.DRIFT_CALL),
-            description=steps.DESCRIPTIONS["drift"],
-            quality={"kernelLength": int(kernel.size), "kernelSha256": kernel_sha256},
-        )
+    work, drift_filter = pipeline.drift(recipe, work)
     if not _same(drift_filter, filters_stored["drift"]):
         raise ReplayMismatch("drift", "kernel")
 
     # 5 line noise: the measurement is read, not made
     line_before = _line_excess(line_stored["beforeDb"])
-    measure = recipe.add_step(
-        "line_noise_measure",
-        steps.MEASURE_FUNCTION,
-        qc.line_noise_parameters(),
-        description=steps.DESCRIPTIONS["line_noise_measure"],
-    )
+    measure = pipeline.measure_step(recipe)
 
     # 6 the band-stops _filters.json lists, in its order (ascending, as the floor applies them)
     listed = [int(entry["frequencyHz"]) for entry in line_stored["filters"]]
     if listed != sorted(set(listed)) or not set(listed) <= set(qc.LINE_FREQUENCIES):
         raise ReplayMismatch("line_noise_measure", "band_stops")
-    removed_hz: list[int] = []
-    band_stops: list[dict[str, Any]] = []
+    skips: dict[int, str | None] = {}
     for frequency in qc.LINE_FREQUENCIES:
         step_id = "line_noise_{}".format(frequency)
         # what the stored excess decides exactly: a frequency it could not measure (None) has no
         # band-stop and is skipped as not measurable; no threshold is applied to the rounded values
         measurable = line_before[frequency] is not None
-        if frequency not in listed:
-            skip = stored_skips.get(step_id)
-            expected = "below_threshold" if measurable else "frequency_not_measurable"
-            if skip is None or skip["reason"] != expected:
-                raise ReplayMismatch(step_id, "skip")
-            recipe.add_skip(step_id, steps.BAND_STOP_FUNCTION, skip["reason"])
+        if frequency in listed:
+            if not measurable:
+                raise ReplayMismatch(step_id, "band_stop")
+            skips[frequency] = None
             continue
-        if not measurable:
-            raise ReplayMismatch(step_id, "band_stop")
-        with guarded(step_id):
-            work = pop_eegfiltnew(work, **steps.band_stop_call(frequency))
-            design = plans.recorded_band_stop(srate, frequency)
-            recipe.add_step(
-                step_id,
-                steps.BAND_STOP_FUNCTION,
-                steps.band_stop_parameters(frequency),
-                description=steps.DESCRIPTIONS[step_id],
-                quality={"frequencyHz": frequency, **design},
-            )
-            recipe.add_rule("line-noise-{}".format(frequency))
-        removed_hz.append(frequency)
-        band_stops.append({"frequencyHz": frequency, **design})
+        skip = stored_skips.get(step_id)
+        expected = "below_threshold" if measurable else "frequency_not_measurable"
+        if skip is None or skip["reason"] != expected:
+            raise ReplayMismatch(step_id, "skip")
+        skips[frequency] = expected
+    work, removed_hz, stops = pipeline.band_stops(recipe, work, srate, skips)
     line_after = _line_excess(line_stored["afterDb"])
-    measure.quality = {
-        "beforeDb": {str(f): rounded(v, 3) for f, v in line_before.items()},
-        "afterDb": {str(f): rounded(v, 3) for f, v in line_after.items()},
-        "remeasured": bool(removed_hz),
-        "removedHz": removed_hz,
-    }
+    pipeline.measured(measure, line_before, line_after, removed_hz)
 
     # 7 bad channels: the guard and the rules decide the branch as before; the table decides what goes
-    short = duration < steps.SHORT_RECORDING_S
-    if short:
-        recipe.add_rule("short-recording")
-    entering = int(work["nbchan"])
-    branch: Branch | None = None
-    located: tuple[bool, ...] = ()
-    function, parameters = "", {}
     removed = table["bad"][kept_after_flatline]
-    if short:
-        recipe.add_skip("bad_channels", steps.RANSAC_FUNCTION, "too_short")
-    elif entering < steps.FEW_CHANNELS:
-        recipe.add_rule("few-channels")
-        recipe.add_skip("bad_channels", steps.RANSAC_FUNCTION, "few_channels")
-    else:
-        with guarded("bad_channels"):
-            guard = qc.location_guard(work["chanlocs"])
-            located = guard.located
-            if len(located) != entering:
-                raise RecordingError(INTERNAL_ERROR, "bad_channels", "channel_mask_inconsistent")
-            if guard.usable:
-                branch = "ransac"
-                recipe.add_rule("locations-usable")
-                work = remove_channels(qc.unlocated_cleared(work, located), removed)
-                function, parameters = steps.RANSAC_FUNCTION, steps.ransac_parameters()
-            elif srate > steps.MIN_NOLOCS_SRATE_HZ:
-                branch = "nolocs"
-                work = remove_channels(work, removed)
-                function, parameters = steps.NOLOCS_FUNCTION, steps.nolocs_parameters()
-            else:
-                recipe.add_skip("bad_channels", steps.NOLOCS_FUNCTION, "sampling_rate_too_low")
+
+    def stored_removal(_branch: Branch, copy: dict[str, Any], _entering: int) -> dict[str, Any]:
+        return remove_channels(copy, removed)
+
+    work, branch, located = pipeline.bad_channels(
+        recipe, work, srate, opened.duration, stored_removal
+    )
     stored_branch = stored_steps.get("bad_channels", {}).get("quality", {}).get("branch")
     if branch != stored_branch:
         raise ReplayMismatch("bad_channels", "branch")
     if branch is None and removed.any():
         raise ReplayMismatch("bad_channels", "bad_channels")
-    with guarded("bad_channels"):
-        kept_final = (
-            channel_mask(work, n_signal, "bad_channels")
-            if branch is not None
-            else kept_after_flatline
-        )
-        noise_only, not_assessed = judged_by(kept_after_flatline, branch, located, srate)
-        if branch is not None:
-            gone = names_where(signal_names, kept_after_flatline & ~kept_final)
-            quality: dict[str, Any] = {
-                "branch": branch,
-                "nUsableLocations": sum(located),
-                "nRemoved": len(gone),
-                "removedChannels": gone,
-                "noiseOnlyChannels": names_where(signal_names, noise_only),
-                "notAssessedChannels": names_where(signal_names, not_assessed),
-            }
-            if branch == "ransac":
-                quality["noiseCriterionApplied"] = srate > steps.NOISE_CRITERION_SRATE_HZ
-            recipe.add_step(
-                "bad_channels",
-                function,
-                parameters,
-                description=steps.DESCRIPTIONS["bad_channels"],
-                quality=quality,
-            )
+    kept_final, noise_only, not_assessed = pipeline.judged(
+        recipe, work, signal_names, kept_after_flatline, branch, located, srate
+    )
     if not np.array_equal(~kept_final, table["bad"]):
         raise ReplayMismatch("bad_channels", "bad_channels")
     if not np.array_equal(noise_only, table["noise_only"]):
@@ -383,7 +223,7 @@ def replay(
     # 8 bad windows: the stored mask, on the grid the floor read
     sample_mask: np.ndarray | None = None
     windows = document["bad_windows"]
-    if short:
+    if opened.duration < steps.SHORT_RECORDING_S:
         recipe.add_skip("bad_windows", steps.WINDOWS_FUNCTION, "too_short")
         if windows is not None:
             raise ReplayMismatch("bad_windows", "sample_mask")
@@ -392,55 +232,22 @@ def replay(
         if windows is None or n_samples != int(work["pnts"]):
             raise ReplayMismatch("bad_windows", "sample_mask")
         sample_mask = _sample_mask(windows, n_samples)
-        counts = qc.sample_counts(sample_mask)
-        recipe.add_step(
-            "bad_windows",
-            steps.WINDOWS_FUNCTION,
-            steps.windows_parameters(),
-            description=steps.DESCRIPTIONS["bad_windows"],
-            quality={
-                "nSegments": counts["nBadSegments"],
-                "nSamplesRemoved": counts["nBad"],
-                "percentGoodSamples": counts["percentGood"],
-            },
-        )
+        pipeline.windows_step(recipe, sample_mask)
 
     # 9 qc: the stored metrics
     metrics = dict(document["metrics"])
-    recipe.add_step(
-        "qc",
-        steps.QC_FUNCTION,
-        steps.qc_parameters(),
-        description=steps.DESCRIPTIONS["qc"],
-        quality={
-            "percentGoodChannels": metrics["channels"]["percentGood"],
-            "percentGoodSamples": None
-            if metrics["samples"] is None
-            else metrics["samples"]["percentGood"],
-        },
-    )
+    pipeline.qc_step(recipe, metrics)
 
-    filters = {
-        "drift": drift_filter,
-        "lineNoise": {
-            "thresholdDb": qc.LINE_THRESHOLD_DB,
-            "candidatesHz": list(qc.LINE_FREQUENCIES),
-            "powerLineHzDeclared": loaded.power_line_hz_declared,
-            "beforeDb": measure.quality["beforeDb"],
-            "afterDb": measure.quality["afterDb"],
-            "remeasured": bool(removed_hz),
-            "filters": band_stops,
-        },
-    }
+    filters = pipeline.filters_of(drift_filter, power_line_hz_declared, measure, removed_hz, stops)
     if not _same(filters, filters_stored):
         raise ReplayMismatch("line_noise_measure", "filters")
     _hold_plan(recipe, document)
     result = FloorResult(
         plan=recipe,
         work=work,
-        all_names=all_names,
-        all_types=all_types,
-        signal_indices=indices,
+        all_names=opened.all_names,
+        all_types=opened.all_types,
+        signal_indices=opened.indices,
         signal_names=signal_names,
         kept_after_flatline=kept_after_flatline,
         kept_final=kept_final,
@@ -450,19 +257,20 @@ def replay(
         sample_mask=sample_mask,
         metrics=metrics,
         filters=filters,
-        duration_s=duration,
+        duration_s=opened.duration,
         srate_hz=srate,
-        n_input=n_input,
+        n_input=opened.n_input,
         line_before=line_before,
         line_after=line_after,
     )
     # The excess is stored to three decimals, so the larger of the two can tie where the floor's did
     # not: on such a tie the row's line frequency decides, and only stored values that do not tie and
-    # still name another frequency than the row are refused. On a tie ``outputs.line_frequency`` of
-    # this result names 50 Hz whatever the row says, so a writer that starts from the floor takes
-    # ``line_hz`` from the row (card P2).
+    # still name another frequency than the row are refused. The result then names the row's
+    # frequency (``FloorResult.line_hz``), so every writer that reads it (``outputs.line_frequency``,
+    # ``outputs.metric_values``) says what the floor said.
     if outputs.line_frequency(result) != row["line_hz"] and not _tied(line_before, row["line_hz"]):
         raise ReplayMismatch("line_noise_measure", "line_hz")
+    result.line_hz = row["line_hz"]
     return result
 
 

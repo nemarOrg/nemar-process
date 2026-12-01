@@ -1,5 +1,5 @@
 {
-  "description": "nemar-ica 1.0.0-b2: dataset-level record of the decompositions (aggregates and per-recording summary table).",
+  "description": "nemar-ica 1.0.0-b3: dataset-level record of the decompositions (aggregates and per-recording summary table).",
   "extensions": {
     "nemar": {
       "counts": {
@@ -30,7 +30,7 @@
         "onnxruntime": "1.32.0",
         "package": "eegprep",
         "pamica": "0.4.0",
-        "python": "3.12.13",
+        "python": "3.12.16",
         "scipy": "1.18.1",
         "threadpools": [
           {
@@ -44,6 +44,13 @@
         "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
       },
       "fallbacks": [],
+      "floor": {
+        "recipe": {
+          "id": "nemar-floor",
+          "version": "1.0.0-b3"
+        },
+        "source": "in_job"
+      },
       "gpu_contention_mib": 256,
       "ica_run": {
         "device_requested": "cpu",
@@ -66,17 +73,17 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:484a4e14ee568965f8ea642d2a8cdd42331b65bbf2c5db3448ce1d18cdabc3e1": 1
+        "sha256:1f2898e1c337fad94f230945da34dbba8433a5a910b4b1c196adfcb15f9f48ae": 1
       },
       "process": {
         "build": "source",
         "commit": null,
-        "version": "0.1.4-dev4"
+        "version": "0.1.6-dev3"
       },
       "profile": "dataset",
       "recipe": {
         "id": "nemar-ica",
-        "version": "1.0.0-b2"
+        "version": "1.0.0-b3"
       },
       "recordings": [
         [
@@ -90,24 +97,24 @@
           19,
           282.0,
           200.0,
-          "sha256:484a4e14ee568965f8ea642d2a8cdd42331b65bbf2c5db3448ce1d18cdabc3e1",
+          "sha256:1f2898e1c337fad94f230945da34dbba8433a5a910b4b1c196adfcb15f9f48ae",
           "pamica-torch",
           18,
           5,
           "max_iter",
           "false",
-          -2.74499,
+          -2.662347,
           "cpu",
           "requested",
           "false",
-          0.294025,
+          0.240089,
           90.4762,
-          40.7872,
+          49.4043,
           7.48,
-          44.4444,
-          0.0222,
+          50.0,
+          0.019334,
           "line_noise_50:below_threshold,line_noise_60:below_threshold",
-          "9a77c9ad5b35800b2dafc35d280840d2af4ae905b7bf33109dc91d47de28995a"
+          "5ec8f27acc2af9c53477eae252ff90397060c157ce45cc8299b9bfb3ff976ee5"
         ]
       ],
       "recordings_table": {
@@ -144,20 +151,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "17d90e0ac7c1ef8212c13952d1c41a6d5462056662cd8cf9e56d668c0ef32708",
+        "sha256": "e9bdf73f9918942f46aade4c061ba0649a2e266fb26472e771c18e31aded4eb4",
         "size": 728
       },
       "report": {
         "discovered_count": 1,
-        "engine_version": "nemar-ica@1.0.0-b2/eegprep==0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "engine_version": "nemar-ica@1.0.0-b3/eegprep==0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-11-28T22:57:47Z",
+        "finished_utc": "2026-12-01T11:58:36Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-11-28T22:57:43Z",
+        "started_utc": "2026-12-01T11:58:33Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -168,10 +175,10 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-11-28T22:57:47Z",
+    "executionDate": "2026-12-01T11:58:36Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
-    "version": "1.0.0-b2"
+    "version": "1.0.0-b3"
   },
   "processingSteps": [
     {
@@ -300,7 +307,7 @@
           "stepId": "flatline"
         }
       ],
-      "name": "eegprep.pop_eegfiltnew",
+      "name": "eegprep.clean_drifts",
       "outputTargets": [
         {
           "description": "Annotations of every recording (see the recordings table)",
@@ -309,23 +316,19 @@
         }
       ],
       "parameters": {
-        "channels": null,
-        "chantype": null,
-        "filtorder": null,
-        "gui": false,
-        "hicutoff": null,
-        "locutoff": 0.5,
-        "minphase": false,
-        "plotfreqz": false,
-        "revfilt": false,
-        "usefftfilt": false
+        "attenuation": 80.0,
+        "method": "fft",
+        "transition": [
+          0.25,
+          0.75
+        ]
       },
       "qualityMetrics": {
         "recordingsSucceeded": 1,
         "recordingsWithStepSkipped": {}
       },
       "software": {
-        "functionCall": "eegprep.pop_eegfiltnew",
+        "functionCall": "eegprep.clean_drifts",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
         "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
@@ -503,8 +506,8 @@
         }
       ],
       "parameters": {
-        "corr_threshold": 0.85,
-        "max_broken_time": 0.5,
+        "corr_threshold": 0.8,
+        "max_broken_time": 0.4,
         "noise_threshold": 4.0,
         "num_samples": 50,
         "rng_seed": 5489,
@@ -821,9 +824,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 0.294025,
-      "median": 0.294025,
-      "min": 0.294025,
+      "max": 0.240089,
+      "median": 0.240089,
+      "min": 0.240089,
       "n": 1,
       "unit": "fraction"
     },
@@ -955,9 +958,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 0.0222,
-      "median": 0.0222,
-      "min": 0.0222,
+      "max": 0.019334,
+      "median": 0.019334,
+      "min": 0.019334,
       "n": 1,
       "unit": "nat"
     },
@@ -969,8 +972,8 @@
           0,
           0,
           0,
-          1,
           0,
+          1,
           0,
           0,
           0,
@@ -993,9 +996,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 44.4444,
-      "median": 44.4444,
-      "min": 44.4444,
+      "max": 50.0,
+      "median": 50.0,
+      "min": 50.0,
       "n": 1,
       "unit": "%"
     },
@@ -1069,9 +1072,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 40.7872,
-      "median": 40.7872,
-      "min": 40.7872,
+      "max": 49.4043,
+      "median": 49.4043,
+      "min": 49.4043,
       "n": 1,
       "unit": "%"
     },

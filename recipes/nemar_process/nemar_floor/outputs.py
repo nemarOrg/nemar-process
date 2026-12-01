@@ -157,11 +157,17 @@ def mask_grid(result: FloorResult, profile: str) -> dict[str, Any]:
 
 
 def _strongest_line(result: FloorResult) -> tuple[int | None, float | None, float | None]:
-    """The frequency with the larger excess before (ties go to 50), with its before and after."""
+    """The frequency with the larger excess before (ties go to 50), with its before and after. A result
+    replayed from stored decisions names the floor's own frequency (``FloorResult.line_hz``): its excess
+    is rounded, and a tie there is one the floor's unrounded values broke."""
     measured = {f: v for f, v in result.line_before.items() if v is not None}
     if not measured:
         return None, None, None
-    best = max(sorted(measured), key=lambda f: measured[f])
+    best = (
+        result.line_hz
+        if result.line_hz is not None
+        else max(sorted(measured), key=lambda f: measured[f])
+    )
     return best, measured[best], result.line_after.get(best)
 
 

@@ -138,7 +138,7 @@ def test_an_ic_maps_view_is_the_mixing_matrix_on_the_layout_with_the_components_
         "nemar.sensor-field",
         1,
     )
-    assert declaration["source"] == {"recipe": {"name": "nemar-ica", "version": "1.0.0-b2"}}
+    assert declaration["source"] == {"recipe": {"name": "nemar-ica", "version": "1.0.0-b3"}}
     assert "parameters" not in declaration  # version 1 takes none
     values, placed, table = declaration["data"]
     assert [entry["role"] for entry in declaration["data"]] == ["values", "layout", "components"]
@@ -379,7 +379,7 @@ def test_an_activation_matrix_over_the_caps_is_skipped_as_too_large():
     with pytest.raises(views.ViewRefused) as refused:
         activity(matrix=matrix)
     assert refused.value.word == "cap_exceeded"
-    found = views.ViewSet("nemar-ica", "1.0.0-b2")
+    found = views.ViewSet("nemar-ica", "1.0.0-b3")
     found.add_recipe_view("icactivity", "nemar.ic-activity", lambda: activity(matrix=matrix))
     assert found.skipped == [
         {"key": "icactivity", "kind": "nemar.ic-activity", "reason": "cap_exceeded"}

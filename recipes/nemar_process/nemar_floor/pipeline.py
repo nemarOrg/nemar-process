@@ -14,6 +14,7 @@ steps differ: sccn/eegprep#541).
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -77,6 +78,10 @@ class FloorResult:
     n_input: int
     line_before: dict[int, float | None]
     line_after: dict[int, float | None]
+    # the line frequency the floor named in its table (``line_hz``) when the result was replayed from its
+    # stored decisions, whose excess is rounded and can tie where the floor's did not; None when the
+    # floor ran here, and the frequency is read from ``line_before`` (``outputs.line_frequency``)
+    line_hz: int | None = None
 
 
 def channel_mask(work: dict[str, Any], n_signal: int, step_id: str) -> np.ndarray:
@@ -118,27 +123,31 @@ def names_where(names: list[str], mask: np.ndarray) -> list[str]:
     return [name for name, flag in zip(names, mask, strict=True) if flag]
 
 
-def process(
-    loaded: Loaded,
-    *,
-    recipe_id: str = steps.RECIPE_ID,
-    recipe_version: str = steps.RECIPE_VERSION,
-    embedding: steps.Embedding = steps.FLOOR,
-) -> FloorResult:
-    """Run the floor on a loaded recording. Consumes ``loaded.eeg``.
+@dataclass
+class Opened:
+    """A recording after the first two steps: the working copy of its signal channels, and what the
+    load step read of the file."""
 
-    A recipe that embeds the floor passes its own ``recipe_id`` and ``recipe_version``, which name
-    the plan; the steps are the floor's either way, and their parameters are the floor's but for
-    what the ``embedding`` sets in their place (the drift step's high-pass, RANSAC's correlation
-    threshold: ``steps.Embedding``).
+    work: dict[str, Any]
+    n_input: int
+    srate: float
+    duration: float
+    all_names: list[str]
+    all_types: list[str | None]
+    indices: list[int]
+    signal_names: list[str]
 
-    Every step, the bookkeeping that records it included, runs inside ``guarded(step)``: whatever
-    it raises is that step's failure, with the step named, and never an anonymous internal error.
-    """
-    recipe = plans.Plan(recipe_id, recipe_version)
+
+# The steps below are the floor's, each with the bookkeeping that records it. ``process`` runs them on
+# a recording; ``replay.replay`` runs the same functions on the same recording with what the floor
+# decided read from its stored decisions in place of what it measured, so the two are one function of
+# the data (docs/recipes.md, "The floor's decisions and replaying the floor").
+
+
+def open_recording(recipe: plans.Plan, loaded: Loaded) -> Opened:
+    """Steps 1 and 2: the load as the loader reported it, then the signal channels (the raw copy is
+    dropped at once). Consumes ``loaded.eeg``."""
     eeg = loaded.take()  # the floor owns it from here; the raw copy is not kept
-
-    # 1 load (done by the loader; recorded here with what it reported)
     with guarded("load"):
         n_input = int(eeg["nbchan"])
         srate = float(eeg["srate"])
@@ -162,8 +171,6 @@ def process(
                 "powerLineHzDeclared": loaded.power_line_hz_declared,
             },
         )
-
-    # 2 signal channels
     with guarded("signal_channels"):
         indices = io.signal_channel_indices(eeg)
         if not indices:
@@ -186,20 +193,24 @@ def process(
             )
             recipe.add_rule("signal-channels-typed")
         signal_names = [all_names[i] for i in indices]
-        n_signal = len(signal_names)
     del eeg
+    return Opened(work, n_input, srate, duration, all_names, all_types, indices, signal_names)
 
-    # 3 flatline, on the unfiltered copy
+
+def flatline(
+    recipe: plans.Plan, work: dict[str, Any], signal_names: list[str]
+) -> tuple[dict[str, Any], np.ndarray]:
+    """Step 3, on the unfiltered copy: the copy without its flat channels, and the keep vector."""
     with guarded("flatline"):
         with logged_warnings(steps.FLATLINE_LOGGER) as notices:
             work = clean_flatlines(work, **steps.FLATLINE_CALL)
-        kept_after_flatline = channel_mask(work, n_signal, "flatline")
-        if notices and kept_after_flatline.all():
+        kept = channel_mask(work, len(signal_names), "flatline")
+        if notices and kept.all():
             # every channel has a flat portion: eegprep refused to remove any, and a floor that went
             # on would call them all good. The cost is that a pause every channel shares fails the
             # recording.
             raise RecordingError(ALL_CHANNELS_FLAT, "flatline")
-        flat = names_where(signal_names, ~kept_after_flatline)
+        flat = names_where(signal_names, ~kept)
         recipe.add_step(
             "flatline",
             steps.FLATLINE_FUNCTION,
@@ -207,95 +218,114 @@ def process(
             description=steps.DESCRIPTIONS["flatline"],
             quality={"nRemoved": len(flat), "removedChannels": flat},
         )
+    return work, kept
 
-    # 4 drift: the floor's clean_drifts, or the embedding's FIR high-pass
+
+def drift(recipe: plans.Plan, work: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Step 4: ``clean_drifts``; the filtered copy and the drift entry of ``_filters.json``."""
     with guarded("drift"):
-        drift_function, drift_parameters = steps.drift_step(embedding)
-        if embedding.highpass_hz is None:
-            work = clean_drifts(work, **steps.DRIFT_CALL)
-            kernel = np.asarray(work["etc"]["clean_drifts_kernel"], dtype="<f8")
-            kernel_sha256 = hashlib.sha256(kernel.tobytes()).hexdigest()
-            drift_quality: dict[str, Any] = {
-                "kernelLength": int(kernel.size),
-                "kernelSha256": kernel_sha256,
-            }
-            drift_filter: dict[str, Any] = {
-                "function": steps.DRIFT_FUNCTION,
-                "transitionHz": list(steps.DRIFT_CALL["transition"]),
-                "attenuationDb": steps.DRIFT_CALL["attenuation"],
-                "method": steps.DRIFT_CALL["method"],
-                "zeroPhase": True,
-                "kernelLength": int(kernel.size),
-                "kernelSha256": kernel_sha256,
-            }
-        else:
-            work = pop_eegfiltnew(work, **steps.highpass_call(embedding.highpass_hz))
-            design = plans.recorded_highpass(srate, embedding.highpass_hz)
-            drift_quality = dict(design)
-            drift_filter = {
-                "function": steps.HIGHPASS_FUNCTION,
-                "passbandHz": embedding.highpass_hz,
-                "zeroPhase": True,
-                **design,
-            }
+        work = clean_drifts(work, **steps.DRIFT_CALL)
+        kernel = np.asarray(work["etc"]["clean_drifts_kernel"], dtype="<f8")
+        kernel_sha256 = hashlib.sha256(kernel.tobytes()).hexdigest()
+        drift_filter: dict[str, Any] = {
+            "function": steps.DRIFT_FUNCTION,
+            "transitionHz": list(steps.DRIFT_CALL["transition"]),
+            "attenuationDb": steps.DRIFT_CALL["attenuation"],
+            "method": steps.DRIFT_CALL["method"],
+            "zeroPhase": True,
+            "kernelLength": int(kernel.size),
+            "kernelSha256": kernel_sha256,
+        }
         recipe.add_step(
             "drift",
-            drift_function,
-            drift_parameters,
+            steps.DRIFT_FUNCTION,
+            dict(steps.DRIFT_CALL),
             description=steps.DESCRIPTIONS["drift"],
-            quality=drift_quality,
+            quality={"kernelLength": int(kernel.size), "kernelSha256": kernel_sha256},
         )
+    return work, drift_filter
 
-    # 5 line noise: measure
-    with guarded("line_noise_measure"):
-        line_before = qc.line_noise_excess(work)
-        measure = recipe.add_step(
-            "line_noise_measure",
-            steps.MEASURE_FUNCTION,
-            qc.line_noise_parameters(),
-            description=steps.DESCRIPTIONS["line_noise_measure"],
-        )
 
-    # 6 line noise: a band-stop for each frequency that reaches the threshold, ascending
-    removed_hz: list[int] = []
-    band_stops: list[dict[str, Any]] = []
+def measure_step(recipe: plans.Plan) -> plans.PlanStep:
+    """Step 5's entry in the plan; its measurements are set once the band-stops ran (``measured``)."""
+    return recipe.add_step(
+        "line_noise_measure",
+        steps.MEASURE_FUNCTION,
+        qc.line_noise_parameters(),
+        description=steps.DESCRIPTIONS["line_noise_measure"],
+    )
+
+
+def band_stop_skips(line_before: dict[int, float | None]) -> dict[int, str | None]:
+    """What the measured excess decides for each line frequency: None for a band-stop, else the
+    reason its step is skipped."""
+    decided: dict[int, str | None] = {}
     for frequency in qc.LINE_FREQUENCIES:
-        step_id = "line_noise_{}".format(frequency)
         excess = line_before[frequency]
         if excess is None:
-            recipe.add_skip(step_id, steps.BAND_STOP_FUNCTION, "frequency_not_measurable")
+            decided[frequency] = "frequency_not_measurable"
         elif excess < qc.LINE_THRESHOLD_DB:
-            recipe.add_skip(step_id, steps.BAND_STOP_FUNCTION, "below_threshold")
+            decided[frequency] = "below_threshold"
         else:
-            with guarded(step_id):
-                work = pop_eegfiltnew(work, **steps.band_stop_call(frequency))
-                design = plans.recorded_band_stop(srate, frequency)
-                recipe.add_step(
-                    step_id,
-                    steps.BAND_STOP_FUNCTION,
-                    steps.band_stop_parameters(frequency),
-                    description=steps.DESCRIPTIONS[step_id],
-                    quality={"frequencyHz": frequency, **design},
-                )
-                recipe.add_rule("line-noise-{}".format(frequency))
-            removed_hz.append(frequency)
-            band_stops.append({"frequencyHz": frequency, **design})
-    with guarded("line_noise_measure"):
-        line_after = qc.line_noise_excess(work) if removed_hz else dict(line_before)
-        measure.quality = {
-            "beforeDb": {str(f): rounded(v, 3) for f, v in line_before.items()},
-            "afterDb": {str(f): rounded(v, 3) for f, v in line_after.items()},
-            "remeasured": bool(removed_hz),
-            "removedHz": removed_hz,
-        }
+            decided[frequency] = None
+    return decided
 
-    # the robust amplitude of every channel that passed the flatline step, before bad channels go; its
-    # own step id (steps.PRE_CHECKS, counted at `preprocess`), because the qc step runs last
-    with guarded("qc_amplitude"):
-        robust = qc.robust_amplitude(work["data"])
-        robust_names = names_where(signal_names, kept_after_flatline)
 
-    # 7 bad channels
+def band_stops(
+    recipe: plans.Plan, work: dict[str, Any], srate: float, skips: dict[int, str | None]
+) -> tuple[dict[str, Any], list[int], list[dict[str, Any]]]:
+    """Step 6: a band-stop for each frequency ``skips`` gives no reason for, ascending; the filtered
+    copy, the frequencies removed and the band-stops of ``_filters.json``."""
+    removed_hz: list[int] = []
+    stops: list[dict[str, Any]] = []
+    for frequency in qc.LINE_FREQUENCIES:
+        step_id = "line_noise_{}".format(frequency)
+        reason = skips[frequency]
+        if reason is not None:
+            recipe.add_skip(step_id, steps.BAND_STOP_FUNCTION, reason)
+            continue
+        with guarded(step_id):
+            work = pop_eegfiltnew(work, **steps.band_stop_call(frequency))
+            design = plans.recorded_band_stop(srate, frequency)
+            recipe.add_step(
+                step_id,
+                steps.BAND_STOP_FUNCTION,
+                steps.band_stop_parameters(frequency),
+                description=steps.DESCRIPTIONS[step_id],
+                quality={"frequencyHz": frequency, **design},
+            )
+            recipe.add_rule("line-noise-{}".format(frequency))
+        removed_hz.append(frequency)
+        stops.append({"frequencyHz": frequency, **design})
+    return work, removed_hz, stops
+
+
+def measured(
+    measure: plans.PlanStep,
+    line_before: dict[int, float | None],
+    line_after: dict[int, float | None],
+    removed_hz: list[int],
+) -> None:
+    """Step 5's measurements: the excess before and after the band-stops, and what was removed."""
+    measure.quality = {
+        "beforeDb": {str(f): rounded(v, 3) for f, v in line_before.items()},
+        "afterDb": {str(f): rounded(v, 3) for f, v in line_after.items()},
+        "remeasured": bool(removed_hz),
+        "removedHz": removed_hz,
+    }
+
+
+# What removes the channels a branch of the bad-channel step judged bad: the branch, the copy (on the
+# RANSAC branch with the unlocated channels' positions cleared) and the number of channels entering.
+Remover = Callable[[Branch, dict[str, Any], int], dict[str, Any]]
+
+
+def bad_channels(
+    recipe: plans.Plan, work: dict[str, Any], srate: float, duration: float, remove: Remover
+) -> tuple[dict[str, Any], Branch | None, tuple[bool, ...]]:
+    """Step 7: the rules and the location guard choose the branch, as the floor's own; ``remove``
+    removes the channels it judges bad. The copy, the branch (None when the step was skipped) and
+    which entering channels the guard counts as located."""
     short = duration < steps.SHORT_RECORDING_S
     if short:
         recipe.add_rule("short-recording")
@@ -317,33 +347,29 @@ def process(
                 branch = "ransac"
                 recipe.add_rule("locations-usable")
                 # the channels the guard counted as unlocated carry no position for RANSAC
-                work = clean_channels(
-                    qc.unlocated_cleared(work, located), **steps.ransac_call(embedding)
-                )
-                function, parameters = steps.RANSAC_FUNCTION, steps.ransac_parameters(embedding)
+                work = remove(branch, qc.unlocated_cleared(work, located), entering)
             elif srate > steps.MIN_NOLOCS_SRATE_HZ:
                 branch = "nolocs"
-                work, flagged = clean_channels_nolocs(work, **steps.NOLOCS_CALL)
-                flagged = np.asarray(flagged, dtype=bool)
-                if flagged.shape != (entering,):
-                    raise RecordingError(
-                        INTERNAL_ERROR, "bad_channels", "channel_mask_inconsistent"
-                    )
-                if flagged.all():
-                    # every channel is flagged: eegprep removes none and returns the recording
-                    # unchanged, so there is nothing honest to annotate (the RANSAC branch raises
-                    # past 75 percent)
-                    raise RecordingError(ALL_CHANNELS_FLAGGED, "bad_channels")
-                if int((~flagged).sum()) != int(work["nbchan"]):
-                    raise RecordingError(
-                        INTERNAL_ERROR, "bad_channels", "channel_mask_inconsistent"
-                    )
-                function, parameters = steps.NOLOCS_FUNCTION, steps.nolocs_parameters()
+                work = remove(branch, work, entering)
             else:
                 recipe.add_skip("bad_channels", steps.NOLOCS_FUNCTION, "sampling_rate_too_low")
+    return work, branch, located
+
+
+def judged(
+    recipe: plans.Plan,
+    work: dict[str, Any],
+    signal_names: list[str],
+    kept_after_flatline: np.ndarray,
+    branch: Branch | None,
+    located: tuple[bool, ...],
+    srate: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Step 7's record: the channels kept, those judged on noise alone and those not judged, over the
+    signal channels, and the step with its measurements when it ran."""
     with guarded("bad_channels"):
         kept_final = (
-            channel_mask(work, n_signal, "bad_channels")
+            channel_mask(work, len(signal_names), "bad_channels")
             if branch is not None
             else kept_after_flatline
         )
@@ -360,6 +386,9 @@ def process(
             }
             if branch == "ransac":
                 quality["noiseCriterionApplied"] = srate > steps.NOISE_CRITERION_SRATE_HZ
+                function, parameters = steps.RANSAC_FUNCTION, steps.ransac_parameters()
+            else:
+                function, parameters = steps.NOLOCS_FUNCTION, steps.nolocs_parameters()
             recipe.add_step(
                 "bad_channels",
                 function,
@@ -367,10 +396,128 @@ def process(
                 description=steps.DESCRIPTIONS["bad_channels"],
                 quality=quality,
             )
+    return kept_final, noise_only, not_assessed
+
+
+def windows_step(recipe: plans.Plan, sample_mask: np.ndarray) -> None:
+    """Step 8's record: the bad windows of the sample mask."""
+    counts = qc.sample_counts(sample_mask)
+    recipe.add_step(
+        "bad_windows",
+        steps.WINDOWS_FUNCTION,
+        steps.windows_parameters(),
+        description=steps.DESCRIPTIONS["bad_windows"],
+        quality={
+            "nSegments": counts["nBadSegments"],
+            "nSamplesRemoved": counts["nBad"],
+            "percentGoodSamples": counts["percentGood"],
+        },
+    )
+
+
+def qc_step(recipe: plans.Plan, metrics: dict[str, Any]) -> None:
+    """Step 9's record: the share of good channels and samples."""
+    recipe.add_step(
+        "qc",
+        steps.QC_FUNCTION,
+        steps.qc_parameters(),
+        description=steps.DESCRIPTIONS["qc"],
+        quality={
+            "percentGoodChannels": metrics["channels"]["percentGood"],
+            "percentGoodSamples": None
+            if metrics["samples"] is None
+            else metrics["samples"]["percentGood"],
+        },
+    )
+
+
+def filters_of(
+    drift_filter: dict[str, Any],
+    power_line_hz_declared: float | int | None,
+    measure: plans.PlanStep,
+    removed_hz: list[int],
+    stops: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The content of ``_filters.json``: the drift filter and the line-noise measurement with the
+    band-stops it decided."""
+    return {
+        "drift": drift_filter,
+        "lineNoise": {
+            "thresholdDb": qc.LINE_THRESHOLD_DB,
+            "candidatesHz": list(qc.LINE_FREQUENCIES),
+            "powerLineHzDeclared": power_line_hz_declared,
+            "beforeDb": measure.quality["beforeDb"],
+            "afterDb": measure.quality["afterDb"],
+            "remeasured": bool(removed_hz),
+            "filters": stops,
+        },
+    }
+
+
+def _found(branch: Branch, work: dict[str, Any], entering: int) -> dict[str, Any]:
+    """The floor's own removal: RANSAC, or the no-locations criterion with its checks."""
+    if branch == "ransac":
+        return clean_channels(work, **steps.ransac_call())
+    work, flagged = clean_channels_nolocs(work, **steps.NOLOCS_CALL)
+    flagged = np.asarray(flagged, dtype=bool)
+    if flagged.shape != (entering,):
+        raise RecordingError(INTERNAL_ERROR, "bad_channels", "channel_mask_inconsistent")
+    if flagged.all():
+        # every channel is flagged: eegprep removes none and returns the recording unchanged, so
+        # there is nothing honest to annotate (the RANSAC branch raises past 75 percent)
+        raise RecordingError(ALL_CHANNELS_FLAGGED, "bad_channels")
+    if int((~flagged).sum()) != int(work["nbchan"]):
+        raise RecordingError(INTERNAL_ERROR, "bad_channels", "channel_mask_inconsistent")
+    return work
+
+
+def process(
+    loaded: Loaded,
+    *,
+    recipe_id: str = steps.RECIPE_ID,
+    recipe_version: str = steps.RECIPE_VERSION,
+) -> FloorResult:
+    """Run the floor on a loaded recording. Consumes ``loaded.eeg``.
+
+    A recipe that starts from the floor (nemar-ica) passes its own ``recipe_id`` and
+    ``recipe_version``, which name the plan; the steps and their parameters are the floor's either
+    way, so the floor's part of that plan hashes, under the floor's name and version
+    (``Plan.hash_as``), to the floor's own plan hash.
+
+    Every step, the bookkeeping that records it included, runs inside ``guarded(step)``: whatever
+    it raises is that step's failure, with the step named, and never an anonymous internal error.
+    """
+    recipe = plans.Plan(recipe_id, recipe_version)
+    power_line_hz_declared = loaded.power_line_hz_declared
+    opened = open_recording(recipe, loaded)
+    srate, signal_names = opened.srate, opened.signal_names
+    work, kept_after_flatline = flatline(recipe, opened.work, signal_names)
+    work, drift_filter = drift(recipe, work)
+
+    # 5 line noise: measure; 6 the band-stops it decides
+    with guarded("line_noise_measure"):
+        line_before = qc.line_noise_excess(work)
+        measure = measure_step(recipe)
+    work, removed_hz, stops = band_stops(recipe, work, srate, band_stop_skips(line_before))
+    with guarded("line_noise_measure"):
+        line_after = qc.line_noise_excess(work) if removed_hz else dict(line_before)
+        measured(measure, line_before, line_after, removed_hz)
+
+    # the robust amplitude of every channel that passed the flatline step, before bad channels go; its
+    # own step id (steps.PRE_CHECKS, counted at `preprocess`), because the qc step runs last
+    with guarded("qc_amplitude"):
+        robust = qc.robust_amplitude(work["data"])
+        robust_names = names_where(signal_names, kept_after_flatline)
+
+    # 7 bad channels
+    work, branch, located = bad_channels(recipe, work, srate, opened.duration, _found)
+    kept_final, noise_only, not_assessed = judged(
+        recipe, work, signal_names, kept_after_flatline, branch, located, srate
+    )
 
     # 8 bad windows: keep the sample mask, discard the cleaned copy
     sample_mask: np.ndarray | None = None
-    if short:
+    if opened.duration < steps.SHORT_RECORDING_S:
         recipe.add_skip("bad_windows", steps.WINDOWS_FUNCTION, "too_short")
     else:
         with guarded("bad_windows"):
@@ -379,24 +526,13 @@ def process(
             sample_mask = np.asarray(mask, dtype=bool)
             if sample_mask.shape != (int(work["pnts"]),):
                 raise RecordingError(INTERNAL_ERROR, "bad_windows", "sample_mask_inconsistent")
-            counts = qc.sample_counts(sample_mask)
-            recipe.add_step(
-                "bad_windows",
-                steps.WINDOWS_FUNCTION,
-                steps.windows_parameters(),
-                description=steps.DESCRIPTIONS["bad_windows"],
-                quality={
-                    "nSegments": counts["nBadSegments"],
-                    "nSamplesRemoved": counts["nBad"],
-                    "percentGoodSamples": counts["percentGood"],
-                },
-            )
+            windows_step(recipe, sample_mask)
 
     # 9 qc
     with guarded("qc"):
         metrics = qc.floor_metrics(
             work=work,
-            n_input=n_input,
+            n_input=opened.n_input,
             signal_names=signal_names,
             kept_after_flatline=kept_after_flatline,
             kept_final=kept_final,
@@ -409,40 +545,17 @@ def process(
             line_before=line_before,
             line_after=line_after,
             removed_hz=removed_hz,
-            duration_s=duration,
+            duration_s=opened.duration,
             srate_hz=srate,
         )
-        recipe.add_step(
-            "qc",
-            steps.QC_FUNCTION,
-            steps.qc_parameters(),
-            description=steps.DESCRIPTIONS["qc"],
-            quality={
-                "percentGoodChannels": metrics["channels"]["percentGood"],
-                "percentGoodSamples": None
-                if metrics["samples"] is None
-                else metrics["samples"]["percentGood"],
-            },
-        )
+        qc_step(recipe, metrics)
 
-    filters = {
-        "drift": drift_filter,
-        "lineNoise": {
-            "thresholdDb": qc.LINE_THRESHOLD_DB,
-            "candidatesHz": list(qc.LINE_FREQUENCIES),
-            "powerLineHzDeclared": loaded.power_line_hz_declared,
-            "beforeDb": measure.quality["beforeDb"],
-            "afterDb": measure.quality["afterDb"],
-            "remeasured": bool(removed_hz),
-            "filters": band_stops,
-        },
-    }
     return FloorResult(
         plan=recipe,
         work=work,
-        all_names=all_names,
-        all_types=all_types,
-        signal_indices=indices,
+        all_names=opened.all_names,
+        all_types=opened.all_types,
+        signal_indices=opened.indices,
         signal_names=signal_names,
         kept_after_flatline=kept_after_flatline,
         kept_final=kept_final,
@@ -451,10 +564,10 @@ def process(
         bad_channels_branch=branch,
         sample_mask=sample_mask,
         metrics=metrics,
-        filters=filters,
-        duration_s=duration,
+        filters=filters_of(drift_filter, power_line_hz_declared, measure, removed_hz, stops),
+        duration_s=opened.duration,
         srate_hz=srate,
-        n_input=n_input,
+        n_input=opened.n_input,
         line_before=line_before,
         line_after=line_after,
     )
