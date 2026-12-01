@@ -523,6 +523,23 @@ def from_stored_floor(tmp_path_factory) -> Path:
     return out
 
 
+def differences(left, right, where: str = "") -> set[str]:
+    """The paths at which two JSON values differ (a dict by key, a list of one length by position)."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        return {
+            found
+            for key in set(left) | set(right)
+            for found in differences(left.get(key), right.get(key), "{}.{}".format(where, key))
+        }
+    if isinstance(left, list) and isinstance(right, list) and len(left) == len(right):
+        return {
+            found
+            for index, (a, b) in enumerate(zip(left, right, strict=True))
+            for found in differences(a, b, "{}[{}]".format(where, index))
+        }
+    return set() if left == right else {where}
+
+
 # The files of the two products that state where the floor came from: the recording's record (its
 # lineage), the table (the record's content digest), the dataset record (its summary of the floor) and the
 # dataQuality document (the record's digest).
@@ -538,8 +555,9 @@ def test_i2_the_product_from_the_stored_floor_is_the_product_of_the_floor_run_he
     produced, from_stored_floor
 ):
     """Gate I2 on the CPU, through the command on the whole fixture: every file but the four that state
-    where the floor came from is the same bytes, and the recording's record differs only in its
-    lineage and the clock."""
+    where the floor came from is the same bytes; the recording's record differs only in its lineage and
+    the clock, the table and the dataQuality document only in the record's digest, and the dataset
+    record only in its summary of the floor, the table's digests and the clock."""
     names = product_files(produced)
     assert product_files(from_stored_floor) == names
     differ = [
@@ -547,7 +565,33 @@ def test_i2_the_product_from_the_stored_floor_is_the_product_of_the_floor_run_he
         for name in names
         if (produced / name).read_bytes() != (from_stored_floor / name).read_bytes()
     ]
-    assert set(differ) <= set(LINEAGE_FILES)
+    assert sorted(differ) == sorted(LINEAGE_FILES)
+    # the dataQuality document: only the record's byte digest
+    assert differences(
+        read_json(produced / "desc-nemarica_dataquality.json"),
+        read_json(from_stored_floor / "desc-nemarica_dataquality.json"),
+    ) == {".recipes.nemar-ica.record_sha256"}
+    # the table: only the record's content digest
+    job_rows, stored_rows = table_rows(produced), table_rows(from_stored_floor)
+    assert [
+        [k for k in row if row[k] != other[k]]
+        for row, other in zip(job_rows, stored_rows, strict=True)
+    ] == [["record_content_sha256"]]
+    # the dataset record: its summary of the floor, the table's digests and the clock
+    found = differences(
+        read_json(produced / "desc-nemarica_signalJourney.json"),
+        read_json(from_stored_floor / "desc-nemarica_signalJourney.json"),
+    )
+    assert {d for d in found if not d.startswith(".extensions.nemar.floor.")} == {
+        ".extensions.nemar.recordings[0][{}]".format(
+            list(job_rows[0]).index("record_content_sha256")
+        ),
+        ".extensions.nemar.recordings_table.sha256",
+        ".extensions.nemar.report.started_utc",
+        ".extensions.nemar.report.finished_utc",
+        ".pipelineInfo.executionDate",
+    }
+    assert ".extensions.nemar.floor.source" in found
     job, stored = record_of(produced), record_of(from_stored_floor)
     assert job["extensions"]["nemar"]["ica"].pop("floor")["source"] == "in_job"
     lineage = stored["extensions"]["nemar"]["ica"].pop("floor")
