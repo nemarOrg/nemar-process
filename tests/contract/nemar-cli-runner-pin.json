@@ -1,7 +1,7 @@
 {
   "comment": "The nemar-cli commit the runner protocol schema is copied from. The schema is written in nemar-cli (shared/contract/compute-runner.schema.json) and copied here byte for byte; whichever repository merges first writes it, the other copies it. The schema refers to the live progress schema by its $id (launcher/schema/compute-progress.v1.json, pinned by tests/contract/nemar-cli-progress-pin.json at the same commit). Bump it deliberately: see docs/contracts.md. CI checks out exactly this commit; tests/contract/test_runner_drift.py compares against it.",
   "repository": "nemarOrg/nemar-cli",
-  "ref": "ba2e54ce96b1e2cadbef061bbd9ad03da6117564",
+  "ref": "9711749dd8331a59802a817ae2d910126a17b8d8",
   "schema": {
     "source": "shared/contract/compute-runner.schema.json",
     "copy": "runner/schema/compute-runner.v1.json",
