@@ -9,12 +9,14 @@
       "C4",
       "P3",
       "P4",
+      "O1",
       "O2",
       "F7",
       "F8",
       "T3",
       "T4",
       "T5",
+      "T6",
       "FZ",
       "CZ",
       "PZ",
@@ -24,19 +26,23 @@
     "cutoff": 30.0,
     "max_dims": 0.66,
     "maxmem_mb": 1024,
-    "state_sha256": "48ce9b15f57d9a0158eed97ea901522be74bf9eacfb08d964141a4ea3fbc1f4f",
+    "state_sha256": "b1c382bdfc678bb7435e410f768a04de2165d6e427deaec7eb7b76b8c6d02327",
     "step_size": 50,
     "window_len_s": 0.5
   },
-  "asr_burst_fraction": 0.240089,
+  "asr_burst_fraction": 0.274521,
   "asr_bursts": {
-    "fraction": 0.240089,
-    "n_repaired": 13541,
+    "fraction": 0.274521,
+    "n_repaired": 15483,
     "n_samples": 56400,
     "spans": [
       [
         0,
         149
+      ],
+      [
+        350,
+        449
       ],
       [
         650,
@@ -48,10 +54,6 @@
       ],
       [
         1150,
-        1449
-      ],
-      [
-        1450,
         2099
       ],
       [
@@ -67,7 +69,7 @@
         3299
       ],
       [
-        3400,
+        3350,
         3699
       ],
       [
@@ -76,7 +78,7 @@
       ],
       [
         3950,
-        4099
+        4149
       ],
       [
         4500,
@@ -84,15 +86,19 @@
       ],
       [
         4650,
-        5199
+        5249
       ],
       [
-        6450,
+        6400,
         6699
       ],
       [
         7000,
         7199
+      ],
+      [
+        9350,
+        9449
       ],
       [
         10300,
@@ -103,20 +109,24 @@
         11399
       ],
       [
-        12000,
+        11950,
         12149
       ],
       [
         12450,
-        12549
+        12599
       ],
       [
-        12800,
+        12750,
         13049
       ],
       [
         13200,
         13399
+      ],
+      [
+        13850,
+        13949
       ],
       [
         14100,
@@ -127,12 +137,12 @@
         14449
       ],
       [
-        17750,
+        17700,
         17849
       ],
       [
         18400,
-        18599
+        18649
       ],
       [
         18900,
@@ -148,7 +158,7 @@
       ],
       [
         20000,
-        20299
+        20349
       ],
       [
         20550,
@@ -179,11 +189,15 @@
         23549
       ],
       [
-        24500,
-        24699
+        23650,
+        23749
       ],
       [
-        24950,
+        24500,
+        24749
+      ],
+      [
+        24900,
         25149
       ],
       [
@@ -192,23 +206,31 @@
       ],
       [
         25800,
-        26149
+        26199
       ],
       [
         26500,
-        26699
+        26749
       ],
       [
         27050,
-        27199
+        27249
       ],
       [
         33925,
         34074
       ],
       [
+        38175,
+        38324
+      ],
+      [
         38675,
         38824
+      ],
+      [
+        38975,
+        39074
       ],
       [
         39525,
@@ -227,15 +249,15 @@
         46024
       ],
       [
-        46075,
+        46025,
         46174
       ],
       [
-        46225,
+        46275,
         46424
       ],
       [
-        46525,
+        46475,
         46774
       ],
       [
@@ -251,7 +273,7 @@
         47724
       ],
       [
-        47825,
+        47775,
         47924
       ],
       [
@@ -260,21 +282,33 @@
       ],
       [
         49175,
-        49274
+        49324
+      ],
+      [
+        52225,
+        52324
       ],
       [
         52425,
         52624
       ],
       [
-        54125,
+        53825,
+        53924
+      ],
+      [
+        54025,
         54374
+      ],
+      [
+        54425,
+        54524
       ]
     ],
     "threshold_uv": 1e-08
   },
   "best_iter": 4,
-  "best_ll": -2.662347436578345,
+  "best_ll": -2.5691952682711343,
   "bit_reproducible": true,
   "block_size": 131072,
   "browser_transform": {
@@ -289,12 +323,14 @@
       "C4",
       "P3",
       "P4",
+      "O1",
       "O2",
       "F7",
       "F8",
       "T3",
       "T4",
       "T5",
+      "T6",
       "FZ",
       "CZ",
       "PZ",
@@ -415,12 +451,14 @@
       "C4",
       "P3",
       "P4",
+      "O1",
       "O2",
       "F7",
       "F8",
       "T3",
       "T4",
       "T5",
+      "T6",
       "FZ",
       "CZ",
       "PZ",
@@ -439,6 +477,10 @@
       {
         "function": "eegprep.clean_drifts",
         "step": "drift"
+      },
+      {
+        "function": "eegprep.zapline_plus",
+        "step": "line_noise"
       },
       {
         "function": "eegprep.clean_channels",
@@ -465,7 +507,7 @@
   "engine": "pamica-torch",
   "engine_input_dtype": "float64",
   "fallback": false,
-  "final_ll": -2.662347436578345,
+  "final_ll": -2.5691952682711343,
   "good_channels": [
     "Fp1",
     "Fp2",
@@ -475,12 +517,14 @@
     "C4",
     "P3",
     "P4",
+    "O1",
     "O2",
     "F7",
     "F8",
     "T3",
     "T4",
     "T5",
+    "T6",
     "FZ",
     "CZ",
     "PZ",
@@ -502,13 +546,13 @@
   "input_profile": "archive",
   "iterations": 5,
   "max_iter": 5,
-  "n_good_channels": 19,
+  "n_good_channels": 21,
   "n_mix": 3,
   "n_models": 1,
   "pamica": {
     "backend": "AMICATorchNG",
     "best_iter": 4,
-    "best_ll": -2.662347436578345,
+    "best_ll": -2.5691952682711343,
     "block_size": 131072,
     "device": "cpu",
     "did_converge": false,
@@ -517,7 +561,7 @@
     "do_reject": false,
     "do_sphere": true,
     "dtype": "float64",
-    "final_ll": -2.662347436578345,
+    "final_ll": -2.5691952682711343,
     "invsigmax": 100.0,
     "invsigmin": 1e-05,
     "iterations": 5,
@@ -535,9 +579,9 @@
     "n_rejected_samples": 0,
     "newt_start": 50,
     "newtrate": 1.0,
-    "pcakeep": 18,
+    "pcakeep": 20,
     "pipeline": "pamica.AMICA(backend='torch').fit",
-    "rank": 18,
+    "rank": 20,
     "rejection_passes": 0,
     "rejint": 3,
     "rejsig": 3.0,
@@ -552,13 +596,13 @@
     "use_min_dll": true,
     "version": "0.4.0"
   },
-  "pcakeep": 18,
+  "pcakeep": 20,
   "positions": {
     "coordinate_system": "MNI305",
     "coordinate_units": "mm",
     "source": "electrodes.tsv"
   },
-  "rank": 18,
+  "rank": 20,
   "recipe": "nemar-ica",
   "recipeVersion": "1.0.0-b3",
   "reference": "average",
@@ -583,7 +627,7 @@
   "torch_cuda": null,
   "torch_version": "2.12.1",
   "versions": {
-    "eegprep": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
+    "eegprep": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe",
     "onnxruntime": "1.32.0",
     "pamica": "0.4.0",
     "torch": "2.12.1"

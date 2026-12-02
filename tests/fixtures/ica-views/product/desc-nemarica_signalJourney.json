@@ -41,7 +41,7 @@
         ],
         "threads": 1,
         "torch": "2.12.1",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "fallbacks": [],
       "floor": {
@@ -73,7 +73,7 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:1f2898e1c337fad94f230945da34dbba8433a5a910b4b1c196adfcb15f9f48ae": 1
+        "sha256:ffb7598eaadeac3df1ad977becb7446164ed535c9deefa8eb2706f54b9033cad": 1
       },
       "process": {
         "build": "source",
@@ -94,27 +94,27 @@
           "n/a",
           "n/a",
           22,
-          19,
+          21,
           282.0,
           200.0,
-          "sha256:1f2898e1c337fad94f230945da34dbba8433a5a910b4b1c196adfcb15f9f48ae",
+          "sha256:ffb7598eaadeac3df1ad977becb7446164ed535c9deefa8eb2706f54b9033cad",
           "pamica-torch",
-          18,
+          20,
           5,
           "max_iter",
           "false",
-          -2.662347,
+          -2.569195,
           "cpu",
           "requested",
           "false",
-          0.240089,
-          90.4762,
-          49.4043,
+          0.274521,
+          100.0,
+          42.2908,
           7.48,
-          50.0,
-          0.019334,
-          "line_noise_50:below_threshold,line_noise_60:below_threshold",
-          "5ec8f27acc2af9c53477eae252ff90397060c157ce45cc8299b9bfb3ff976ee5"
+          55.0,
+          0.023719,
+          null,
+          "d136c9264bec1ce6ccf39c243ce6b48dff6ff66511b9f40d0b85b5ce0d37807f"
         ]
       ],
       "recordings_table": {
@@ -151,20 +151,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "e9bdf73f9918942f46aade4c061ba0649a2e266fb26472e771c18e31aded4eb4",
-        "size": 728
+        "sha256": "09d3b53b16e9fce9e2c65378c5a464308b276ffd3a74d6cf8f50367b1f795e86",
+        "size": 673
       },
       "report": {
         "discovered_count": 1,
-        "engine_version": "nemar-ica@1.0.0-b3/eegprep==0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "engine_version": "nemar-ica@1.0.0-b3/eegprep==0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-01T11:58:36Z",
+        "finished_utc": "2026-12-02T01:27:58Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-01T11:58:33Z",
+        "started_utc": "2026-12-02T01:27:54Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -175,7 +175,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-01T11:58:36Z",
+    "executionDate": "2026-12-02T01:27:58Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b3"
@@ -217,7 +217,7 @@
         "functionCall": "eegprep.pop_load_frombids",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "load"
     },
@@ -255,7 +255,7 @@
         "functionCall": "eegprep.pop_select",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "signal_channels"
     },
@@ -291,7 +291,7 @@
         "functionCall": "eegprep.clean_flatlines",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "flatline"
     },
@@ -331,7 +331,7 @@
         "functionCall": "eegprep.clean_drifts",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "drift"
     },
@@ -377,7 +377,6 @@
         "peak": "nearest_bin",
         "percent": 100,
         "statistic": "mean_over_channels_of_db",
-        "threshold_db": 10.0,
         "winsize": null,
         "wintype": "hamming"
       },
@@ -389,7 +388,7 @@
         "functionCall": "eegprep.functions.sigprocfunc.spectopo.compute_spectra",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "line_noise_measure"
     },
@@ -397,7 +396,7 @@
       "dependsOn": [
         "line_noise_measure"
       ],
-      "description": "Remove 50 Hz line noise with a notch filter about 1 Hz wide at -6 dB",
+      "description": "Remove line noise at 50 or 60 Hz and its harmonics with Zapline-plus (spatial filters fitted per chunk)",
       "inputSources": [
         {
           "outputId": "Annotations of every recording (see the recordings table)",
@@ -405,7 +404,7 @@
           "stepId": "line_noise_measure"
         }
       ],
-      "name": "eegprep.pop_eegfiltnew",
+      "name": "eegprep.zapline_plus",
       "outputTargets": [
         {
           "description": "Annotations of every recording (see the recordings table)",
@@ -414,87 +413,64 @@
         }
       ],
       "parameters": {
-        "channels": null,
-        "chantype": null,
-        "filtorder": null,
-        "gui": false,
-        "hicutoff": 51.0,
-        "locutoff": 49.0,
-        "minphase": false,
-        "plotfreqz": false,
-        "revfilt": true,
-        "usefftfilt": false
+        "adaptiveNremove": true,
+        "adaptiveSigma": true,
+        "apply": "eegprep.zapline_plus_apply",
+        "chunkLength": 0.0,
+        "coarseFreqDetectLowerPowerDiff": 1.76091259055681,
+        "coarseFreqDetectPowerDiff": 4.0,
+        "detailedFreqBoundsLower": [
+          -0.4,
+          0.1
+        ],
+        "detailedFreqBoundsUpper": [
+          -0.05,
+          0.05
+        ],
+        "detectionWinsize": 6.0,
+        "fixedNremove": 1,
+        "freqDetectMultFine": 2.0,
+        "maxProportionAboveUpper": 0.005,
+        "maxProportionBelowLower": 0.005,
+        "maxfreq": 63.0,
+        "maxsigma": 5.0,
+        "minChunkLength": 30.0,
+        "minfreq": 47.0,
+        "minsigma": 2.5,
+        "nkeep": 0,
+        "noiseCompDetectSigma": 3.0,
+        "noisefreqs": null,
+        "projector_encoding": "float64le_rowmajor_base64",
+        "prominenceQuantile": 0.95,
+        "rules": {
+          "min_duration_s": 8.0
+        },
+        "searchIndividualNoise": true,
+        "segmentLength": 1.0,
+        "winSizeCompleteSpectrum": 300.0
       },
       "qualityMetrics": {
         "recordingsSucceeded": 1,
-        "recordingsWithStepSkipped": {
-          "below_threshold": 1
-        }
+        "recordingsWithStepSkipped": {}
       },
       "software": {
-        "functionCall": "eegprep.pop_eegfiltnew",
+        "functionCall": "eegprep.zapline_plus",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
-      "stepId": "line_noise_50"
+      "stepId": "line_noise"
     },
     {
       "dependsOn": [
-        "line_noise_50"
-      ],
-      "description": "Remove 60 Hz line noise with a notch filter about 1 Hz wide at -6 dB",
-      "inputSources": [
-        {
-          "outputId": "Annotations of every recording (see the recordings table)",
-          "sourceType": "previousStepOutput",
-          "stepId": "line_noise_50"
-        }
-      ],
-      "name": "eegprep.pop_eegfiltnew",
-      "outputTargets": [
-        {
-          "description": "Annotations of every recording (see the recordings table)",
-          "format": "per-recording state",
-          "targetType": "in-memory"
-        }
-      ],
-      "parameters": {
-        "channels": null,
-        "chantype": null,
-        "filtorder": null,
-        "gui": false,
-        "hicutoff": 61.0,
-        "locutoff": 59.0,
-        "minphase": false,
-        "plotfreqz": false,
-        "revfilt": true,
-        "usefftfilt": false
-      },
-      "qualityMetrics": {
-        "recordingsSucceeded": 1,
-        "recordingsWithStepSkipped": {
-          "below_threshold": 1
-        }
-      },
-      "software": {
-        "functionCall": "eegprep.pop_eegfiltnew",
-        "name": "eegprep",
-        "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
-      },
-      "stepId": "line_noise_60"
-    },
-    {
-      "dependsOn": [
-        "line_noise_60"
+        "line_noise"
       ],
       "description": "Detect bad channels",
       "inputSources": [
         {
           "outputId": "Annotations of every recording (see the recordings table)",
           "sourceType": "previousStepOutput",
-          "stepId": "line_noise_60"
+          "stepId": "line_noise"
         }
       ],
       "name": "eegprep.clean_channels",
@@ -528,7 +504,7 @@
         "functionCall": "eegprep.clean_channels",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "bad_channels"
     },
@@ -597,7 +573,7 @@
         "functionCall": "eegprep.clean_windows",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "bad_windows"
     },
@@ -683,7 +659,7 @@
         "functionCall": "eegprep.clean_asr",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "asr"
     },
@@ -718,7 +694,7 @@
         "functionCall": "eegprep.pop_reref",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "reref"
     },
@@ -753,7 +729,7 @@
         "functionCall": "eegprep.pop_runica",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "ica"
     },
@@ -788,7 +764,7 @@
         "functionCall": "eegprep.pop_iclabel",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe"
       },
       "stepId": "iclabel"
     }
@@ -824,9 +800,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 0.240089,
-      "median": 0.240089,
-      "min": 0.240089,
+      "max": 0.274521,
+      "median": 0.274521,
+      "min": 0.274521,
       "n": 1,
       "unit": "fraction"
     },
@@ -890,14 +866,14 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 18,
-      "median": 18.0,
-      "min": 18,
+      "max": 20,
+      "median": 20.0,
+      "min": 20,
       "n": 1,
       "unit": "count"
     },
     "lineNoiseBeforeDb": {
-      "description": "Line-noise excess before the band-stop filters, at whichever of 50 and 60 Hz had the larger excess before them.",
+      "description": "Line-noise excess before Zapline-plus, at whichever of 50 and 60 Hz had the larger excess before it.",
       "histogram": {
         "counts": [
           0,
@@ -958,9 +934,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 0.019334,
-      "median": 0.019334,
-      "min": 0.019334,
+      "max": 0.023719,
+      "median": 0.023719,
+      "min": 0.023719,
       "n": 1,
       "unit": "nat"
     },
@@ -996,9 +972,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 50.0,
-      "median": 50.0,
-      "min": 50.0,
+      "max": 55.0,
+      "median": 55.0,
+      "min": 55.0,
       "n": 1,
       "unit": "%"
     },
@@ -1034,9 +1010,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 90.4762,
-      "median": 90.4762,
-      "min": 90.4762,
+      "max": 100.0,
+      "median": 100.0,
+      "min": 100.0,
       "n": 1,
       "unit": "%"
     },
@@ -1072,9 +1048,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 49.4043,
-      "median": 49.4043,
-      "min": 49.4043,
+      "max": 42.2908,
+      "median": 42.2908,
+      "min": 42.2908,
       "n": 1,
       "unit": "%"
     },

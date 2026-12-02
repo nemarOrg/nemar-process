@@ -353,7 +353,7 @@ def test_the_table_row_fills_the_brain_share_and_mir_and_counts_every_checkpoint
     (quality,) = [s for s in record["processingSteps"] if s["stepId"] == "nemar-quality"]
     mir = quality["qualityMetrics"]["nemar-quality:mutualInformationReduction"]["value"]
     assert float(row["mir_nats"]) == round(mir, 6)
-    assert row["skipped_steps"] == "line_noise_50:below_threshold,line_noise_60:below_threshold"
+    assert row["skipped_steps"] == "n/a"
     (parsed,) = rules.parse_recordings_lines(lines)
     outcomes = rules.recording_outcomes(parsed, steps.CHECKPOINTS)
     assert [outcome["status"] for outcome in outcomes] == ["passed"] * len(steps.CHECKPOINTS)
