@@ -184,7 +184,10 @@ def test_a_product_whose_files_disagree_with_its_rows_is_refused_and_names_no_va
     copy = tmp_path / "product"
     shutil.copytree(mixed, copy)
     channels = copy / FIXTURE.replace("_eeg.edf", "_desc-nemarfloor_channels.tsv")
-    channels.write_text(channels.read_text(encoding="utf-8").replace("bad", "good", 1))
+    text = channels.read_text(encoding="utf-8")
+    changed = text.replace("\tgood\t", "\tbad\t", 1)
+    assert changed != text
+    channels.write_text(changed)
     rows = table.read_rows(copy / TABLE, COLUMNS)
     with pytest.raises(decisions.DecisionsError) as caught:
         decisions.for_dataset(

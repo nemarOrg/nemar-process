@@ -13,6 +13,10 @@ from typing import Any
 
 from eegprep import clean_flatlines, clean_windows
 
+# Zapline-plus's options and their defaults are the keyword parameters of this function; the public
+# ``zapline_plus`` passes its options through to it, so its signature is where the defaults are read.
+from eegprep.plugins.zapline_plus.clean_data_with_zapline_plus import run_zapline_plus
+
 from nemar_process.common import qc
 from nemar_process.common.determinism import SEEDS
 from nemar_process.common.params import signature_defaults
@@ -29,8 +33,7 @@ STEP_ORDER = (
     "flatline",
     "drift",
     "line_noise_measure",
-    "line_noise_50",
-    "line_noise_60",
+    "line_noise",
     "bad_channels",
     "bad_windows",
     "qc",
@@ -48,8 +51,7 @@ CHECKPOINTS = (
             "flatline",
             "drift",
             "line_noise_measure",
-            "line_noise_50",
-            "line_noise_60",
+            "line_noise",
             "qc_amplitude",
             "bad_channels",
             "bad_windows",
@@ -69,8 +71,10 @@ DESCRIPTIONS = {
     "flatline": "Detect flat-line channels",
     "drift": "Remove slow drifts",
     "line_noise_measure": "Measure line noise",
-    "line_noise_50": "Remove 50 Hz line noise with a notch filter about 1 Hz wide at -6 dB",
-    "line_noise_60": "Remove 60 Hz line noise with a notch filter about 1 Hz wide at -6 dB",
+    "line_noise": (
+        "Remove line noise at 50 or 60 Hz and its harmonics with Zapline-plus "
+        "(spatial filters fitted per chunk)"
+    ),
     "bad_channels": "Detect bad channels",
     "bad_windows": "Detect bad windows",
     "qc": "Quality metrics",
@@ -93,19 +97,61 @@ FLATLINE_LOGGER = clean_flatlines.__module__
 DRIFT_FUNCTION = "eegprep.clean_drifts"
 DRIFT_CALL: dict[str, Any] = {"transition": (0.25, 0.75), "attenuation": 80.0, "method": "fft"}
 
-# A fixed band-stop: eegprep has no adaptive line-noise removal (sccn/eegprep#534 asks for ZapLine).
-BAND_STOP_FUNCTION = "eegprep.pop_eegfiltnew"
-# What pop_eegfiltnew applies when not asked (read from its source: it takes keyword options, so
-# there is no signature to read). tests/recipes/test_line_noise.py shows that passing these
-# explicitly changes nothing.
-BAND_STOP_APPLIED: dict[str, Any] = {
-    "filtorder": None,
-    "minphase": False,
-    "usefftfilt": False,
-    "channels": None,
-    "chantype": None,
-    "plotfreqz": False,
-}
+# Line noise: Zapline-plus (sccn/eegprep#1061, the port of the EEGLAB plugin), which replaced the
+# conditional band-stops (nemarOrg/nemar-process#142; docs/recipes.md, "The line-noise step"). It is
+# fitted once, its filters are stored, and the floor applies the stored filters with
+# ``zapline_plus_apply`` (``nemar_floor/linenoise.py``), as ``replay`` does: no notch is applied.
+ZAPLINE_FUNCTION = "eegprep.zapline_plus"
+ZAPLINE_APPLY_FUNCTION = "eegprep.zapline_plus_apply"
+# The noise frequencies are detected (``noisefreqs`` None), between 3 Hz below 50 Hz and 3 Hz above
+# 60 Hz: half of Zapline-plus's ``detectionWinsize`` (6 Hz), the window its own ``'line'`` mode
+# searches around a line frequency. Not its 17 to 99 Hz default, because the floor runs on every
+# dataset without knowing its paradigm and a steady-state response (an auditory 40 Hz response, a
+# visual flicker response) is a narrow-band peak that detection over that range removes as noise;
+# not ``'line'``, which cleans only the stronger of 50 and 60 Hz. The harmonics are not searched: ZapLine
+# removes them with their fundamental when four things hold (docs/recipes.md, "The line-noise step"):
+# they share the fundamental's spatial pattern (each pattern takes components of its own); their
+# patterns fit under the cap of round(C/5) components a chunk; the line period is a whole number of
+# samples (else the boxcar leaves part of every harmonic in the smoothed part, which no component
+# touches); and the fundamental is detected.
+ZAPLINE_NOISEFREQS = None
+# ``extra_pass_db`` (an EEGPrep extension of sccn/eegprep#1061, the owner's ruling of 2026-12-01): after
+# the plugin's own cleaning, a noise frequency whose excess over its surroundings is still above 3 dB is
+# fitted and cleaned once more (one extra stage, at most once per frequency). It takes out most of what
+# the boxcar's fractional last tap leaves when the line period is not a whole number of samples
+# (docs/recipes.md, "What it leaves"); what is left after it is measured and recorded.
+ZAPLINE_CALL: dict[str, Any] = {"minfreq": 47.0, "maxfreq": 63.0, "extra_pass_db": 3.0}
+# Every other option, at the Zapline-plus default read from eegprep's signature (``saveSpectra`` is
+# left out: it keeps spectra in the in-memory report only and changes no decision).
+ZAPLINE_APPLIED = (
+    "fixedNremove",
+    "detectionWinsize",
+    "coarseFreqDetectPowerDiff",
+    "coarseFreqDetectLowerPowerDiff",
+    "searchIndividualNoise",
+    "freqDetectMultFine",
+    "maxProportionAboveUpper",
+    "maxProportionBelowLower",
+    "adaptiveNremove",
+    "noiseCompDetectSigma",
+    "adaptiveSigma",
+    "minsigma",
+    "maxsigma",
+    "chunkLength",
+    "winSizeCompleteSpectrum",
+    "detailedFreqBoundsUpper",
+    "detailedFreqBoundsLower",
+    "nkeep",
+    "segmentLength",
+    "minChunkLength",
+    "prominenceQuantile",
+)
+# Zapline-plus estimates the whole recording's spectrum over at least 1 s windows of an eighth of it,
+# and refuses a recording shorter than 8 s.
+ZAPLINE_MIN_DURATION_S = 8.0
+# How the step's filters are stored (``linenoise.ENCODINGS``): each chunk's two low-rank factors as
+# Zapline-plus reports them (``unmixing``, ``mixing``), float64 little-endian, row-major, base64.
+ZAPLINE_PROJECTOR_ENCODING = "lowrank_factors_float64le_base64"
 
 # What a criterion measured is not returned, only the mask (sccn/eegprep#535); the RANSAC seed is
 # ``clean_channels``'s default, which the floor does not pass (``determinism.SEEDS``).
@@ -157,17 +203,23 @@ def qc_parameters() -> dict[str, Any]:
     }
 
 
-def band_stop_call(frequency: int) -> dict[str, Any]:
-    """The arguments of the band-stop for one line frequency: ``f-1`` and ``f+1`` Hz, notch mode.
-
-    The arguments are 2 Hz apart, but the notch eegprep designs from them is about 1 Hz wide at
-    -6 dB (cutoffs at ``f-0.5`` and ``f+0.5``); the step's metrics record the design applied.
-    """
-    return {"locutoff": frequency - 1.0, "hicutoff": frequency + 1.0, "revfilt": True, "gui": False}
+def removal_call() -> dict[str, Any]:
+    """The keyword options the floor passes to ``zapline_plus`` beside the noise frequencies."""
+    return dict(ZAPLINE_CALL)
 
 
-def band_stop_parameters(frequency: int) -> dict[str, Any]:
-    return {**BAND_STOP_APPLIED, **band_stop_call(frequency)}
+def removal_parameters() -> dict[str, Any]:
+    """The line-noise step's parameters: the noise frequencies (None: detected), the options passed,
+    the defaults Zapline-plus applies to the rest, how the fitted filters are applied and stored, and
+    the rule that gates the step."""
+    return {
+        "noisefreqs": ZAPLINE_NOISEFREQS,
+        **signature_defaults(run_zapline_plus, ZAPLINE_APPLIED),
+        **removal_call(),
+        "apply": ZAPLINE_APPLY_FUNCTION,
+        "projector_encoding": ZAPLINE_PROJECTOR_ENCODING,
+        "rules": {"min_duration_s": ZAPLINE_MIN_DURATION_S},
+    }
 
 
 def bad_channel_rules() -> dict[str, Any]:

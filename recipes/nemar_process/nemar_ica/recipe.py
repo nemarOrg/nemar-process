@@ -54,6 +54,8 @@ COLUMNS = (
     Column("plan_hash", "str"),
     Column("engine", "str"),
     Column("rank", "int"),
+    Column("frames", "int"),
+    Column("frames_per_squared_rank", "float", 4),
     Column("iterations", "int"),
     Column("stop_reason", "str"),
     Column("did_converge", "str"),

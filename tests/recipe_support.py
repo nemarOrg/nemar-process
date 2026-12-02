@@ -44,7 +44,7 @@ PINNED_ICA_RECIPE_VERSION = "1.0.0-b3"
 # release that lacks what it holds: the distribution's own version is `0.5.0`, and every record, stamp
 # and `nemar-recipe version` names the commit too (`0.5.0+<commit>`, common/versions.py).
 PINNED_EEGPREP_VERSION = "0.5.0"
-PINNED_EEGPREP_COMMIT = "4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+PINNED_EEGPREP_COMMIT = "a38e07bdcede5caa65ebd247930169c910c708cb"
 PINNED_EEGPREP_TEXT = "{}+{}".format(PINNED_EEGPREP_VERSION, PINNED_EEGPREP_COMMIT)
 
 
@@ -442,7 +442,6 @@ def floor_literals() -> dict:
             "eegprep.functions.sigprocfunc.spectopo.compute_spectra",
             {
                 "frequencies_hz": [50, 60],
-                "threshold_db": 10.0,
                 "percent": 100,
                 "winsize": None,
                 "overlap": 0,
@@ -451,6 +450,39 @@ def floor_literals() -> dict:
                 "peak": "nearest_bin",
                 "neighbor_bin_offsets": [-6, -5, -4, -3, -2, 2, 3, 4, 5, 6],
                 "statistic": "mean_over_channels_of_db",
+            },
+        ),
+        "line_noise": (
+            "eegprep.zapline_plus",
+            {
+                "noisefreqs": None,
+                "minfreq": 47.0,
+                "maxfreq": 63.0,
+                "extra_pass_db": 3.0,
+                "fixedNremove": 1,
+                "detectionWinsize": 6.0,
+                "coarseFreqDetectPowerDiff": 4.0,
+                "coarseFreqDetectLowerPowerDiff": 1.76091259055681,
+                "searchIndividualNoise": True,
+                "freqDetectMultFine": 2.0,
+                "maxProportionAboveUpper": 0.005,
+                "maxProportionBelowLower": 0.005,
+                "adaptiveNremove": True,
+                "noiseCompDetectSigma": 3.0,
+                "adaptiveSigma": True,
+                "minsigma": 2.5,
+                "maxsigma": 5.0,
+                "chunkLength": 0.0,
+                "winSizeCompleteSpectrum": 300.0,
+                "detailedFreqBoundsUpper": [-0.05, 0.05],
+                "detailedFreqBoundsLower": [-0.4, 0.1],
+                "nkeep": 0,
+                "segmentLength": 1.0,
+                "minChunkLength": 30.0,
+                "prominenceQuantile": 0.95,
+                "apply": "eegprep.zapline_plus_apply",
+                "projector_encoding": "lowrank_factors_float64le_base64",
+                "rules": {"min_duration_s": 8.0},
             },
         ),
         "bad_channels": (

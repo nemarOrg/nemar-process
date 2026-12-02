@@ -61,6 +61,9 @@ ICA_DEGENERATE: Final = "ica_degenerate"
 TIME_BUDGET: Final = "time_budget"
 INSUFFICIENT_DATA: Final = "insufficient_data"
 RANK_TOO_LOW: Final = "rank_too_low"
+# ... and one whose line noise the floor did not remove (its line-noise step skipped as too short), so a
+# decomposition would take the line in as sources
+LINE_NOISE_NOT_REMOVED: Final = "line_noise_not_removed"
 CUDA: Final = "cuda"  # the detail of an out_of_memory that was the GPU's
 # A recipe that starts from a stored floor product (nemar-ica given --floor-decisions): a recording whose
 # stored decisions are absent, were made on another input, contradict themselves or cannot be replayed
@@ -72,15 +75,28 @@ REASON = re.compile(r"[a-z0-9_]{1,40}")
 
 
 class RecordingError(Exception):
-    """A recording that could not be processed: ``code`` is the word, ``step`` the step id."""
+    """A recording that could not be processed: ``code`` is the word, ``step`` the step id.
+
+    ``facts`` are numbers the recipe measured before it stopped, keyed by columns of its recordings
+    table (``cli.stage_recording`` writes those of them the table has into the recording's row): what a
+    reader needs to see why, such as the frames and rank of a recording too short to decompose. They
+    are numbers, never text, so a row still holds no message.
+    """
 
     status: Status = "failed"
 
-    def __init__(self, code: Code, step: str | None = None, detail: str | None = None) -> None:
+    def __init__(
+        self,
+        code: Code,
+        step: str | None = None,
+        detail: str | None = None,
+        facts: dict[str, int | float] | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.step = step
         self.detail = detail
+        self.facts = dict(facts or {})
 
     def __str__(self) -> str:
         parts = [self.code]

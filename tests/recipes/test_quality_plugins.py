@@ -664,16 +664,11 @@ def test_at_250_5_hz_the_rows_are_every_half_hertz_up_to_exactly_125(
     assert view.declaration["parameters"]["window_s"] == 501 / 250.5
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TypeError,
-    reason=(
-        "eegprep's compute_spectra has no detrend argument (sccn/eegprep#689), so nemar-spectrum "
-        "cuts and mean-detrends Welch's windows itself; this test passes, and so fails as strict, "
-        "once compute_spectra accepts detrend, and the plugin's cutting can go"
-    ),
-)
 def test_compute_spectra_detrends_each_window_by_its_mean_when_asked(decomposition):
+    """sccn/eegprep#689, merged as #690 and in the pinned commit since the move to sccn/eegprep#1061:
+    compute_spectra mean-detrends each Welch window when asked, as nemar-spectrum's own windows do.
+    The plugin still cuts and detrends its windows itself; moving it onto ``detrend`` is a version of
+    the plugin (docs/upstream.md), and this test holds the equality that move rests on."""
     from eegprep.functions.sigprocfunc.spectopo import compute_spectra
 
     fit, _ = decomposition

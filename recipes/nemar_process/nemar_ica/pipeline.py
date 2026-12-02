@@ -51,7 +51,9 @@ from nemar_process.common.determinism import rounded
 from nemar_process.common.errors import (
     ICA_DEGENERATE,
     ICA_INELIGIBLE,
+    INSUFFICIENT_DATA,
     INTERNAL_ERROR,
+    LINE_NOISE_NOT_REMOVED,
     RANK_TOO_LOW,
     STEP_FAILED,
     RecordingError,
@@ -112,6 +114,45 @@ class Decomposition:
     positions: dict[str, Any] = field(default_factory=dict)
     sidecar: dict[str, str] = field(default_factory=dict)
     window: dict[str, Any] | None = None
+    # how much data the fit was given for its size (``eligibility``)
+    sufficiency: dict[str, Any] = field(default_factory=dict)
+
+
+def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, Any]]:
+    """Whether the recording has enough to decompose, before ASR: its rank and what it was judged on.
+
+    Skipped (``ica_ineligible`` at ``ica_eligibility``), with the good channels, the rank, the frames and
+    their ratio as the row's facts, when the rank is under ``steps.MIN_RANK`` (``rank_too_low``: one
+    component or none is not a decomposition), when the frames over the square of the rank are under
+    ``steps.MIN_FRAMES_PER_SQUARED_RANK`` (``insufficient_data``), and, for a recording that has enough,
+    when the floor left its line noise in (its line-noise step skipped for a reason of
+    ``steps.LINE_NOISE_SKIPS_REFUSED``: ``line_noise_not_removed``). Nothing is wrong with any of them.
+    A recording the floor skipped for another reason (``frequency_not_measurable``, under 112 Hz) is
+    decomposed, and what it was judged on names that reason (``line_noise_skipped``).
+    """
+    rank = steps.rank_of(n_good)
+    facts: dict[str, int | float] = {"n_good_channels": n_good, "rank": rank, "frames": frames}
+    if rank < steps.MIN_RANK:
+        raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", RANK_TOO_LOW, facts)
+    ratio = round(steps.frames_per_squared_rank(frames, rank), 4)
+    facts["frames_per_squared_rank"] = ratio
+    if steps.frames_per_squared_rank(frames, rank) < steps.MIN_FRAMES_PER_SQUARED_RANK:
+        raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", INSUFFICIENT_DATA, facts)
+    line_skip = next(
+        (skip["reason"] for skip in plan.skipped if skip["step_id"] == "line_noise"), None
+    )
+    if line_skip in steps.LINE_NOISE_SKIPS_REFUSED:
+        raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", LINE_NOISE_NOT_REMOVED, facts)
+    return rank, {
+        "frames": frames,
+        "rank": rank,
+        "frames_per_squared_rank": ratio,
+        "min_frames_per_squared_rank": steps.MIN_FRAMES_PER_SQUARED_RANK,
+        # why the floor did not remove line noise, when it did not (the owner's ruling of 2026-12-01:
+        # a recording under 112 Hz, `frequency_not_measurable`, is decomposed, its line normally
+        # removed by the acquisition's anti-aliasing filter); null when the floor removed it
+        "line_noise_skipped": line_skip,
+    }
 
 
 def state_text(document: dict[str, Any]) -> str:
@@ -319,8 +360,8 @@ def decomposition_input(
 
     ``preprocessing`` names, in the order they ran, the steps of the plan that changed the data the fit
     received (the functions of ``steps.PREPROCESSING_FUNCTIONS``: channel selection and removal, the
-    drift filter, each line-noise band-stop, ASR, the average reference); their parameters are those
-    steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
+    drift filter, Zapline-plus when it cleaned a noise frequency, ASR, the average reference); their
+    parameters are those steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
     of the recording (on the serving copy, store row order).
 
     On the serving copy the block also names the store (its source path, the channel group read and
@@ -331,7 +372,9 @@ def decomposition_input(
     """
     shaped = []
     for step in plan.steps:
-        if step.function in steps.PREPROCESSING_FUNCTIONS:
+        # Zapline-plus that found no noise frequency ran and left the samples as they were
+        unchanged = step.step_id == "line_noise" and not step.quality.get("noiseFrequenciesHz")
+        if step.function in steps.PREPROCESSING_FUNCTIONS and not unchanged:
             shaped.append({"step": step.step_id, "function": step.function})
     typed = channel_types(result)
     block: dict[str, Any] = {
@@ -670,10 +713,7 @@ def process(
     # ASR, so a recording they refuse never reached the decomposition, and its counts must not say so.
     with guarded("ica_eligibility"):
         good = io.channel_labels(eeg)
-        rank = steps.rank_of(len(good))
-        if rank < steps.MIN_RANK:
-            # one component (or none) is not a decomposition: nothing is wrong with the recording
-            raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", RANK_TOO_LOW)
+        rank, sufficiency = eligibility(plan, len(good), int(eeg["pnts"]))
 
     # ICLabel needs a scalp map: a recording that cannot have one fails now, not after the fit
     with guarded("iclabel_locations"):
@@ -738,11 +778,19 @@ def process(
         plan.add_step(
             "ica",
             steps.ICA_FUNCTION,
-            {**call, "rules": {"channel_types_sha256": given["channel_types_sha256"]}},
+            {
+                **call,
+                "rules": {
+                    "channel_types_sha256": given["channel_types_sha256"],
+                    "min_frames_per_squared_rank": steps.MIN_FRAMES_PER_SQUARED_RANK,
+                },
+            },
             description=steps.DESCRIPTIONS["ica"],
             quality={
                 "engine": settings.engine,
                 "rank": rank,
+                "frames": sufficiency["frames"],
+                "framesPerSquaredRank": sufficiency["frames_per_squared_rank"],
                 "iterations": fit["iterations"],
                 "stopReason": fit["stop_reason"],
                 "didConverge": fit["did_converge"],
@@ -792,4 +840,5 @@ def process(
         window=midsegment(
             good_sample_mask(result, bursts), result.srate_hz, steps.MIDSEGMENT_DURATION_S
         ),
+        sufficiency=sufficiency,
     )

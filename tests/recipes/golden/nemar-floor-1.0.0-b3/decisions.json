@@ -1,9 +1,6 @@
 {
   "bad_channels_branch": "ransac",
-  "bad_channels_removed": [
-    "O1",
-    "T6"
-  ],
+  "bad_channels_removed": [],
   "drift_kernel_length": 1005,
   "executed_steps": [
     "load",
@@ -11,19 +8,22 @@
     "flatline",
     "drift",
     "line_noise_measure",
+    "line_noise",
     "bad_channels",
     "bad_windows",
     "qc"
   ],
   "flatline_removed": [],
-  "line_noise_removed_hz": [],
+  "line_noise_removed_hz": [
+    60.009765625
+  ],
   "n_bad_segments": 40,
   "noise_only_channels": [
     "Pg1",
     "Pg2"
   ],
   "not_assessed_channels": [],
-  "plan_hash": "sha256:7d85b01e5272dacc4e0e823fd144e3cea44a61a1a9c8032f61d3fd31e8268a49",
+  "plan_hash": "sha256:41dc39ecf081f09d2a9007cbfc180c793dd640e714046fcf3a752f675be381d6",
   "recipe": {
     "id": "nemar-floor",
     "version": "1.0.0-b3"
@@ -32,16 +32,5 @@
     "signal-channels-typed",
     "locations-usable"
   ],
-  "skipped_steps": [
-    {
-      "function": "eegprep.pop_eegfiltnew",
-      "reason": "below_threshold",
-      "step_id": "line_noise_50"
-    },
-    {
-      "function": "eegprep.pop_eegfiltnew",
-      "reason": "below_threshold",
-      "step_id": "line_noise_60"
-    }
-  ]
+  "skipped_steps": []
 }

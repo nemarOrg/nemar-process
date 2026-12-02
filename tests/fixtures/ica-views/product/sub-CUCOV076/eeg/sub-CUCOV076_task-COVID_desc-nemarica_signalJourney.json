@@ -32,9 +32,9 @@
         ],
         "threads": 1,
         "torch": "2.12.1",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
-      "floor_plan_hash": "sha256:7d85b01e5272dacc4e0e823fd144e3cea44a61a1a9c8032f61d3fd31e8268a49",
+      "floor_plan_hash": "sha256:41dc39ecf081f09d2a9007cbfc180c793dd640e714046fcf3a752f675be381d6",
       "ica": {
         "asr": {
           "channels": [
@@ -46,12 +46,14 @@
             "C4",
             "P3",
             "P4",
+            "O1",
             "O2",
             "F7",
             "F8",
             "T3",
             "T4",
             "T5",
+            "T6",
             "FZ",
             "CZ",
             "PZ",
@@ -61,19 +63,23 @@
           "cutoff": 30.0,
           "max_dims": 0.66,
           "maxmem_mb": 1024,
-          "state_sha256": "48ce9b15f57d9a0158eed97ea901522be74bf9eacfb08d964141a4ea3fbc1f4f",
+          "state_sha256": "a5ae23eb7b73eeb07d3b7336aa5b0b1092577feb4e1b415d7ee0fa10e983281d",
           "step_size": 50,
           "window_len_s": 0.5
         },
-        "asr_burst_fraction": 0.240089,
+        "asr_burst_fraction": 0.274521,
         "asr_bursts": {
-          "fraction": 0.240089,
-          "n_repaired": 13541,
+          "fraction": 0.274521,
+          "n_repaired": 15483,
           "n_samples": 56400,
           "spans": [
             [
               0,
               149
+            ],
+            [
+              350,
+              449
             ],
             [
               650,
@@ -85,10 +91,6 @@
             ],
             [
               1150,
-              1449
-            ],
-            [
-              1450,
               2099
             ],
             [
@@ -104,7 +106,7 @@
               3299
             ],
             [
-              3400,
+              3350,
               3699
             ],
             [
@@ -113,7 +115,7 @@
             ],
             [
               3950,
-              4099
+              4149
             ],
             [
               4500,
@@ -121,15 +123,19 @@
             ],
             [
               4650,
-              5199
+              5249
             ],
             [
-              6450,
+              6400,
               6699
             ],
             [
               7000,
               7199
+            ],
+            [
+              9350,
+              9449
             ],
             [
               10300,
@@ -140,20 +146,24 @@
               11399
             ],
             [
-              12000,
+              11950,
               12149
             ],
             [
               12450,
-              12549
+              12599
             ],
             [
-              12800,
+              12750,
               13049
             ],
             [
               13200,
               13399
+            ],
+            [
+              13850,
+              13949
             ],
             [
               14100,
@@ -164,12 +174,12 @@
               14449
             ],
             [
-              17750,
+              17700,
               17849
             ],
             [
               18400,
-              18599
+              18649
             ],
             [
               18900,
@@ -185,7 +195,7 @@
             ],
             [
               20000,
-              20299
+              20349
             ],
             [
               20550,
@@ -216,11 +226,15 @@
               23549
             ],
             [
-              24500,
-              24699
+              23650,
+              23749
             ],
             [
-              24950,
+              24500,
+              24749
+            ],
+            [
+              24900,
               25149
             ],
             [
@@ -229,23 +243,31 @@
             ],
             [
               25800,
-              26149
+              26199
             ],
             [
               26500,
-              26699
+              26749
             ],
             [
               27050,
-              27199
+              27249
             ],
             [
               33925,
               34074
             ],
             [
+              38175,
+              38324
+            ],
+            [
               38675,
               38824
+            ],
+            [
+              38975,
+              39074
             ],
             [
               39525,
@@ -264,15 +286,15 @@
               46024
             ],
             [
-              46075,
+              46025,
               46174
             ],
             [
-              46225,
+              46275,
               46424
             ],
             [
-              46525,
+              46475,
               46774
             ],
             [
@@ -288,7 +310,7 @@
               47724
             ],
             [
-              47825,
+              47775,
               47924
             ],
             [
@@ -297,21 +319,33 @@
             ],
             [
               49175,
-              49274
+              49324
+            ],
+            [
+              52225,
+              52324
             ],
             [
               52425,
               52624
             ],
             [
-              54125,
+              53825,
+              53924
+            ],
+            [
+              54025,
               54374
+            ],
+            [
+              54425,
+              54524
             ]
           ],
           "threshold_uv": 1e-08
         },
         "best_iter": 4,
-        "best_ll": -2.662347436578345,
+        "best_ll": -2.5691952682645818,
         "bit_reproducible": true,
         "block_size": 131072,
         "browser_transform": {
@@ -326,12 +360,14 @@
             "C4",
             "P3",
             "P4",
+            "O1",
             "O2",
             "F7",
             "F8",
             "T3",
             "T4",
             "T5",
+            "T6",
             "FZ",
             "CZ",
             "PZ",
@@ -351,6 +387,13 @@
           "unit": "uV"
         },
         "browser_transform_reason": null,
+        "data_sufficiency": {
+          "frames": 56400,
+          "frames_per_squared_rank": 141.0,
+          "line_noise_skipped": null,
+          "min_frames_per_squared_rank": 20.0,
+          "rank": 20
+        },
         "decomposition_input": {
           "channel_types": [
             [
@@ -452,12 +495,14 @@
             "C4",
             "P3",
             "P4",
+            "O1",
             "O2",
             "F7",
             "F8",
             "T3",
             "T4",
             "T5",
+            "T6",
             "FZ",
             "CZ",
             "PZ",
@@ -476,6 +521,10 @@
             {
               "function": "eegprep.clean_drifts",
               "step": "drift"
+            },
+            {
+              "function": "eegprep.zapline_plus",
+              "step": "line_noise"
             },
             {
               "function": "eegprep.clean_channels",
@@ -502,12 +551,12 @@
         "engine": "pamica-torch",
         "engine_input_dtype": "float64",
         "fallback": false,
-        "final_ll": -2.662347436578345,
+        "final_ll": -2.5691952682645818,
         "floor": {
           "file_sha256": null,
           "image_digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
           "input_digest": "sha256:3a5e61929fd0bec6eca8a857acb77b13caf037ade2dd28bfbd460851d8c4de06",
-          "plan_hash": "sha256:7d85b01e5272dacc4e0e823fd144e3cea44a61a1a9c8032f61d3fd31e8268a49",
+          "plan_hash": "sha256:41dc39ecf081f09d2a9007cbfc180c793dd640e714046fcf3a752f675be381d6",
           "recipe": {
             "id": "nemar-floor",
             "version": "1.0.0-b3"
@@ -524,12 +573,14 @@
           "C4",
           "P3",
           "P4",
+          "O1",
           "O2",
           "F7",
           "F8",
           "T3",
           "T4",
           "T5",
+          "T6",
           "FZ",
           "CZ",
           "PZ",
@@ -552,13 +603,13 @@
         "input_profile": "archive",
         "iterations": 5,
         "max_iter": 5,
-        "n_good_channels": 19,
+        "n_good_channels": 21,
         "n_mix": 3,
         "n_models": 1,
         "pamica": {
           "backend": "AMICATorchNG",
           "best_iter": 4,
-          "best_ll": -2.662347436578345,
+          "best_ll": -2.5691952682645818,
           "block_size": 131072,
           "device": "cpu",
           "did_converge": false,
@@ -567,7 +618,7 @@
           "do_reject": false,
           "do_sphere": true,
           "dtype": "float64",
-          "final_ll": -2.662347436578345,
+          "final_ll": -2.5691952682645818,
           "invsigmax": 100.0,
           "invsigmin": 1e-05,
           "iterations": 5,
@@ -585,9 +636,9 @@
           "n_rejected_samples": 0,
           "newt_start": 50,
           "newtrate": 1.0,
-          "pcakeep": 18,
+          "pcakeep": 20,
           "pipeline": "pamica.AMICA(backend='torch').fit",
-          "rank": 18,
+          "rank": 20,
           "rejection_passes": 0,
           "rejint": 3,
           "rejsig": 3.0,
@@ -603,13 +654,13 @@
           "version": "0.4.0"
         },
         "parallel_width": 1,
-        "pcakeep": 18,
+        "pcakeep": 20,
         "positions": {
           "coordinate_system": "MNI305",
           "coordinate_units": "mm",
           "source": "electrodes.tsv"
         },
-        "rank": 18,
+        "rank": 20,
         "reference": "average",
         "reorder": "on",
         "seed": 5489,
@@ -632,7 +683,7 @@
         "torch_cuda": null,
         "torch_version": "2.12.1",
         "versions": {
-          "eegprep": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
+          "eegprep": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb",
           "onnxruntime": "1.32.0",
           "pamica": "0.4.0",
           "torch": "2.12.1"
@@ -685,7 +736,7 @@
             "version": "1.0.0-b3"
           },
           "unit": "fraction",
-          "value": 0.240089
+          "value": 0.274521
         },
         "durationS": {
           "bounds": {
@@ -724,10 +775,19 @@
             "version": "1.0.0-b3"
           },
           "unit": "count",
-          "value": 18
+          "value": 20
         },
         "lineNoiseAfterDb": {
-          "description": "Line-noise excess after the band-stop filters, at whichever of 50 and 60 Hz had the larger excess before them.",
+          "description": "Line-noise excess after Zapline-plus, at whichever of 50 and 60 Hz had the larger excess before it.",
+          "recipe": {
+            "name": "nemar-ica",
+            "version": "1.0.0-b3"
+          },
+          "unit": "dB",
+          "value": 0.835
+        },
+        "lineNoiseBeforeDb": {
+          "description": "Line-noise excess before Zapline-plus, at whichever of 50 and 60 Hz had the larger excess before it.",
           "recipe": {
             "name": "nemar-ica",
             "version": "1.0.0-b3"
@@ -735,14 +795,14 @@
           "unit": "dB",
           "value": 7.48
         },
-        "lineNoiseBeforeDb": {
-          "description": "Line-noise excess before the band-stop filters, at whichever of 50 and 60 Hz had the larger excess before them.",
+        "lineNoiseResidualDb": {
+          "description": "The largest excess Zapline-plus measured, after its extra pass, at a noise frequency it cleaned; above 3 dB the line was not fully removed. Null when it cleaned none.",
           "recipe": {
             "name": "nemar-ica",
             "version": "1.0.0-b3"
           },
           "unit": "dB",
-          "value": 7.48
+          "value": 2.545
         },
         "nChannelsInput": {
           "bounds": {
@@ -768,7 +828,7 @@
             "version": "1.0.0-b3"
           },
           "unit": "count",
-          "value": 19
+          "value": 21
         },
         "nNoiseOnlyChannels": {
           "bounds": {
@@ -820,7 +880,7 @@
             "version": "1.0.0-b3"
           },
           "unit": "%",
-          "value": 90.4762
+          "value": 100.0
         },
         "percentGoodSamples": {
           "bounds": {
@@ -833,7 +893,7 @@
             "version": "1.0.0-b3"
           },
           "unit": "%",
-          "value": 49.4043
+          "value": 42.2908
         },
         "samplingRateHz": {
           "bounds": {
@@ -853,39 +913,39 @@
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_channels.tsv",
           "role": "channels.tsv",
-          "sha256": "b3ab512ffefeb98851ab2c8daada8b06c66052a7dc657ebe7dacabe77078dc2e",
-          "size": 750
+          "sha256": "3ee06d14e2ad99f3b6936d47fef30faeb3c53336c0139be64e2c176a172cb644",
+          "size": 610
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_badsegments.tsv",
           "role": "badsegments.tsv",
-          "sha256": "921b8ae0c7271b57b2b884e3f2e71328fa3c5a7fb573a00f3fde8ea04338ac1b",
-          "size": 4085
+          "sha256": "a7c17a6f4e412af9f66827888955b5f3cbf8defdb7796e11721c7c2e18f425ef",
+          "size": 4395
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_samplemask.tsv",
           "role": "samplemask.tsv",
-          "sha256": "66c5e3cbe4db2fcbda97bba87a1bab02d0197c226e7ffc6171e151f4a081d71c",
-          "size": 3296
+          "sha256": "1ba5753e3fc1ee88a6b94c4de0808beda9b029bbfbfdf2c96ad417f26470ac0f",
+          "size": 3542
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_filters.json",
           "role": "filters.json",
-          "sha256": "9735cd002326b21154d19886e194dcaf121502885a41fc2d084e13c60dfb0f1c",
-          "size": 643
+          "sha256": "b1198d94147ab231a5a0287e897ef8334f0ae734323de2119b607347b7784b94",
+          "size": 9265
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json",
           "role": "qc.json",
-          "sha256": "8648a7c3c03fa41f949560bcc7bcd683b6a2ed5bba5cc99fbcf9b335d7cdd0e5",
-          "size": 3084
+          "sha256": "e09616fc5fbbd506bd4a4e2540e8d3a0ff1fd8fbf5dc7497744b44de86abb815",
+          "size": 3322
         },
         {
           "encoding": "application/json;canonical",
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_asr.json",
           "role": "asr.json",
-          "sha256": "48ce9b15f57d9a0158eed97ea901522be74bf9eacfb08d964141a4ea3fbc1f4f",
-          "size": 18325
+          "sha256": "a5ae23eb7b73eeb07d3b7336aa5b0b1092577feb4e1b415d7ee0fa10e983281d",
+          "size": 21646
         },
         {
           "columnLabels": [
@@ -897,12 +957,14 @@
             "C4",
             "P3",
             "P4",
+            "O1",
             "O2",
             "F7",
             "F8",
             "T3",
             "T4",
             "T5",
+            "T6",
             "FZ",
             "CZ",
             "PZ",
@@ -931,14 +993,16 @@
             "IC015",
             "IC016",
             "IC017",
-            "IC018"
+            "IC018",
+            "IC019",
+            "IC020"
           ],
-          "sha256": "88044a58e98d0cebca4d6c4eed023dddf27bb1944c398089400eaa2b84812592",
+          "sha256": "adf2454941e063aa4fd081e83db8d8ec1a0a9c061b9b0304362d6a5ed028bbe6",
           "shape": [
-            18,
-            19
+            20,
+            21
           ],
-          "size": 7505
+          "size": 9231
         },
         {
           "columnLabels": [
@@ -959,7 +1023,9 @@
             "PC015",
             "PC016",
             "PC017",
-            "PC018"
+            "PC018",
+            "PC019",
+            "PC020"
           ],
           "dtype": "float64",
           "encoding": "text/%.17g",
@@ -983,14 +1049,16 @@
             "IC015",
             "IC016",
             "IC017",
-            "IC018"
+            "IC018",
+            "IC019",
+            "IC020"
           ],
-          "sha256": "333e9391f82b7b5edabdd6cc866fae5cba708d4e9782dcb1ff6f04004bbf4a37",
+          "sha256": "52ca40b3ab8aa5904f6588f594ebbb08427555e0f449c0b2590ad00de49b9464",
           "shape": [
-            18,
-            18
+            20,
+            20
           ],
-          "size": 7378
+          "size": 9099
         },
         {
           "columnLabels": [
@@ -1002,12 +1070,14 @@
             "C4",
             "P3",
             "P4",
+            "O1",
             "O2",
             "F7",
             "F8",
             "T3",
             "T4",
             "T5",
+            "T6",
             "FZ",
             "CZ",
             "PZ",
@@ -1036,14 +1106,16 @@
             "PC015",
             "PC016",
             "PC017",
-            "PC018"
+            "PC018",
+            "PC019",
+            "PC020"
           ],
-          "sha256": "cf1fb6c77e246ab254e259cebcbbca154d386af17297248aa9a58f1b32ad7d08",
+          "sha256": "9572dd01cd46e7b5670a18417952068a4c928f0a88fb8b8ff7067f9841020115",
           "shape": [
-            18,
-            19
+            20,
+            21
           ],
-          "size": 7512
+          "size": 9225
         },
         {
           "columnLabels": [
@@ -1064,7 +1136,9 @@
             "IC015",
             "IC016",
             "IC017",
-            "IC018"
+            "IC018",
+            "IC019",
+            "IC020"
           ],
           "dtype": "float64",
           "encoding": "text/%.17g",
@@ -1079,36 +1153,38 @@
             "C4",
             "P3",
             "P4",
+            "O1",
             "O2",
             "F7",
             "F8",
             "T3",
             "T4",
             "T5",
+            "T6",
             "FZ",
             "CZ",
             "PZ",
             "Pg1",
             "Pg2"
           ],
-          "sha256": "01800e4fce0ee582979f90be10c8b16cdfe2aee2ae9ebac0d4906b724e803bbf",
+          "sha256": "6b3e25006c233538e6974b9fd0e423729379787b81ea98dee7497d942479c28f",
           "shape": [
-            19,
-            18
+            21,
+            20
           ],
-          "size": 6989
+          "size": 8619
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_components.tsv",
           "role": "components.tsv",
-          "sha256": "3f0e7af5334538883a8ed160edb3b214f95c316c1d4d1a66db9638e8134a6cc6",
-          "size": 1448
+          "sha256": "4b0d841ad3972b7e0496b8d2b72e349770e11c8d6e7c8dbccd8bf25698fee61c",
+          "size": 1600
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_ica.json",
           "role": "ica.json",
-          "sha256": "058ae136cf7f5bbd9707e37b835cb0a5b5cc799eeed645dbecaa5ef1c53f2451",
-          "size": 9350
+          "sha256": "72c166b570dbd617fd30c4522266c67fcc0eb55a6fd64704a0125a5a09cfddc1",
+          "size": 10076
         },
         {
           "columnLabels": [
@@ -1120,12 +1196,14 @@
             "C4",
             "P3",
             "P4",
+            "O1",
             "O2",
             "F7",
             "F8",
             "T3",
             "T4",
             "T5",
+            "T6",
             "FZ",
             "CZ",
             "PZ",
@@ -1154,35 +1232,37 @@
             "IC015",
             "IC016",
             "IC017",
-            "IC018"
+            "IC018",
+            "IC019",
+            "IC020"
           ],
-          "sha256": "e8473c5d3ab004939f148feeb5dd2b449d96d292ae9bfeae576236e8b1d95fdf",
+          "sha256": "515909c8483bf44c12a3202eca5d290561b3d288c8e4e38420926b4f5207f733",
           "shape": [
-            18,
-            19
+            20,
+            21
           ],
-          "size": 7513
+          "size": 9243
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_chanlocs.tsv",
           "role": "chanlocs.tsv",
-          "sha256": "80b91f4cb77048e7834c2442a551d88805869b73210840862ac47785978a5b6c",
-          "size": 1008
+          "sha256": "25f27df3412a33fb33dffdba500908adebf8536fd4109f1d046bb663a4d408d0",
+          "size": 1123
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_icclasses.json",
           "role": "icclasses.json",
-          "sha256": "6a395f1e9bd57325961eb4e92fb3282ce34ef74fab3fa993ef5db1302ca5572b",
-          "size": 353
+          "sha256": "5db9be799ac1feadb7201f6cd334ddb6e0245e5c497bd03aedbf4bac4b240876",
+          "size": 355
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_spectrum.tsv",
           "role": "spectrum.tsv",
-          "sha256": "298c3951581548891c1fb0c7c0a68cefab8a320c57b01ecfb4b62f8752545275",
-          "size": 76266
+          "sha256": "a09b03e1800a93b8be7d8596d66236d301ed3679b29f4c135ff6778784e7c5d9",
+          "size": 84197
         }
       ],
-      "plan_hash": "sha256:1f2898e1c337fad94f230945da34dbba8433a5a910b4b1c196adfcb15f9f48ae",
+      "plan_hash": "sha256:c3af2e8c4d6f9a8ba5f5e7189d6834b59489ead85167564fcebffe8c52c33835",
       "plugins": [
         {
           "checkpoint": "quality",
@@ -1224,18 +1304,7 @@
       "seeds": {
         "clean_channels.ransac": 5489
       },
-      "skipped_steps": [
-        {
-          "function": "eegprep.pop_eegfiltnew",
-          "reason": "below_threshold",
-          "step_id": "line_noise_50"
-        },
-        {
-          "function": "eegprep.pop_eegfiltnew",
-          "reason": "below_threshold",
-          "step_id": "line_noise_60"
-        }
-      ],
+      "skipped_steps": [],
       "views": [
         {
           "base": "nemar.sensor-field",
@@ -1315,6 +1384,14 @@
                 {
                   "name": "IC018",
                   "type": "number"
+                },
+                {
+                  "name": "IC019",
+                  "type": "number"
+                },
+                {
+                  "name": "IC020",
+                  "type": "number"
                 }
               ],
               "dims": [
@@ -1339,8 +1416,8 @@
               "format": "tsv",
               "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_mixing.tsv",
               "role": "values",
-              "sha256": "01800e4fce0ee582979f90be10c8b16cdfe2aee2ae9ebac0d4906b724e803bbf",
-              "size": 6989
+              "sha256": "6b3e25006c233538e6974b9fd0e423729379787b81ea98dee7497d942479c28f",
+              "size": 8619
             },
             {
               "columns": [
@@ -1377,8 +1454,8 @@
               "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_chanlocs.tsv",
               "position_source": "measured",
               "role": "layout",
-              "sha256": "80b91f4cb77048e7834c2442a551d88805869b73210840862ac47785978a5b6c",
-              "size": 1008
+              "sha256": "25f27df3412a33fb33dffdba500908adebf8536fd4109f1d046bb663a4d408d0",
+              "size": 1123
             },
             {
               "columns": [
@@ -1433,8 +1510,8 @@
               "format": "tsv",
               "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_components.tsv",
               "role": "components",
-              "sha256": "3f0e7af5334538883a8ed160edb3b214f95c316c1d4d1a66db9638e8134a6cc6",
-              "size": 1448
+              "sha256": "4b0d841ad3972b7e0496b8d2b72e349770e11c8d6e7c8dbccd8bf25698fee61c",
+              "size": 1600
             }
           ],
           "key": "icmaps",
@@ -1455,8 +1532,8 @@
             {
               "file": {
                 "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_servingunmixing.tsv",
-                "sha256": "e8473c5d3ab004939f148feeb5dd2b449d96d292ae9bfeae576236e8b1d95fdf",
-                "size": 7513
+                "sha256": "515909c8483bf44c12a3202eca5d290561b3d288c8e4e38420926b4f5207f733",
+                "size": 9243
               },
               "role": "unmixing"
             },
@@ -1472,16 +1549,16 @@
             {
               "file": {
                 "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_components.tsv",
-                "sha256": "3f0e7af5334538883a8ed160edb3b214f95c316c1d4d1a66db9638e8134a6cc6",
-                "size": 1448
+                "sha256": "4b0d841ad3972b7e0496b8d2b72e349770e11c8d6e7c8dbccd8bf25698fee61c",
+                "size": 1600
               },
               "role": "components"
             },
             {
               "file": {
                 "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_badsegments.tsv",
-                "sha256": "921b8ae0c7271b57b2b884e3f2e71328fa3c5a7fb573a00f3fde8ea04338ac1b",
-                "size": 4085
+                "sha256": "a7c17a6f4e412af9f66827888955b5f3cbf8defdb7796e11721c7c2e18f425ef",
+                "size": 4395
               },
               "role": "badsegments"
             }
@@ -1591,12 +1668,14 @@
                 "C4",
                 "P3",
                 "P4",
+                "O1",
                 "O2",
                 "F7",
                 "F8",
                 "T3",
                 "T4",
                 "T5",
+                "T6",
                 "FZ",
                 "CZ",
                 "PZ",
@@ -1615,6 +1694,10 @@
                 {
                   "function": "eegprep.clean_drifts",
                   "step": "drift"
+                },
+                {
+                  "function": "eegprep.zapline_plus",
+                  "step": "line_noise"
                 },
                 {
                   "function": "eegprep.clean_channels",
@@ -1659,12 +1742,14 @@
                 "C4",
                 "P3",
                 "P4",
+                "O1",
                 "O2",
                 "F7",
                 "F8",
                 "T3",
                 "T4",
                 "T5",
+                "T6",
                 "FZ",
                 "CZ",
                 "PZ",
@@ -1702,16 +1787,16 @@
             {
               "file": {
                 "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_channels.tsv",
-                "sha256": "b3ab512ffefeb98851ab2c8daada8b06c66052a7dc657ebe7dacabe77078dc2e",
-                "size": 750
+                "sha256": "3ee06d14e2ad99f3b6936d47fef30faeb3c53336c0139be64e2c176a172cb644",
+                "size": 610
               },
               "role": "channels"
             },
             {
               "file": {
                 "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_badsegments.tsv",
-                "sha256": "921b8ae0c7271b57b2b884e3f2e71328fa3c5a7fb573a00f3fde8ea04338ac1b",
-                "size": 4085
+                "sha256": "a7c17a6f4e412af9f66827888955b5f3cbf8defdb7796e11721c7c2e18f425ef",
+                "size": 4395
               },
               "role": "badsegments"
             }
@@ -1740,8 +1825,8 @@
               "format": "json",
               "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_icclasses.json",
               "role": "histogram",
-              "sha256": "6a395f1e9bd57325961eb4e92fb3282ce34ef74fab3fa993ef5db1302ca5572b",
-              "size": 353
+              "sha256": "5db9be799ac1feadb7201f6cd334ddb6e0245e5c497bd03aedbf4bac4b240876",
+              "size": 355
             }
           ],
           "key": "icclasses",
@@ -1807,6 +1892,11 @@
                   "unit": "dB"
                 },
                 {
+                  "name": "O1",
+                  "type": "number",
+                  "unit": "dB"
+                },
+                {
                   "name": "O2",
                   "type": "number",
                   "unit": "dB"
@@ -1833,6 +1923,11 @@
                 },
                 {
                   "name": "T5",
+                  "type": "number",
+                  "unit": "dB"
+                },
+                {
+                  "name": "T6",
                   "type": "number",
                   "unit": "dB"
                 },
@@ -1885,8 +1980,8 @@
               "format": "tsv",
               "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_spectrum.tsv",
               "role": "values",
-              "sha256": "298c3951581548891c1fb0c7c0a68cefab8a320c57b01ecfb4b62f8752545275",
-              "size": 76266
+              "sha256": "a09b03e1800a93b8be7d8596d66236d301ed3679b29f4c135ff6778784e7c5d9",
+              "size": 84197
             },
             {
               "columns": [
@@ -1923,8 +2018,8 @@
               "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_chanlocs.tsv",
               "position_source": "measured",
               "role": "layout",
-              "sha256": "80b91f4cb77048e7834c2442a551d88805869b73210840862ac47785978a5b6c",
-              "size": 1008
+              "sha256": "25f27df3412a33fb33dffdba500908adebf8536fd4109f1d046bb663a4d408d0",
+              "size": 1123
             }
           ],
           "key": "spectrum",
@@ -1956,7 +2051,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition: the quality floor, ASR with its state, the average reference, pAMICA's independent components and ICLabel (eegprep).",
-    "executionDate": "2026-12-01T11:58:36Z",
+    "executionDate": "2026-12-02T03:06:52Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b3"
@@ -1964,7 +2059,7 @@
   "processingSteps": [
     {
       "description": "Load recording",
-      "executionDateTime": "2026-12-01T11:58:33Z",
+      "executionDateTime": "2026-12-02T03:06:48Z",
       "inputSources": [
         {
           "entityLabels": {
@@ -2011,7 +2106,7 @@
         "functionCall": "eegprep.pop_load_frombids",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "load"
     },
@@ -2020,7 +2115,7 @@
         "load"
       ],
       "description": "Select the channels typed EEG",
-      "executionDateTime": "2026-12-01T11:58:33Z",
+      "executionDateTime": "2026-12-02T03:06:48Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after load",
@@ -2053,7 +2148,7 @@
         "functionCall": "eegprep.pop_select",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "signal_channels"
     },
@@ -2062,7 +2157,7 @@
         "signal_channels"
       ],
       "description": "Detect flat-line channels",
-      "executionDateTime": "2026-12-01T11:58:33Z",
+      "executionDateTime": "2026-12-02T03:06:48Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after signal_channels",
@@ -2090,7 +2185,7 @@
         "functionCall": "eegprep.clean_flatlines",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "flatline"
     },
@@ -2099,7 +2194,7 @@
         "flatline"
       ],
       "description": "Remove slow drifts",
-      "executionDateTime": "2026-12-01T11:58:33Z",
+      "executionDateTime": "2026-12-02T03:06:49Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after flatline",
@@ -2131,7 +2226,7 @@
         "functionCall": "eegprep.clean_drifts",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "drift"
     },
@@ -2140,7 +2235,7 @@
         "drift"
       ],
       "description": "Measure line noise",
-      "executionDateTime": "2026-12-01T11:58:33Z",
+      "executionDateTime": "2026-12-02T03:06:49Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after drift",
@@ -2189,27 +2284,28 @@
         "peak": "nearest_bin",
         "percent": 100,
         "statistic": "mean_over_channels_of_db",
-        "threshold_db": 10.0,
         "winsize": null,
         "wintype": "hamming"
       },
       "qualityMetrics": {
         "afterDb": {
-          "50": 0.072,
-          "60": 7.48
+          "50": 0.128,
+          "60": 0.835
         },
         "beforeDb": {
           "50": 0.072,
           "60": 7.48
         },
-        "remeasured": false,
-        "removedHz": []
+        "remeasured": true,
+        "removedHz": [
+          60.009765625
+        ]
       },
       "software": {
         "functionCall": "eegprep.functions.sigprocfunc.spectopo.compute_spectra",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "line_noise_measure"
     },
@@ -2217,13 +2313,115 @@
       "dependsOn": [
         "line_noise_measure"
       ],
-      "description": "Detect bad channels",
-      "executionDateTime": "2026-12-01T11:58:34Z",
+      "description": "Remove line noise at 50 or 60 Hz and its harmonics with Zapline-plus (spatial filters fitted per chunk)",
+      "executionDateTime": "2026-12-02T03:06:49Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after line_noise_measure",
           "sourceType": "previousStepOutput",
           "stepId": "line_noise_measure"
+        }
+      ],
+      "name": "eegprep.zapline_plus",
+      "outputTargets": [
+        {
+          "description": "EEG working copy after line_noise",
+          "format": "EEGLAB EEG dict (float64)",
+          "targetType": "in-memory"
+        }
+      ],
+      "parameters": {
+        "adaptiveNremove": true,
+        "adaptiveSigma": true,
+        "apply": "eegprep.zapline_plus_apply",
+        "chunkLength": 0.0,
+        "coarseFreqDetectLowerPowerDiff": 1.76091259055681,
+        "coarseFreqDetectPowerDiff": 4.0,
+        "detailedFreqBoundsLower": [
+          -0.4,
+          0.1
+        ],
+        "detailedFreqBoundsUpper": [
+          -0.05,
+          0.05
+        ],
+        "detectionWinsize": 6.0,
+        "extra_pass_db": 3.0,
+        "fixedNremove": 1,
+        "freqDetectMultFine": 2.0,
+        "maxProportionAboveUpper": 0.005,
+        "maxProportionBelowLower": 0.005,
+        "maxfreq": 63.0,
+        "maxsigma": 5.0,
+        "minChunkLength": 30.0,
+        "minfreq": 47.0,
+        "minsigma": 2.5,
+        "nkeep": 0,
+        "noiseCompDetectSigma": 3.0,
+        "noisefreqs": null,
+        "projector_encoding": "lowrank_factors_float64le_base64",
+        "prominenceQuantile": 0.95,
+        "rules": {
+          "min_duration_s": 8.0
+        },
+        "searchIndividualNoise": true,
+        "segmentLength": 1.0,
+        "winSizeCompleteSpectrum": 300.0
+      },
+      "qualityMetrics": {
+        "componentsRemoved": [
+          [
+            4,
+            2,
+            4,
+            4
+          ]
+        ],
+        "excessDbBeforeExtraPass": [
+          2.544589
+        ],
+        "excessDbFinal": [
+          2.544589
+        ],
+        "nChunks": [
+          4
+        ],
+        "noiseFrequenciesHz": [
+          60.009765625
+        ],
+        "noisePowerCleanDb": [
+          -2.581729
+        ],
+        "noisePowerRawDb": [
+          10.384948
+        ],
+        "spectrumWindowS": 35.0,
+        "stageFrequenciesHz": [
+          60.009765625
+        ],
+        "stagePasses": [
+          1
+        ]
+      },
+      "software": {
+        "functionCall": "eegprep.zapline_plus",
+        "name": "eegprep",
+        "url": "https://github.com/sccn/eegprep",
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
+      },
+      "stepId": "line_noise"
+    },
+    {
+      "dependsOn": [
+        "line_noise"
+      ],
+      "description": "Detect bad channels",
+      "executionDateTime": "2026-12-02T03:06:50Z",
+      "inputSources": [
+        {
+          "outputId": "EEG working copy after line_noise",
+          "sourceType": "previousStepOutput",
+          "stepId": "line_noise"
         }
       ],
       "name": "eegprep.clean_channels",
@@ -2262,7 +2460,7 @@
       },
       "qualityMetrics": {
         "branch": "ransac",
-        "nRemoved": 2,
+        "nRemoved": 0,
         "nUsableLocations": 19,
         "noiseCriterionApplied": true,
         "noiseOnlyChannels": [
@@ -2270,16 +2468,13 @@
           "Pg2"
         ],
         "notAssessedChannels": [],
-        "removedChannels": [
-          "O1",
-          "T6"
-        ]
+        "removedChannels": []
       },
       "software": {
         "functionCall": "eegprep.clean_channels",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "bad_channels"
     },
@@ -2288,7 +2483,7 @@
         "bad_channels"
       ],
       "description": "Detect bad windows",
-      "executionDateTime": "2026-12-01T11:58:34Z",
+      "executionDateTime": "2026-12-02T03:06:50Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after bad_channels",
@@ -2364,15 +2559,15 @@
         ]
       },
       "qualityMetrics": {
-        "nSamplesRemoved": 28536,
+        "nSamplesRemoved": 32548,
         "nSegments": 40,
-        "percentGoodSamples": 49.4043
+        "percentGoodSamples": 42.2908
       },
       "software": {
         "functionCall": "eegprep.clean_windows",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "bad_windows"
     },
@@ -2381,7 +2576,7 @@
         "bad_windows"
       ],
       "description": "Quality metrics",
-      "executionDateTime": "2026-12-01T11:58:34Z",
+      "executionDateTime": "2026-12-02T03:06:50Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after bad_windows",
@@ -2416,8 +2611,8 @@
         ]
       },
       "qualityMetrics": {
-        "percentGoodChannels": 90.4762,
-        "percentGoodSamples": 49.4043
+        "percentGoodChannels": 100.0,
+        "percentGoodSamples": 42.2908
       },
       "software": {
         "functionCall": "nemar_process.qc.floor_metrics",
@@ -2431,7 +2626,7 @@
         "qc"
       ],
       "description": "Repair bursts with artifact subspace reconstruction, keeping its calibration state, and measure the share of samples it repairs",
-      "executionDateTime": "2026-12-01T11:58:35Z",
+      "executionDateTime": "2026-12-02T03:06:51Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after qc",
@@ -2475,10 +2670,10 @@
         "window_len": null
       },
       "qualityMetrics": {
-        "burstFraction": 0.240089,
+        "burstFraction": 0.274521,
         "channelsNamed": true,
-        "nBurstSpans": 59,
-        "stateSha256": "48ce9b15f57d9a0158eed97ea901522be74bf9eacfb08d964141a4ea3fbc1f4f",
+        "nBurstSpans": 67,
+        "stateSha256": "a5ae23eb7b73eeb07d3b7336aa5b0b1092577feb4e1b415d7ee0fa10e983281d",
         "stepSize": 50,
         "windowLenS": 0.5
       },
@@ -2486,7 +2681,7 @@
         "functionCall": "eegprep.clean_asr",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "asr"
     },
@@ -2495,7 +2690,7 @@
         "asr"
       ],
       "description": "Re-reference to the average of the good channels",
-      "executionDateTime": "2026-12-01T11:58:35Z",
+      "executionDateTime": "2026-12-02T03:06:51Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after asr",
@@ -2515,14 +2710,14 @@
         "ref": []
       },
       "qualityMetrics": {
-        "nChannels": 19,
+        "nChannels": 21,
         "reference": "average"
       },
       "software": {
         "functionCall": "eegprep.pop_reref",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "reref"
     },
@@ -2531,7 +2726,7 @@
         "reref"
       ],
       "description": "Decompose the repaired, re-referenced data into independent components",
-      "executionDateTime": "2026-12-01T11:58:36Z",
+      "executionDateTime": "2026-12-02T03:06:52Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after reref",
@@ -2625,13 +2820,14 @@
         "min_nd": 1e-07,
         "n_mix": 3,
         "n_models": 1,
-        "pcakeep": 18,
+        "pcakeep": 20,
         "rejint": 3,
         "rejsig": 3.0,
         "rejstart": 2,
         "reorder": "on",
         "rules": {
-          "channel_types_sha256": "3c5002233aa36a975b1de9586e438e98ccff404371159626ae56335d244280d2"
+          "channel_types_sha256": "3c5002233aa36a975b1de9586e438e98ccff404371159626ae56335d244280d2",
+          "min_frames_per_squared_rank": 20.0
         },
         "seed": 5489,
         "threads": 1,
@@ -2641,16 +2837,18 @@
       "qualityMetrics": {
         "didConverge": false,
         "engine": "pamica-torch",
-        "finalLogLikelihood": -2.662347436578345,
+        "finalLogLikelihood": -2.5691952682645818,
+        "frames": 56400,
+        "framesPerSquaredRank": 141.0,
         "iterations": 5,
-        "rank": 18,
+        "rank": 20,
         "stopReason": "max_iter"
       },
       "software": {
         "functionCall": "eegprep.pop_runica",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "ica"
     },
@@ -2659,7 +2857,7 @@
         "ica"
       ],
       "description": "Classify the components with ICLabel",
-      "executionDateTime": "2026-12-01T11:58:36Z",
+      "executionDateTime": "2026-12-02T03:06:52Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after ica",
@@ -2717,7 +2915,7 @@
         "functionCall": "eegprep.pop_iclabel",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4df5bbe8cd4adcdcc9e1235b59d05854338778f4"
+        "version": "0.5.0+a38e07bdcede5caa65ebd247930169c910c708cb"
       },
       "stepId": "iclabel"
     },
@@ -2726,7 +2924,7 @@
         "iclabel"
       ],
       "description": "Quality plugin nemar-quality 0.2.0 (quality)",
-      "executionDateTime": "2026-12-01T11:58:36Z",
+      "executionDateTime": "2026-12-02T03:06:52Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after iclabel",
@@ -2764,7 +2962,7 @@
             "version": "0.2.0"
           },
           "unit": "nat",
-          "value": 0.019334166204206582
+          "value": 0.02371879822191758
         },
         "nemar-quality:percentBrainComponents": {
           "bounds": {
@@ -2777,7 +2975,7 @@
             "version": "0.2.0"
           },
           "unit": "%",
-          "value": 50.0
+          "value": 55.0
         }
       },
       "software": {
@@ -2792,7 +2990,7 @@
         "nemar-quality"
       ],
       "description": "Quality plugin nemar-spectrum 0.1.0 (quality)",
-      "executionDateTime": "2026-12-01T11:58:36Z",
+      "executionDateTime": "2026-12-02T03:06:52Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after nemar-quality",
@@ -2832,28 +3030,28 @@
   "schema_version": "0.1.0",
   "sj_version": "0.1.0",
   "summaryMetrics": {
-    "asrBurstFraction": 0.240089,
+    "asrBurstFraction": 0.274521,
     "durationS": 282.0,
     "icaDidConverge": false,
-    "icaFinalLogLikelihood": -2.662347436578345,
+    "icaFinalLogLikelihood": -2.5691952682645818,
     "icaIterations": 5,
-    "icaRank": 18,
+    "icaRank": 20,
     "lineNoiseAfterDb": {
-      "50": 0.072,
-      "60": 7.48
+      "50": 0.128,
+      "60": 0.835
     },
     "lineNoiseBeforeDb": {
       "50": 0.072,
       "60": 7.48
     },
     "nChannelsInput": 22,
-    "nGoodChannels": 19,
+    "nGoodChannels": 21,
     "nNoiseOnlyChannels": 2,
     "nNotAssessedChannels": 0,
     "nSignalChannels": 21,
-    "nemar-quality:percentBrainComponents": 50.0,
-    "percentGoodChannels": 90.4762,
-    "percentGoodSamples": 49.4043,
+    "nemar-quality:percentBrainComponents": 55.0,
+    "percentGoodChannels": 100.0,
+    "percentGoodSamples": 42.2908,
     "samplingRateHz": 200.0
   }
 }

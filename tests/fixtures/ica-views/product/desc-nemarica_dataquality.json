@@ -38,9 +38,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 0.240089,
-          "median": 0.240089,
-          "min": 0.240089,
+          "max": 0.274521,
+          "median": 0.274521,
+          "min": 0.274521,
           "n": 1,
           "unit": "fraction"
         },
@@ -104,14 +104,14 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 18,
-          "median": 18.0,
-          "min": 18,
+          "max": 20,
+          "median": 20.0,
+          "min": 20,
           "n": 1,
           "unit": "count"
         },
         "lineNoiseBeforeDb": {
-          "description": "Line-noise excess before the band-stop filters, at whichever of 50 and 60 Hz had the larger excess before them.",
+          "description": "Line-noise excess before Zapline-plus, at whichever of 50 and 60 Hz had the larger excess before it.",
           "histogram": {
             "counts": [
               0,
@@ -172,9 +172,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 0.019334,
-          "median": 0.019334,
-          "min": 0.019334,
+          "max": 0.023719,
+          "median": 0.023719,
+          "min": 0.023719,
           "n": 1,
           "unit": "nat"
         },
@@ -210,9 +210,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 50.0,
-          "median": 50.0,
-          "min": 50.0,
+          "max": 55.0,
+          "median": 55.0,
+          "min": 55.0,
           "n": 1,
           "unit": "%"
         },
@@ -248,9 +248,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 90.4762,
-          "median": 90.4762,
-          "min": 90.4762,
+          "max": 100.0,
+          "median": 100.0,
+          "min": 100.0,
           "n": 1,
           "unit": "%"
         },
@@ -286,9 +286,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 49.4043,
-          "median": 49.4043,
-          "min": 49.4043,
+          "max": 42.2908,
+          "median": 42.2908,
+          "min": 42.2908,
           "n": 1,
           "unit": "%"
         }
@@ -298,41 +298,41 @@
       "not_processed_truncated": 0,
       "observed_range": {
         "asrBurstFraction": {
-          "max": 0.240089,
-          "min": 0.240089
+          "max": 0.274521,
+          "min": 0.274521
         },
         "icaIterations": {
           "max": 5,
           "min": 5
         },
         "icaRank": {
-          "max": 18,
-          "min": 18
+          "max": 20,
+          "min": 20
         },
         "lineNoiseBeforeDb": {
           "max": 7.48,
           "min": 7.48
         },
         "nemar-quality:mutualInformationReduction": {
-          "max": 0.019334,
-          "min": 0.019334
+          "max": 0.023719,
+          "min": 0.023719
         },
         "nemar-quality:percentBrainComponents": {
-          "max": 50.0,
-          "min": 50.0
+          "max": 55.0,
+          "min": 55.0
         },
         "percentGoodChannels": {
-          "max": 90.4762,
-          "min": 90.4762
+          "max": 100.0,
+          "min": 100.0
         },
         "percentGoodSamples": {
-          "max": 49.4043,
-          "min": 49.4043
+          "max": 42.2908,
+          "min": 42.2908
         }
       },
       "profile": "archive",
       "recipe_version": "1.0.0-b3",
-      "record_sha256": "86b33f437d844488360f045e7bfb3aec533f908001e4c5667060656edf7708fe"
+      "record_sha256": "b81e09895906e903998a6357717a3196ec45343f87feae1f3a9955c292962401"
     }
   }
 }

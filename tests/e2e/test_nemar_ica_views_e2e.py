@@ -29,6 +29,7 @@ a directory to write the fresh product and its index into, which is how the copy
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -353,7 +354,7 @@ def test_the_table_row_fills_the_brain_share_and_mir_and_counts_every_checkpoint
     (quality,) = [s for s in record["processingSteps"] if s["stepId"] == "nemar-quality"]
     mir = quality["qualityMetrics"]["nemar-quality:mutualInformationReduction"]["value"]
     assert float(row["mir_nats"]) == round(mir, 6)
-    assert row["skipped_steps"] == "line_noise_50:below_threshold,line_noise_60:below_threshold"
+    assert row["skipped_steps"] == "n/a"
     (parsed,) = rules.parse_recordings_lines(lines)
     outcomes = rules.recording_outcomes(parsed, steps.CHECKPOINTS)
     assert [outcome["status"] for outcome in outcomes] == ["passed"] * len(steps.CHECKPOINTS)
@@ -411,11 +412,15 @@ MACHINE = frozenset(
 )
 RELEASE = (("process", "version"), ("process", "commit"))
 DIGEST = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
+# Zapline-plus's stored factors (``_filters.json``, ``lineNoise.zapline``): float64 bytes as base64, whose
+# last bits are the machine's like any float's, so only their decoded length is compared
+FACTORS = frozenset({"unmixing", "mixing"})
 
 
 def skeleton(value, path=()):
-    """A JSON value with what ``MACHINE``, ``CLOCKS``, ``RELEASE`` and ``DIGEST`` name masked and every
-    float replaced by its type: the keys, the texts, the integers and the shape of every list kept."""
+    """A JSON value with what ``MACHINE``, ``CLOCKS``, ``RELEASE`` and ``DIGEST`` name masked, every
+    float replaced by its type and each of Zapline-plus's base64 factors (``FACTORS``) by its count of
+    float64 values: the keys, the texts, the integers and the shape of every list kept."""
     key = path[-1] if path else None
     if key in CLOCKS:
         return "<clock>"
@@ -423,6 +428,8 @@ def skeleton(value, path=()):
         return "<machine>"
     if key == "counts" and isinstance(value, list):
         return "<counts>"
+    if key in FACTORS and isinstance(value, str):
+        return "<float64 x {}>".format(len(base64.b64decode(value, validate=True)) // 8)
     if isinstance(value, float):
         return "<float>"
     if isinstance(value, str):

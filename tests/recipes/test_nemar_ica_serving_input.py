@@ -2,7 +2,7 @@
 (nemarOrg/nemar-process#79).
 
 The decomposition gets the same preprocessing on both inputs (the floor's own chain: ``clean_drifts``,
-the line-noise band-stop and RANSAC at 0.8 with ``max_broken_time`` 0.4, then ASR with the owner's cutoff of 30
+Zapline-plus line-noise removal and RANSAC at 0.8 with ``max_broken_time`` 0.4, then ASR with the owner's cutoff of 30
 repairing, the share of samples it repairs measured, the average reference), and pAMICA runs with
 AMICA's convergence stops on and its sample rejection off (its schedule recorded). On the serving copy the product adds the browser's
 matrix, ``_servingunmixing.tsv``: the unmixing with the average reference over the kept channels and
@@ -21,7 +21,7 @@ only the two external hosts):
   store's (a microvolt store and a millivolt store);
 * the record: ``decomposition_input`` (the steps that shaped the input, the store and its digest, the
   channels, the unit, the reference) and ``browser_transform``;
-* the chain on the serving copy: ASR runs with its state, the line-noise band-stop runs, no step is
+* the chain on the serving copy: ASR runs with its state, Zapline-plus removes the line, no step is
   skipped for the input; the plan hash follows the ASR cutoff and the rejection switch;
 * the rejection schedule and the convergence stops reach pAMICA's backend, which rejects nothing;
 * ASR repairs and nothing is cut; the share of samples it repairs (``asrBurstFraction``) follows
@@ -95,7 +95,8 @@ BURST = (int(30 * z.RATE), int(30.6 * z.RATE))  # 0.6 s of a large 7 Hz burst on
 
 def counts_of(seed: int) -> np.ndarray:
     """Eight correlated channels in counts, in ``ORDER``, with ``FLAT`` constant, a 50 Hz line on
-    every channel, strong enough for the floor's band-stop, and a burst ASR's cutoff of 30 finds."""
+    every channel, which the floor's Zapline-plus detects and removes, and a burst ASR's cutoff of 30
+    finds."""
     counts = z._signal(seed) * 4
     time = np.arange(z.N_SAMPLES) / z.RATE
     counts = counts + np.round(600 * np.sin(2 * np.pi * 50 * time)).astype(int)
@@ -447,7 +448,7 @@ def test_the_serving_copy_gets_the_full_chain(runs):
     run = runs[STORE]
     record = run.product.record
     ids = [step["stepId"] for step in record["processingSteps"]]
-    for step_id in ("flatline", "drift", "line_noise_measure", "line_noise_50", "asr", "reref"):
+    for step_id in ("flatline", "drift", "line_noise_measure", "line_noise", "asr", "reref"):
         assert step_id in ids
     skipped = record["extensions"]["nemar"]["skipped_steps"]
     assert "asr" not in [entry["step_id"] for entry in skipped]
@@ -457,7 +458,7 @@ def test_the_serving_copy_gets_the_full_chain(runs):
     assert [(entry["step"], entry["function"]) for entry in preprocessing] == [
         ("flatline", "eegprep.clean_flatlines"),
         ("drift", "eegprep.clean_drifts"),
-        ("line_noise_50", "eegprep.pop_eegfiltnew"),
+        ("line_noise", "eegprep.zapline_plus"),
         ("bad_channels", "eegprep.clean_channels"),
         ("asr", "eegprep.clean_asr"),
         ("reref", "eegprep.pop_reref"),
@@ -576,7 +577,10 @@ def test_a_known_non_eeg_row_is_never_decomposed_whatever_the_other_rows_state(r
 def test_the_types_digest_is_hashed_in_the_plan(runs):
     record = runs[TYPED].product.record
     digest = block_of(runs[TYPED])["decomposition_input"]["channel_types_sha256"]
-    assert step_of(record, "ica")["parameters"]["rules"] == {"channel_types_sha256": digest}
+    assert step_of(record, "ica")["parameters"]["rules"] == {
+        "channel_types_sha256": digest,
+        "min_frames_per_squared_rank": 20.0,
+    }
     assert digest != block_of(runs[STORE])["decomposition_input"]["channel_types_sha256"]
     stored = record["extensions"]["nemar"]["plan_hash"]
     changed = copy.deepcopy(plans.resolved_plan(record))

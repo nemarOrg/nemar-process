@@ -75,6 +75,7 @@ import contextlib
 import copy
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -372,6 +373,21 @@ def row_for(
     }
 
 
+def with_facts(recipe: Recipe, row: dict[str, Any], error: BaseException) -> dict[str, Any]:
+    """``row`` with the numbers a recording's error measured (``RecordingError.facts``) that are columns
+    of the recipe's table and not one of the row's own words; anything else is left out, and a value
+    that is not a finite number (or is a bool) is too, so the row stays one the table writes."""
+    facts = getattr(error, "facts", None) or {}
+    columns = {column.name for column in recipe.columns} - set(row)
+    for name, value in facts.items():
+        if name not in columns or isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if isinstance(value, float) and not math.isfinite(value):
+            continue
+        row[name] = value
+    return row
+
+
 def report(path: str, row: dict[str, Any]) -> None:
     line = "recording={} status={} code={}".format(path, row["status"], row["code"] or "n/a")
     if row.get("step"):
@@ -443,7 +459,7 @@ def stage_recording(
         return product.row, list(product.files)
     except Exception as error:  # noqa: BLE001  one recording's failure (a MemoryError too) never ends the run
         shutil.rmtree(private, ignore_errors=True)
-        return row_for(recording.path, *outcome_of(error)), None
+        return with_facts(recipe, row_for(recording.path, *outcome_of(error)), error), None
     except BaseException:  # a SIGTERM's SystemExit: nothing of the recording stays
         shutil.rmtree(private, ignore_errors=True)
         raise

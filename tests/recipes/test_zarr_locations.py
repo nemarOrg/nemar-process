@@ -542,8 +542,10 @@ def test_nemar_ica_passes_its_precondition_on_a_located_store_and_records_iclabe
 
 @pytest.fixture(scope="module")
 def ica_refused_run(located, tmp_path_factory):
-    """nemar-ica on the stores whose positions the reader refuses, and one that declares none: each
-    ends ``iclabel_no_locations`` before the fit and writes no record of its own."""
+    """nemar-ica on the stores whose positions the reader refuses, and one that declares none: the
+    three refused end ``iclabel_no_locations`` before the fit, the one that declares none (2 s, under
+    the data gate) ends ``insufficient_data`` at ``ica_eligibility`` before that check, and none writes
+    a record of its own."""
     out = tmp_path_factory.mktemp("ica-refused")
     extra = ["--ica-max-iter", "5", *recordings(BAD_UNITS, BAD_SYSTEM, NO_MATCH, STANDARD)]
     code, line = run(located, "nemar-ica", out, *extra)
@@ -554,16 +556,27 @@ def test_the_dataset_record_keeps_the_readers_reason_for_a_store_that_fails_icla
     ica_refused_run,
 ):
     """A recording that ends ``iclabel_no_locations`` writes no record, so the reader's reason (units,
-    coordinate system, labels) is kept by the dataset record, under the store's path."""
+    coordinate system, labels) is kept by the dataset record, under the store's path. The store with
+    the fixture's 22 labels holds 2 s (500 frames for a rank near 20, K near 1), so nemar-ica's data
+    gate, which comes before the location check, skips it first (``insufficient_data``, its numbers in
+    its row)."""
     code, line, out = ica_refused_run
     assert code == 4
-    assert line["counts"] == {"discovered": 4, "failed": 4, "skipped": 0, "succeeded": 0}
+    assert line["counts"] == {"discovered": 4, "failed": 3, "skipped": 1, "succeeded": 0}
     rows = ica_rows(out)
-    for path in (BAD_UNITS, BAD_SYSTEM, NO_MATCH, STANDARD):
+    for path in (BAD_UNITS, BAD_SYSTEM, NO_MATCH):
         assert (rows[path]["step"], rows[path]["detail"]) == (
             "iclabel_locations",
             "iclabel_no_locations",
         )
+    standard = rows[STANDARD]
+    assert (standard["status"], standard["step"], standard["detail"]) == (
+        "skipped",
+        "ica_eligibility",
+        "insufficient_data",
+    )
+    assert int(standard["frames"]) == 500
+    assert float(standard["frames_per_squared_rank"]) < 20.0
     assert not [p for p in out.rglob("sub-*") if p.is_file()]
     record = dataset_record(out, "ica")
     nemar = record["extensions"]["nemar"]

@@ -20,6 +20,7 @@ sample mask ``clean_windows`` returns), never recomputed from the data.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,7 +40,6 @@ from nemar_process.common.params import signature_defaults
 
 SPECTRA_FUNCTION = "eegprep.functions.sigprocfunc.spectopo.compute_spectra"
 LINE_FREQUENCIES = (50, 60)
-LINE_THRESHOLD_DB = 10.0
 # The ten spectrum bins around a line frequency that are the baseline: the legacy `linenoise_magn`
 # of sccn/NEMAR-pipeline takes bins ind-6:ind-2 and ind+2:ind+6.
 NEIGHBOR_BIN_OFFSETS = (-6, -5, -4, -3, -2, 2, 3, 4, 5, 6)
@@ -165,7 +165,6 @@ def line_noise_parameters() -> dict[str, Any]:
     return {
         **signature_defaults(compute_spectra, ("percent", "winsize", "overlap", "nfft", "wintype")),
         "frequencies_hz": list(LINE_FREQUENCIES),
-        "threshold_db": LINE_THRESHOLD_DB,
         "peak": "nearest_bin",
         "neighbor_bin_offsets": list(NEIGHBOR_BIN_OFFSETS),
         "statistic": "mean_over_channels_of_db",
@@ -330,7 +329,8 @@ def floor_metrics(
     robust_names: list[str],
     line_before: dict[int, float | None],
     line_after: dict[int, float | None],
-    removed_hz: list[int],
+    removed_hz: Sequence[float],
+    line_removal: Mapping[str, Any] | None,
     duration_s: float,
     srate_hz: float,
 ) -> dict[str, Any]:
@@ -355,6 +355,17 @@ def floor_metrics(
             "beforeDb": _by_frequency(line_before),
             "afterDb": _by_frequency(line_after),
             "removedHz": sorted(removed_hz),
+            # what Zapline-plus measured of each frequency it cleaned, before its extra pass and at the
+            # end (its excess over the surroundings, dB), with the extra pass's threshold; null when the
+            # line-noise step was skipped. A final excess above the threshold is a line the floor left.
+            "zapline": None
+            if line_removal is None
+            else {
+                "frequenciesHz": list(line_removal["noiseFrequenciesHz"]),
+                "extraPassDb": line_removal["extraPassDb"],
+                "excessDbBeforeExtraPass": list(line_removal["excessDbBeforeExtraPass"]),
+                "excessDbFinal": list(line_removal["excessDbFinal"]),
+            },
         },
         "robustAmplitude": {
             "unit": "as loaded",
