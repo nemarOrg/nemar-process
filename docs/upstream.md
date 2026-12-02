@@ -152,6 +152,9 @@ The move also brings the commits merged to `develop` since `4df5bbe8` (275), mos
 - `compute_spectra` takes `detrend` (`False`, `"constant"` or `"linear"`, sccn/eegprep#689, merged as #690), passed to SciPy's `welch` for each window; its default, `False`, computes as before, and the line-noise measurement records only the five defaults it named before.
   `test_compute_spectra_detrends_each_window_by_its_mean_when_asked` (`tests/recipes/test_quality_plugins.py`), the strict expected failure that waited for it, now passes and is an ordinary test; nemar-spectrum still cuts and detrends its windows itself, and moving it onto `detrend` is a version of that plugin.
 - ASR's covariance in `asr_process_r` is taken with `finite_matmul` in place of `@`, the same product for finite data.
+- `pop_load_frombids` decodes EDF and BDF itself ("Read BIDS EDF and BDF without BioSig", then "Read gapless EDF+D without MNE"), with BioSig's calibration stored as float32 before the floor's float64 cast; an EDF+D or BDF+D with gaps goes to MNE through `pop_mneio`.
+  The floor's fixture loads to the same decisions (its golden files did not move with the pin), but two crafted files read differently: a header that declares one record over a file that holds two now loads one record (MNE loaded two), and a header whose length field is wrong now loads (MNE refused it).
+  The header check (`common/headers.py`) still counts the larger of the declared and held records, so the limit stays a bound whichever reader reads the file; `tests/recipes/test_headers.py` and `tests/recipes/test_loader.py` hold the new reader's behavior.
 
 The floor's golden files moved with Zapline-plus (docs/recipes.md), not with this move: before Zapline-plus was put in, the floor's golden decisions, gate I1 and its step and line-noise tests passed at the new commit unchanged.
 
