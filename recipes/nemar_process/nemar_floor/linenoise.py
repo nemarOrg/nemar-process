@@ -9,18 +9,23 @@ eegprep's ``zapline_plus_apply``, which never fits. The floor calls ``fit`` then
 copy, and ``replay`` calls ``apply`` alone on the same copy with the stored object, so the floor run
 here and the floor replayed are one function of the data and the stored filters (gate I1).
 
-A chunk's projector is the channels-by-channels matrix ``P`` that ``zapline_plus_apply`` applies as
-``y = s + r - P @ r`` (``s`` the boxcar-smoothed chunk, ``r`` the rest, mean removed), exactly as
-``zapline_plus`` reports it (``report["filters"]``): float64, little-endian, row-major, as base64, null
-for a chunk that removed nothing. Stored whole it is exact, so the samples the floor hands on are the
-bytes ``zapline_plus`` computed while fitting. It is also ``8 * C * C`` bytes a chunk (512 KiB at 256
-channels before base64), which is what bounds the record (docs/recipes.md, "The line-noise step:
-Zapline-plus"): its rank is at most the components the chunk removes, but storing its factors needs
-them from eegprep (a decomposition here would be numerics in a recipe, ``test_upstream_first.py``).
+A chunk's filter is the removal ``y = s + r - mixing @ (unmixing @ r)`` (``s`` the boxcar-smoothed
+chunk, ``r`` the rest with its mean removed): ``unmixing`` (``k`` by channels) gives ZapLine's
+normalized noise reference and ``mixing`` (channels by ``k``) its regression weights, ``k`` at most the
+components the chunk removes, as ``zapline_plus`` reports them in ``report["filters"]`` and applies
+them itself while fitting. The stored form is named by ``projectorEncoding``, and ``ENCODINGS`` holds
+the one this layer reads, ``lowrank_factors_float64le_base64``: per chunk ``factorComponents``
+(``k``) and the two factors as float64, little-endian, row-major, base64, null for a chunk that
+removed nothing. A stored object of another encoding is refused (b3 is unpublished, so there is no
+earlier encoding to read). The factors are ``16 * C * k`` bytes a chunk where the whole matrix would be
+``8 * C * C``, and the recipe makes neither: it encodes and decodes eegprep's report, no numerics
+(``test_upstream_first.py``).
 
-Nothing here computes on samples or matrices: it encodes and decodes eegprep's own report, and the
-floor pins every thread pool to one around it (``determinism.pinned_threads``; ``zapline_plus`` also
-limits BLAS to one thread inside the call), so two runs on the same image store the same bytes.
+``zapline_plus_apply`` applies factors the way the fit does, so on one host and one CPU the samples the
+floor hands on are the bytes ``zapline_plus`` computed while fitting, and two runs store the same bytes
+(the floor pins every thread pool to one, ``determinism.pinned_threads``, and ``zapline_plus`` limits
+BLAS to one thread inside the call). Across hosts or CPU kinds the bytes are not promised: the BLAS and
+LAPACK kernels underneath may round differently.
 """
 
 from __future__ import annotations
@@ -53,14 +58,18 @@ ANALYTICS = (
     "noisePowerCleanDb",
 )
 ANALYTICS_DECIMALS = 6
-CHUNK_KEYS = (
+# The one encoding this layer writes and reads, and the keys of a chunk stored in it.
+FACTORS_ENCODING = "lowrank_factors_float64le_base64"
+FACTOR_CHUNK_KEYS = (
     "start",
     "stop",
     "noisePeakHz",
     "smoothingPeriod",
     "componentsRemoved",
     "foundNoise",
-    "projector",
+    "factorComponents",
+    "unmixing",
+    "mixing",
 )
 FREQUENCY_KEYS = ("frequencyHz", *ANALYTICS, "chunks")
 STORED_KEYS = (
@@ -88,17 +97,50 @@ def encoded(matrix: np.ndarray) -> str:
 def decoded(text: Any, rows: int, columns: int) -> np.ndarray:
     """A stored matrix as a ``rows`` by ``columns`` float64 array; ValueError when it is not one."""
     if not isinstance(text, str):
-        raise ValueError("a projector is base64 text")
+        raise ValueError("a factor is base64 text")
     try:
         data = base64.b64decode(text.encode("ascii"), validate=True)
     except (binascii.Error, UnicodeEncodeError) as error:
-        raise ValueError("a projector is base64 text") from error
+        raise ValueError("a factor is base64 text") from error
     if len(data) != rows * columns * 8:
-        raise ValueError("a projector is not of its shape")
+        raise ValueError("a factor is not of its shape")
     matrix = np.frombuffer(data, dtype=DTYPE).reshape(rows, columns).astype(np.float64)
     if not np.isfinite(matrix).all():
-        raise ValueError("a projector holds a value that is not finite")
+        raise ValueError("a factor holds a value that is not finite")
     return matrix
+
+
+def _factor_chunk(chunk: Mapping[str, Any]) -> dict[str, Any]:
+    """One chunk of ``report["filters"]`` in the factors encoding."""
+    removed = int(chunk["n_removed"])
+    unmixing = np.asarray(chunk["unmixing"], dtype=np.float64)
+    mixing = np.asarray(chunk["mixing"], dtype=np.float64)
+    return {
+        "factorComponents": int(unmixing.shape[0]) if removed else 0,
+        "unmixing": encoded(unmixing) if removed else None,
+        "mixing": encoded(mixing) if removed else None,
+    }
+
+
+def _factor_filter(chunk: Mapping[str, Any], channels: int) -> dict[str, Any]:
+    """One stored chunk in the factors encoding as the factors ``zapline_plus_apply`` takes."""
+    _shaped(chunk, FACTOR_CHUNK_KEYS)
+    removed, rank = chunk["componentsRemoved"], chunk["factorComponents"]
+    if not (_count(removed) and _count(rank)) or rank > removed:
+        raise ValueError("a chunk's factors have at most the components it removes")
+    if not removed:
+        if (rank, chunk["unmixing"], chunk["mixing"]) != (0, None, None):
+            raise ValueError("a chunk that removes nothing has no factors")
+        return {"unmixing": None, "mixing": None, "projector": np.zeros((0, 0))}
+    return {
+        "unmixing": decoded(chunk["unmixing"], rank, channels),
+        "mixing": decoded(chunk["mixing"], channels, rank),
+        "projector": None,
+    }
+
+
+# projectorEncoding -> (what a chunk is stored as, how a stored chunk is read back)
+ENCODINGS = {FACTORS_ENCODING: (_factor_chunk, _factor_filter)}
 
 
 def fit(work: Mapping[str, Any]) -> dict[str, Any]:
@@ -108,6 +150,7 @@ def fit(work: Mapping[str, Any]) -> dict[str, Any]:
     view = {"data": data, "srate": float(work["srate"]), "trials": 1, "etc": {}}
     _, report = zapline_plus(view, steps.ZAPLINE_NOISEFREQS, **steps.removal_call())
     analytics = report["analyticsResults"]
+    stored_as, _ = ENCODINGS[steps.ZAPLINE_PROJECTOR_ENCODING]
     frequencies = []
     for index, (frequency, stage) in enumerate(
         zip(report["config"]["noisefreqs"], report["filters"], strict=True)
@@ -120,7 +163,7 @@ def fit(work: Mapping[str, Any]) -> dict[str, Any]:
                 "smoothingPeriod": float(chunk["smoothing_period"]),
                 "componentsRemoved": int(chunk["n_removed"]),
                 "foundNoise": bool(analytics["foundNoise"][index][number]),
-                "projector": encoded(chunk["projector"]) if int(chunk["n_removed"]) else None,
+                **stored_as(chunk),
             }
             for number, chunk in enumerate(stage)
         ]
@@ -156,15 +199,18 @@ def _shaped(value: Any, keys: tuple[str, ...]) -> Mapping[str, Any]:
 
 def filters_of(stored: Mapping[str, Any]) -> list[list[dict[str, Any]]]:
     """The stored object as the ``filters`` of a report ``zapline_plus_apply`` takes: one list per noise
-    frequency, in the order cleaned, of one entry per chunk with its projector decoded. ValueError when
+    frequency, in the order cleaned, of one entry per chunk with its factors decoded. ValueError when
     the object is not of its format."""
     _shaped(stored, STORED_KEYS)
-    if (stored["function"], stored["apply"], stored["projectorEncoding"]) != (
+    if (stored["function"], stored["apply"]) != (
         steps.ZAPLINE_FUNCTION,
         steps.ZAPLINE_APPLY_FUNCTION,
-        steps.ZAPLINE_PROJECTOR_ENCODING,
     ):
         raise ValueError("the stored filters are another step's")
+    encoding = stored["projectorEncoding"]
+    if not isinstance(encoding, str) or encoding not in ENCODINGS:
+        raise ValueError("the stored filters are in an encoding this layer does not read")
+    _, read_back = ENCODINGS[encoding]
     channels, samples = stored["nChannels"], stored["nSamples"]
     if not all(_count(value) and value >= 1 for value in (channels, samples)):
         raise ValueError("the stored filters name no channels or no samples")
@@ -179,33 +225,26 @@ def filters_of(stored: Mapping[str, Any]) -> list[list[dict[str, Any]]]:
         if not entry["chunks"] or bounds[-1] != samples:
             raise ValueError("the chunks do not cover the samples")
         for chunk, start, stop in zip(entry["chunks"], bounds[:-1], bounds[1:], strict=True):
-            _shaped(chunk, CHUNK_KEYS)
-            if not (_count(chunk["start"]) and _count(chunk["stop"])):
+            if not isinstance(chunk, Mapping):
+                raise ValueError("the stored filters are not of their format")
+            if not (_count(chunk.get("start")) and _count(chunk.get("stop"))):
                 raise ValueError("a chunk's range is two sample indices")
             if (chunk["start"], chunk["stop"]) != (start, stop) or not start < stop:
                 raise ValueError("the chunks do not cover the samples")
+            removal = read_back(chunk, channels)
             if not all(
                 isinstance(chunk[key], float) and math.isfinite(chunk[key]) and chunk[key] > 0
                 for key in ("noisePeakHz", "smoothingPeriod")
             ):
                 raise ValueError("a chunk's noise peak and smoothing period are positive numbers")
-            removed = chunk["componentsRemoved"]
-            if not _count(removed):
-                raise ValueError("a chunk removes a count of components")
-            if removed:
-                projector = decoded(chunk["projector"], channels, channels)
-            elif chunk["projector"] is None:
-                projector = np.zeros((0, 0))
-            else:
-                raise ValueError("a chunk that removes nothing has no projector")
             stage.append(
                 {
                     "start": chunk["start"],
                     "stop": chunk["stop"],
                     "noise_peak": chunk["noisePeakHz"],
                     "smoothing_period": chunk["smoothingPeriod"],
-                    "n_removed": removed,
-                    "projector": projector,
+                    "n_removed": chunk["componentsRemoved"],
+                    **removal,
                 }
             )
         stages.append(stage)

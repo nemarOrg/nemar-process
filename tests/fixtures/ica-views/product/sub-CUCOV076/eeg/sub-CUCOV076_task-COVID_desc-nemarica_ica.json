@@ -26,7 +26,7 @@
     "cutoff": 30.0,
     "max_dims": 0.66,
     "maxmem_mb": 1024,
-    "state_sha256": "b1c382bdfc678bb7435e410f768a04de2165d6e427deaec7eb7b76b8c6d02327",
+    "state_sha256": "a5ae23eb7b73eeb07d3b7336aa5b0b1092577feb4e1b415d7ee0fa10e983281d",
     "step_size": 50,
     "window_len_s": 0.5
   },
@@ -308,7 +308,7 @@
     "threshold_uv": 1e-08
   },
   "best_iter": 4,
-  "best_ll": -2.5691952682711343,
+  "best_ll": -2.5691952682645818,
   "bit_reproducible": true,
   "block_size": 131072,
   "browser_transform": {
@@ -507,7 +507,7 @@
   "engine": "pamica-torch",
   "engine_input_dtype": "float64",
   "fallback": false,
-  "final_ll": -2.5691952682711343,
+  "final_ll": -2.5691952682645818,
   "good_channels": [
     "Fp1",
     "Fp2",
@@ -552,7 +552,7 @@
   "pamica": {
     "backend": "AMICATorchNG",
     "best_iter": 4,
-    "best_ll": -2.5691952682711343,
+    "best_ll": -2.5691952682645818,
     "block_size": 131072,
     "device": "cpu",
     "did_converge": false,
@@ -561,7 +561,7 @@
     "do_reject": false,
     "do_sphere": true,
     "dtype": "float64",
-    "final_ll": -2.5691952682711343,
+    "final_ll": -2.5691952682645818,
     "invsigmax": 100.0,
     "invsigmin": 1e-05,
     "iterations": 5,
@@ -627,7 +627,7 @@
   "torch_cuda": null,
   "torch_version": "2.12.1",
   "versions": {
-    "eegprep": "0.5.0+270dd992df6151f53dca352d11cfa1bcab7592fe",
+    "eegprep": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0",
     "onnxruntime": "1.32.0",
     "pamica": "0.4.0",
     "torch": "2.12.1"

@@ -8,15 +8,16 @@ for such a result.
 
 * The bound (owner, 2026-12-01): at 256 channels and 1,000 bad windows on a four-hour grid at 1,000 Hz
   (eight-digit sample indices) the channel table, the windows and the rest of the record are at most
-  256 KB, with the fixture's own Zapline-plus filters (21 channels, 4 chunks).
+  256 KB. It is measured with the fixture's own Zapline-plus filters (21 channels, 4 chunks); a real
+  four-hour 256-channel recording adds its filters (about 2.7 MB at 4 components a chunk), so the
+  record as a whole is held to the 4 MiB limit below and not to 256 KB.
 * Zapline-plus's filters (``_filters.json``, carried inline since 1.0.0-b3, nemarOrg/nemar-process#142)
-  grow with the chunks and the square of the channels: each chunk's projector is ``C * C`` float64 as
-  base64 (``nemar_floor/linenoise.py``), 699,052 bytes at 256 channels. Measured on synthetic
-  recordings, Zapline-plus makes about one chunk a minute or two. The tests below write such filters
-  through the writer beside a long recording's windows and state the envelope: how many chunks fit under
-  the 4 MiB limit at 32, 64, 128 and 256 channels. A recording past it fails ``too_large`` at ``record``
-  like any other, with no file left and no new path; at 256 channels that is about ten minutes
-  (nemarOrg/nemar-process#142 holds the options).
+  grow with the chunks, the channels and the components each chunk removes: each chunk's two factors
+  are ``2 * C * k`` float64 as base64 (``nemar_floor/linenoise.py``), 21,848 bytes at 256 channels and 4
+  components. The tests below write such filters through the writer beside a long recording's windows
+  and state the envelope at 19, 32, 64, 128 and 256 channels, at 4 components and at Zapline-plus's
+  cap of a fifth of the channels. A recording past it fails ``too_large`` at ``record`` like any other,
+  with no file left and no new path.
 * The envelope: the writer refuses a record over ``records.RECORDING_RECORD_BYTES_LIMIT`` (4 MiB,
   nemar-cli's ``QUALITY_RECORD_MAX_BYTES``) as ``too_large`` at ``record`` with ``record_too_large``,
   and leaves none of the recording's files. The most bad windows ``clean_windows`` can give is a removed
@@ -192,8 +193,8 @@ def test_the_limit_is_four_mebibytes_and_the_writer_measures_what_it_writes(
 
 def with_filters(result, n_channels: int, n_chunks: int, removed: int = 4):
     """``result`` with Zapline-plus filters of ``n_chunks`` chunks over ``n_channels`` channels, each
-    removing ``removed`` components, in the stored form (``linenoise.fit``), with random projectors
-    (which base64 cannot shorten) and the line-noise step's measurements read from them."""
+    removing ``removed`` components, in the stored form (``linenoise.fit``), with random factors (which
+    base64 cannot shorten) and the line-noise step's measurements read from them."""
     from nemar_process.nemar_floor import linenoise
 
     rng = np.random.default_rng(142)
@@ -207,7 +208,9 @@ def with_filters(result, n_channels: int, n_chunks: int, removed: int = 4):
             "smoothingPeriod": 16.661096542663,
             "componentsRemoved": removed,
             "foundNoise": True,
-            "projector": linenoise.encoded(rng.standard_normal((n_channels, n_channels))),
+            "factorComponents": removed,
+            "unmixing": linenoise.encoded(rng.standard_normal((removed, n_channels))),
+            "mixing": linenoise.encoded(rng.standard_normal((n_channels, removed))),
         }
         for start, end in itertools.pairwise(bounds)
     ]
@@ -234,33 +237,40 @@ def four_hours(fixture_result, n_channels: int):
     return widened(fixture_result, n_channels, mask, rate)
 
 
-def projector_bytes(n_channels: int) -> int:
-    """What one chunk's projector is as base64 text."""
-    raw = 8 * n_channels * n_channels
-    return 4 * ((raw + 2) // 3)
+def factor_bytes(n_channels: int, removed: int) -> int:
+    """What one chunk's two factors are as base64 text."""
+    raw = 8 * n_channels * removed
+    return 2 * (4 * ((raw + 2) // 3))
 
 
 @pytest.mark.parametrize(
-    ("n_channels", "fits", "refused"),
+    ("n_channels", "removed", "fits", "refused"),
     [
-        pytest.param(32, 365, 366, id="32 channels: 365 chunks fit, 366 do not"),
-        pytest.param(64, 93, 94, id="64 channels: 93 chunks fit, 94 do not"),
-        pytest.param(128, 23, 24, id="128 channels: 23 chunks fit, 24 do not"),
-        pytest.param(256, 5, 6, id="256 channels: 5 chunks fit, 6 do not"),
+        pytest.param(19, 4, 2033, 2034, id="19 channels, 4 components: 2,033 chunks"),
+        pytest.param(32, 4, 1311, 1312, id="32 channels, 4 components: 1,311 chunks"),
+        pytest.param(32, 6, 914, 915, id="32 channels, the cap of 6: 914 chunks"),
+        pytest.param(64, 4, 700, 701, id="64 channels, 4 components: 700 chunks"),
+        pytest.param(64, 13, 226, 227, id="64 channels, the cap of 13: 226 chunks"),
+        pytest.param(128, 4, 361, 362, id="128 channels, 4 components: 361 chunks"),
+        pytest.param(128, 26, 57, 58, id="128 channels, the cap of 26: 57 chunks"),
+        pytest.param(256, 4, 182, 183, id="256 channels, 4 components: 182 chunks"),
+        pytest.param(256, 51, 14, 15, id="256 channels, the cap of 51: 14 chunks"),
     ],
 )
 def test_the_chunks_of_filters_that_fit_beside_a_long_recordings_windows(
-    fixture_result, tmp_path, n_channels, fits, refused
+    fixture_result, tmp_path, n_channels, removed, fits, refused
 ):
-    """Zapline-plus makes about one chunk a minute or two: at 256 channels the record holds the filters
-    of about 5 to 10 minutes, at 128 about 20 to 45, at 64 about 1.5 to 3 hours."""
+    """Zapline-plus makes about one chunk a minute or two and removed 2 to 5 components a chunk on the
+    synthetic recordings measured (at most a fifth of the channels): at 4 components the record holds
+    about 3 to 6 hours of filters at 256 channels and 6 to 12 at 128; a recording whose every chunk
+    removes the cap holds about 14 to 28 minutes at 256 channels."""
     base = four_hours(fixture_result, n_channels)
-    product = write(with_filters(base, n_channels, fits), tmp_path / "fits")
+    product = write(with_filters(base, n_channels, fits, removed), tmp_path / "fits")
     size = records.size_of(product.record)
     assert size <= records.RECORDING_RECORD_BYTES_LIMIT, size
-    assert carried(product.record)["filters.json"].count('"projector"') == fits
+    assert carried(product.record)["filters.json"].count('"unmixing"') == fits
     with pytest.raises(RecordingError) as caught:
-        write(with_filters(base, n_channels, refused), tmp_path / "refused")
+        write(with_filters(base, n_channels, refused, removed), tmp_path / "refused")
     assert (caught.value.code, caught.value.step, caught.value.detail) == (
         TOO_LARGE,
         "record",
@@ -269,9 +279,24 @@ def test_the_chunks_of_filters_that_fit_beside_a_long_recordings_windows(
     assert [path for path in (tmp_path / "refused").rglob("*") if path.is_file()] == []
 
 
-def test_each_chunk_adds_its_projector_and_a_few_hundred_bytes(fixture_result, tmp_path):
+def test_each_chunk_adds_its_two_factors_and_a_few_hundred_bytes(fixture_result, tmp_path):
     base = four_hours(fixture_result, 128)
     one = records.size_of(write(with_filters(base, 128, 1), tmp_path / "one").record)
     eleven = records.size_of(write(with_filters(base, 128, 11), tmp_path / "eleven").record)
     per_chunk = (eleven - one) / 10
-    assert projector_bytes(128) < per_chunk < projector_bytes(128) + 600, per_chunk
+    assert factor_bytes(128, 4) < per_chunk < factor_bytes(128, 4) + 600, per_chunk
+
+
+def test_an_hours_filters_fit_six_times_over_and_four_hours_fit_the_limit_only(
+    fixture_result, tmp_path
+):
+    """About 30 chunks an hour at 256 channels and 4 components: an hour's filters add about 0.66 MB
+    to the record, under a sixth of the limit; four hours' (120 chunks) about 2.7 MB, past the 256 KB
+    the rest of the record is held to and within the 4 MiB limit."""
+    base = four_hours(fixture_result, 256)
+    bare = records.size_of(write(base, tmp_path / "bare").record)
+    hour = records.size_of(write(with_filters(base, 256, 30), tmp_path / "hour").record)
+    four = records.size_of(write(with_filters(base, 256, 120), tmp_path / "four").record)
+    assert bare <= 256 * 1024, bare
+    assert (hour - bare) * 6 <= records.RECORDING_RECORD_BYTES_LIMIT, hour - bare
+    assert 256 * 1024 < four <= records.RECORDING_RECORD_BYTES_LIMIT, four

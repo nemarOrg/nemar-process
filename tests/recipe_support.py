@@ -480,7 +480,7 @@ def floor_literals() -> dict:
                 "minChunkLength": 30.0,
                 "prominenceQuantile": 0.95,
                 "apply": "eegprep.zapline_plus_apply",
-                "projector_encoding": "float64le_rowmajor_base64",
+                "projector_encoding": "lowrank_factors_float64le_base64",
                 "rules": {"min_duration_s": 8.0},
             },
         ),

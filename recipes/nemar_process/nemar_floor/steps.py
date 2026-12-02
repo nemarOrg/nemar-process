@@ -108,8 +108,11 @@ ZAPLINE_APPLY_FUNCTION = "eegprep.zapline_plus_apply"
 # searches around a line frequency. Not its 17 to 99 Hz default, because the floor runs on every
 # dataset without knowing its paradigm and a steady-state response (an auditory 40 Hz response, a
 # visual flicker response) is a narrow-band peak that detection over that range removes as noise;
-# not ``'line'``, which cleans only the stronger of 50 and 60 Hz. ZapLine removes every harmonic of a
-# detected frequency below Nyquist with it, so the harmonics need no search.
+# not ``'line'``, which cleans only the stronger of 50 and 60 Hz. The harmonics are not searched: ZapLine
+# removes them with their fundamental when four things hold (docs/recipes.md, "The line-noise step"):
+# they share the fundamental's spatial pattern (each pattern takes its own components, at most
+# round(C/5) a chunk), the line period is a whole number of samples (else the boxcar leaves part of
+# every harmonic in the smoothed part, which no component touches), and the fundamental is detected.
 ZAPLINE_NOISEFREQS = None
 ZAPLINE_CALL: dict[str, Any] = {"minfreq": 47.0, "maxfreq": 63.0}
 # Every other option, at the Zapline-plus default read from eegprep's signature (``saveSpectra`` is
@@ -140,9 +143,9 @@ ZAPLINE_APPLIED = (
 # Zapline-plus estimates the whole recording's spectrum over at least 1 s windows of an eighth of it,
 # and refuses a recording shorter than 8 s.
 ZAPLINE_MIN_DURATION_S = 8.0
-# How the step's projectors are stored (``linenoise.py``): each chunk's channels-by-channels matrix as
-# Zapline-plus reports it, float64 little-endian, row-major, base64.
-ZAPLINE_PROJECTOR_ENCODING = "float64le_rowmajor_base64"
+# How the step's filters are stored (``linenoise.ENCODINGS``): each chunk's two low-rank factors as
+# Zapline-plus reports them (``unmixing``, ``mixing``), float64 little-endian, row-major, base64.
+ZAPLINE_PROJECTOR_ENCODING = "lowrank_factors_float64le_base64"
 
 # What a criterion measured is not returned, only the mask (sccn/eegprep#535); the RANSAC seed is
 # ``clean_channels``'s default, which the floor does not pass (``determinism.SEEDS``).
