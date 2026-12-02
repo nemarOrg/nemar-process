@@ -47,17 +47,21 @@ signaljourney = [
 # SciPy are left to the lock. eegprep takes six extras and never `eeglab` (it installs the Octave
 # bridge `oct2py`) or `full` and `all` (they include it): there is no MATLAB path in the image.
 runtime = [
-    # eegprep at the `develop` commit of sccn/eegprep#832 (ASR's reconstruction inverts only the kept
-    # rows, docs/upstream.md), which holds #698 (`eeg_mir`, the mutual information reduction
-    # nemar-quality reports), #617 (pAMICA through `pop_runica`), #621 (the ASR state), #616
-    # (eegprep-lean), #386 (ICLabel on ONNX) and #693 (BIDS frames read by their orientation).
+    # eegprep at the head of sccn/eegprep#1061 (branch `feature/zapline-plus`, not yet merged): the
+    # port of Zapline-plus (`zapline_plus`, `zapline_plus_apply`) that nemar-floor removes line noise
+    # with (docs/upstream.md). It is based on `develop` after the commit of sccn/eegprep#832 (ASR's
+    # reconstruction inverts only the kept rows), so it holds #832, #698 (`eeg_mir`, the mutual
+    # information reduction nemar-quality reports), #617 (pAMICA through `pop_runica`), #621 (the ASR
+    # state), #616 (eegprep-lean), #386 (ICLabel on ONNX) and #693 (BIDS frames read by their
+    # orientation). RELEASE GATE: the coordinated release re-pins this line to the `develop` merge
+    # commit of sccn/eegprep#1061 (and `uv lock`); a branch head is not released.
     # No eegprep release holds them, and `develop` still says 0.5.0 like the PyPI
     # release that has none, so every record, stamp and `nemar-recipe version` names the commit too
     # (`eegprep@0.5.0+<commit>`, docs/recipes.md). The next move is to the eegprep release that
     # contains them, by the card that pins that release.
     # The `pamica` extra asks for the `pamica==0.4.0` pinned below; the `iclabel` extra is
     # onnxruntime, which ICLabel's packaged network runs on (without it `pop_iclabel` raises).
-    "eegprep[mne,pybids,picard,torch,pamica,iclabel] @ git+https://github.com/sccn/eegprep@4df5bbe8cd4adcdcc9e1235b59d05854338778f4",
+    "eegprep[mne,pybids,picard,torch,pamica,iclabel] @ git+https://github.com/sccn/eegprep@270dd992df6151f53dca352d11cfa1bcab7592fe",
     "mne==1.13.2",
     "pamica==0.4.0",
     # The runtime ICLabel's packaged network runs on (the `iclabel` extra asks for `>=1.20`): its
