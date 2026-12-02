@@ -44,7 +44,7 @@ PINNED_ICA_RECIPE_VERSION = "1.0.0-b3"
 # release that lacks what it holds: the distribution's own version is `0.5.0`, and every record, stamp
 # and `nemar-recipe version` names the commit too (`0.5.0+<commit>`, common/versions.py).
 PINNED_EEGPREP_VERSION = "0.5.0"
-PINNED_EEGPREP_COMMIT = "369d025e50a1e2b74222ed90e2918eb6b2c2402d"
+PINNED_EEGPREP_COMMIT = "a38e07bdcede5caa65ebd247930169c910c708cb"
 PINNED_EEGPREP_TEXT = "{}+{}".format(PINNED_EEGPREP_VERSION, PINNED_EEGPREP_COMMIT)
 
 
