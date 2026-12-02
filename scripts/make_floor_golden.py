@@ -17,9 +17,10 @@ release itself) regenerates these files into the directory of the new version (`
 directory to ``nemar-floor-<RECIPE_VERSION>``, change ``GOLDEN`` and this text, and run the script).
 A move that changes no decision changes only ``recipe.version`` and ``plan_hash`` in
 ``decisions.json`` (the plan hash covers the recipe's name and version), and ``channels.tsv`` and
-``badsegments.tsv`` stay byte-identical. At ``1.0.0`` the plan hash is again the fixture's hash
-before the scheme, ``sha256:ffa6a154580dd7099bb4f2a6a5bf7a9b3f1f2ffc6a99e9a2603124702ebe35fd``,
-unless a decision changed (``tests/recipes/test_golden_decisions.py``; docs/recipes.md).
+``badsegments.tsv`` stay byte-identical. At ``1.0.0`` the plan hash is the fixture's hash with the
+version set to 1.0.0, ``sha256:ce43e7b40d8e0ed0ad3d2e7910a96b3c1244abdbf551c74c101c77fc5329df94``,
+unless a decision changes (``tests/recipes/test_golden_decisions.py``; docs/recipes.md); it moved
+once, in 1.0.0-b3, when Zapline-plus replaced the band-stops (it was the hash from before the scheme).
 
 Run it in the runtime environment (``--group runtime``):
 

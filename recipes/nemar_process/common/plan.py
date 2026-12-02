@@ -22,11 +22,6 @@ that is not in the table is refused, which keeps the table complete. Adding a st
 A parameter that is itself a mapping (the ``rules`` of a step: the constants that decided whether it
 ran) has a nested row, and its keys are held to the same standard.
 
-Upstream gap, sccn/eegprep#537, and the risk of a private import (docs/upstream.md): ``pop_eegfiltnew``
-does not return the filter design it applied;
-``recorded_band_stop`` reads it from eegprep's own design function, in a module that is not
-documented API, so that the record states the order, the transition width and the cutoffs that were
-used. This is one of the two files that import such a module (the other is ``qc.py``).
 """
 
 from __future__ import annotations
@@ -37,11 +32,8 @@ from dataclasses import dataclass, field
 from importlib import metadata
 from typing import Any
 
-# sccn/eegprep#537: the design function is reachable only through a private module of eegprep.
-from eegprep.plugins.firfilt._filtering import design_eegfiltnew
-
 from nemar_process.common import COMMON_VERSION, versions
-from nemar_process.common.determinism import canonical_json, rounded, utc_now
+from nemar_process.common.determinism import canonical_json, utc_now
 from nemar_process.common.params import cast
 
 EEGPREP_URL = "https://github.com/sccn/eegprep"
@@ -78,7 +70,6 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
     "eegprep.clean_drifts": {"transition": "floats", "attenuation": "float", "method": "str"},
     "eegprep.functions.sigprocfunc.spectopo.compute_spectra": {
         "frequencies_hz": "ints",
-        "threshold_db": "float",
         "percent": "int",
         "winsize": "int",
         "overlap": "int",
@@ -88,17 +79,36 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "neighbor_bin_offsets": "ints",
         "statistic": "str",
     },
-    "eegprep.pop_eegfiltnew": {
-        "locutoff": "float",
-        "hicutoff": "float",
-        "revfilt": "bool",
-        "gui": "bool",
-        "filtorder": "int",
-        "minphase": "bool",
-        "usefftfilt": "bool",
-        "channels": "any",
-        "chantype": "any",
-        "plotfreqz": "bool",
+    # The line-noise step (nemar-floor 1.0.0-b3): Zapline-plus's options under their MATLAB names, how
+    # the fitted filters are applied and stored, and the rule that gates the step.
+    "eegprep.zapline_plus": {
+        "noisefreqs": "any",
+        "fixedNremove": "int",
+        "minfreq": "float",
+        "maxfreq": "float",
+        "detectionWinsize": "float",
+        "coarseFreqDetectPowerDiff": "float",
+        "coarseFreqDetectLowerPowerDiff": "float",
+        "searchIndividualNoise": "bool",
+        "freqDetectMultFine": "float",
+        "maxProportionAboveUpper": "float",
+        "maxProportionBelowLower": "float",
+        "adaptiveNremove": "bool",
+        "noiseCompDetectSigma": "float",
+        "adaptiveSigma": "bool",
+        "minsigma": "float",
+        "maxsigma": "float",
+        "chunkLength": "float",
+        "winSizeCompleteSpectrum": "float",
+        "detailedFreqBoundsUpper": "floats",
+        "detailedFreqBoundsLower": "floats",
+        "nkeep": "int",
+        "segmentLength": "float",
+        "minChunkLength": "float",
+        "prominenceQuantile": "float",
+        "apply": "str",
+        "projector_encoding": "str",
+        "rules": {"min_duration_s": "float"},
     },
     "eegprep.clean_channels": {
         "corr_threshold": "float",
@@ -229,23 +239,6 @@ def software_of(function: str) -> dict[str, Any]:
     if function.startswith("nemar_process."):
         return {"name": "nemar_process", "version": COMMON_VERSION, "functionCall": function}
     raise ValueError("no software known for {}".format(function))
-
-
-def recorded_band_stop(srate: float, frequency: int) -> dict[str, Any]:
-    """The band-stop eegprep designs for ``frequency`` (a 1 Hz transition around it), as recorded.
-
-    ``pop_eegfiltnew(locutoff=f-1, hicutoff=f+1, revfilt=True)`` designs a notch whose -6 dB
-    cutoffs are at ``f-0.5`` and ``f+0.5``; the design function is called with the same arguments to
-    read the order, the transition width and the cutoffs (sccn/eegprep#537).
-    """
-    _, meta = design_eegfiltnew(
-        float(srate), locutoff=frequency - 1.0, hicutoff=frequency + 1.0, revfilt=True
-    )
-    return {
-        "order": int(meta["filtorder"]),
-        "transitionHz": rounded(meta["df"], 6),
-        "cutoffHz": [rounded(value, 6) for value in meta["cutoff"]],
-    }
 
 
 @dataclass

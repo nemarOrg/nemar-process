@@ -46,8 +46,7 @@ CHECKPOINTS = (
             "flatline",
             "drift",
             "line_noise_measure",
-            "line_noise_50",
-            "line_noise_60",
+            "line_noise",
             "qc_amplitude",
             "bad_channels",
             "bad_windows",
@@ -199,7 +198,7 @@ INPUT_PROFILES = {"bids": "archive", "zarr": "serving"}
 
 # What the decomposition was given (docs/recipes.md, "The decomposition input"), stated in the record's
 # `extensions.nemar.ica.decomposition_input`: the same chain on both inputs (the floor's channel
-# selection, flatline and bad-channel removal, drift filter and line-noise band-stops, then ASR and
+# selection, flatline and bad-channel removal, drift filter and Zapline-plus line-noise removal, then ASR and
 # the average reference), named by the steps of the plan whose functions change the data the fit gets.
 ARCHIVE_SOURCE = "archive"
 SERVING_SOURCE = "serving_copy"
@@ -209,7 +208,7 @@ PREPROCESSING_FUNCTIONS = (
     "eegprep.pop_select",
     "eegprep.clean_flatlines",
     "eegprep.clean_drifts",
-    "eegprep.pop_eegfiltnew",
+    "eegprep.zapline_plus",
     "eegprep.clean_channels",
     "eegprep.clean_channels_nolocs",
     ASR_FUNCTION,

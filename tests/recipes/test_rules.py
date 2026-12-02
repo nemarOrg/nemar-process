@@ -35,7 +35,8 @@ def test_the_rule_constants_are_the_ones_the_tests_below_are_built_around():
     assert steps.FEW_CHANNELS == 4
     assert steps.MIN_NOLOCS_SRATE_HZ == 110.0
     assert steps.NOISE_CRITERION_SRATE_HZ == 100.0
-    assert qc.LINE_THRESHOLD_DB == 10.0
+    assert steps.ZAPLINE_MIN_DURATION_S == 8.0
+    assert qc.LINE_FREQUENCIES == (50, 60)
     assert qc.MIN_LOCATED_CHANNELS == 4
 
 
@@ -135,29 +136,53 @@ def test_clean_channels_judges_noise_at_101_hertz_and_not_at_100(tmp_path):
     assert quality["notAssessedChannels"] == ["Ch9", "Ch10"]
 
 
-# ---- the line-noise threshold: 10 dB over the neighboring bins --------------------------------
+# ---- the line-noise step: Zapline-plus needs 8 s and a measurable line frequency ----------------
 
 
-def line_noise_floor(tmp_path, amplitude):
-    samples = int(RATE * 70)
-    time = np.arange(samples) / RATE
+def line_noise_floor(tmp_path, samples, rate=RATE):
+    time = np.arange(samples) / rate
     data = correlated_channels(np.random.default_rng(50), 8, samples)
-    return floor_of(tmp_path, data + amplitude * np.sin(2 * np.pi * 50.0 * time))
+    return floor_of(tmp_path, data + 2.0 * np.sin(2 * np.pi * 50.0 * time), rate=rate)
 
 
 @pytest.mark.parametrize(
-    ("amplitude", "low", "high", "removed"),
+    ("samples", "short"),
     [
-        pytest.param(0.40, 9.0, 10.0, False, id="9.3 dB, under the threshold"),
-        pytest.param(0.48, 10.0, 11.0, True, id="10.7 dB, over it"),
+        pytest.param(int(8 * RATE) - 1, True, id="7.996 s, one sample under"),
+        pytest.param(int(8 * RATE), False, id="8.000 s, exactly the minimum"),
     ],
 )
-def test_a_band_stop_runs_for_a_line_at_least_ten_decibels_over_its_neighbors(
-    tmp_path, amplitude, low, high, removed
-):
-    """The measured excess is asserted too, so the pair is known to bracket the constant."""
-    result = line_noise_floor(tmp_path, amplitude)
-    assert low < result.line_before[50] < high
-    assert result.plan.has_step("line_noise_50") is removed
-    assert ("line-noise-50" in result.plan.rules) is removed
-    assert reasons(result, "line_noise_50") == (set() if removed else {"below_threshold"})
+def test_zapline_plus_needs_eight_seconds(tmp_path, samples, short):
+    """Under 8 s Zapline-plus has no whole-recording spectrum (it refuses the recording): the step is
+    skipped and the 50 Hz line stays; from 8 s it runs and removes it."""
+    result = line_noise_floor(tmp_path, samples)
+    assert result.duration_s == samples / RATE
+    assert result.plan.has_step("line_noise") is not short
+    assert reasons(result, "line_noise") == ({"too_short"} if short else set())
+    assert result.line_before[50] > 10.0
+    if short:
+        assert result.filters["lineNoise"]["zapline"] is None
+        assert result.line_after == result.line_before
+    else:
+        # 8 s give Zapline-plus a 1 s spectrum window, so it finds the line to within a bin
+        (found,) = step_of(result.plan, "line_noise").quality["noiseFrequenciesHz"]
+        assert abs(found - 50.0) < 0.5
+        assert result.line_after[50] < result.line_before[50] - 10.0
+
+
+@pytest.mark.parametrize(
+    ("rate", "measurable"),
+    [
+        pytest.param(111.0, False, id="111 Hz, the 50 Hz neighborhood passes Nyquist"),
+        pytest.param(112.0, True, id="112 Hz, it fits"),
+    ],
+)
+def test_zapline_plus_needs_a_measurable_line_frequency(tmp_path, rate, measurable):
+    """The step runs when the floor can measure 50 or 60 Hz (the band-stops' rule before it): at 111 Hz
+    the tenth neighbor of 50 Hz is past the last bin and neither is measurable; at 112 Hz 50 Hz is."""
+    result = line_noise_floor(tmp_path, int(rate * 70), rate=rate)
+    assert (result.line_before[50] is not None) is measurable
+    assert result.line_before[60] is None
+    assert result.plan.has_step("line_noise") is measurable
+    expected = set() if measurable else {"frequency_not_measurable"}
+    assert reasons(result, "line_noise") == expected

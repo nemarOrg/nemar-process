@@ -10,8 +10,9 @@ by the same eegprep calls in the same order (docs/recipes.md, "The floor's decis
 3. ``clean_flatlines`` run again: it removes the flat channels from the copy, and the channels it
    removes must be the ones the channel table calls flat;
 4. ``clean_drifts`` run again, its kernel's SHA-256 held to ``_filters.json``;
-5. the line-noise measurement read from ``_filters.json``, and the band-stops it lists applied, in
-   its order, by the same ``pop_eegfiltnew`` call;
+5. the line-noise measurement read from ``_filters.json``, and the Zapline-plus filters it stores
+   applied by the same ``linenoise.apply`` call (``eegprep.zapline_plus_apply``): Zapline-plus is not
+   fitted again, and whether the step ran is held to the floor's rule (``pipeline.line_noise_skip``);
 6. the location guard evaluated again: its branch must be the stored one, and on the RANSAC branch
    the channels it counts as unlocated lose their position as before (``qc.unlocated_cleared``);
 7. the channels the table calls bad removed as eegprep's ``clean_channels`` and
@@ -55,7 +56,7 @@ from nemar_process.common import qc
 from nemar_process.common.determinism import canonical_json
 from nemar_process.common.errors import INTERNAL_ERROR, RecordingError, RecordingSkipped
 from nemar_process.common.io import Loaded
-from nemar_process.nemar_floor import decisions, outputs, pipeline, steps
+from nemar_process.nemar_floor import decisions, linenoise, outputs, pipeline, steps
 from nemar_process.nemar_floor.pipeline import Branch, FloorResult
 
 
@@ -131,7 +132,7 @@ def replay(
     """The floor's result on ``loaded`` rebuilt from its decisions. Consumes ``loaded.eeg``.
 
     The steps are ``pipeline.process``'s own functions (``open_recording``, ``flatline``, ``drift``,
-    ``band_stops``, ``bad_channels``, ``judged``, ``windows_step``, ``qc_step``, ``filters_of``), each
+    ``line_noise``, ``bad_channels``, ``judged``, ``windows_step``, ``qc_step``, ``filters_of``), each
     given what the floor decided in place of what it measured. ``recipe_id`` and ``recipe_version``
     are ``process``'s and name the plan (a recipe that starts from the floor names it as its own); its
     floor part, named as the decisions' recipe, must hash to the decisions' plan hash
@@ -172,27 +173,26 @@ def replay(
     line_before = _line_excess(line_stored["beforeDb"])
     measure = pipeline.measure_step(recipe)
 
-    # 6 the band-stops _filters.json lists, in its order (ascending, as the floor applies them)
-    listed = [int(entry["frequencyHz"]) for entry in line_stored["filters"]]
-    if listed != sorted(set(listed)) or not set(listed) <= set(qc.LINE_FREQUENCIES):
-        raise ReplayMismatch("line_noise_measure", "band_stops")
-    skips: dict[int, str | None] = {}
-    for frequency in qc.LINE_FREQUENCIES:
-        step_id = "line_noise_{}".format(frequency)
-        # what the stored excess decides exactly: a frequency it could not measure (None) has no
-        # band-stop and is skipped as not measurable; no threshold is applied to the rounded values
-        measurable = line_before[frequency] is not None
-        if frequency in listed:
-            if not measurable:
-                raise ReplayMismatch(step_id, "band_stop")
-            skips[frequency] = None
-            continue
-        skip = stored_skips.get(step_id)
-        expected = "below_threshold" if measurable else "frequency_not_measurable"
-        if skip is None or skip["reason"] != expected:
-            raise ReplayMismatch(step_id, "skip")
-        skips[frequency] = expected
-    work, removed_hz, stops = pipeline.band_stops(recipe, work, srate, skips)
+    # 6 Zapline-plus: the floor's rule says whether it ran; the filters it stored are applied, never fitted
+    skip = pipeline.line_noise_skip(line_before, opened.duration)
+    stored_zapline = line_stored["zapline"]
+    if skip is not None:
+        kept_skip = stored_skips.get("line_noise")
+        if kept_skip is None or kept_skip["reason"] != skip or stored_zapline is not None:
+            raise ReplayMismatch("line_noise", "skip")
+    else:
+        if stored_zapline is None or "line_noise" not in stored_steps:
+            raise ReplayMismatch("line_noise", "filters")
+        try:
+            linenoise.filters_of(stored_zapline)
+        except (ValueError, TypeError, KeyError) as error:
+            raise ReplayMismatch("line_noise", "filters") from error
+        if (stored_zapline["nChannels"], stored_zapline["nSamples"]) != (
+            int(work["nbchan"]),
+            int(work["pnts"]),
+        ):
+            raise ReplayMismatch("line_noise", "filters")
+    work, removed_hz, stored = pipeline.line_noise(recipe, work, skip, stored_zapline)
     line_after = _line_excess(line_stored["afterDb"])
     pipeline.measured(measure, line_before, line_after, removed_hz)
 
@@ -238,7 +238,7 @@ def replay(
     metrics = dict(document["metrics"])
     pipeline.qc_step(recipe, metrics)
 
-    filters = pipeline.filters_of(drift_filter, power_line_hz_declared, measure, removed_hz, stops)
+    filters = pipeline.filters_of(drift_filter, power_line_hz_declared, measure, removed_hz, stored)
     if not _same(filters, filters_stored):
         raise ReplayMismatch("line_noise_measure", "filters")
     _hold_plan(recipe, document)

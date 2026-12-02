@@ -4,7 +4,8 @@ Every case is a real recording: the EEG fixture (as published, or with line nois
 ``tests/recipes/test_line_noise.py`` adds it), the smoke set, and EEGLAB sets written by eegprep's own
 ``pop_saveset`` (``recipe_support.write_set``). Between them they take every branch of the floor: the
 RANSAC branch with and without a removal, the no-locations branch, the short, few-channel and
-low-rate skips, a flat channel, one band-stop and two.
+low-rate skips, a flat channel, Zapline-plus cleaning one line frequency, two, and a line with its
+harmonics, finding none, and skipped on a recording too short for it.
 
 A case runs with the floor's own values. The reference is ``process``; its product is written, the
 decisions are read from that product and passed through their bytes, and ``replay`` rebuilds the
@@ -99,6 +100,42 @@ def _ransac_low_rate_unlocated(root: Path) -> Path:
     return _set_dataset(root, data, labels=names, srate=100.0, locations=located)
 
 
+def _harmonics(root: Path, with_line: bool = True) -> Path:
+    """Sixteen correlated channels with positions at 500 Hz for 70 s, with a 60 Hz line and its 120 and
+    180 Hz harmonics, each with its own spatial pattern (or with no line): the RANSAC branch."""
+    names = ["E{}".format(i + 1) for i in range(16)]
+    samples = 500 * 70
+    data = 10.0 * correlated_channels(np.random.default_rng(61), 16, samples)
+    if with_line:
+        t = np.arange(samples) / 500.0
+        for number, (frequency, amplitude) in enumerate(((60, 20.0), (120, 16.0), (180, 12.0))):
+            gains = np.random.default_rng(70 + number).uniform(0.2, 1.5, (16, 1))
+            data = data + gains * amplitude * np.sin(2 * np.pi * frequency * t + 0.7 * number)
+    located = sphere_positions(names, seed=7)
+    return _set_dataset(root, data, labels=names, srate=500.0, locations=located)
+
+
+def _no_line(root: Path) -> Path:
+    return _harmonics(root, with_line=False)
+
+
+def _too_short_for_zapline(root: Path) -> Path:
+    """Eight correlated channels at 250 Hz for 6 s with a 50 Hz line: Zapline-plus needs 8 s, so the
+    step is skipped (``too_short``) and the line stays."""
+    data = correlated_channels(np.random.default_rng(81), 8, 250 * 6)
+    t = np.arange(250 * 6) / 250.0
+    return _set_dataset(root, data + 2.0 * np.sin(2 * np.pi * 50.0 * t))
+
+
+def _short_with_line(root: Path) -> Path:
+    """Eight correlated channels at 250 Hz for 30 s with a 50 Hz line: too short for the bad-channel
+    and window steps, long enough for Zapline-plus (one chunk)."""
+    data = correlated_channels(np.random.default_rng(82), 8, 250 * 30)
+    t = np.arange(250 * 30) / 250.0
+    gains = np.random.default_rng(83).uniform(0.2, 1.5, (8, 1))
+    return _set_dataset(root, data + 2.0 * gains * np.sin(2 * np.pi * 50.0 * t))
+
+
 def _few(root: Path) -> Path:
     return _set_dataset(root, np.random.default_rng(4).standard_normal((3, 250 * 70)))
 
@@ -122,38 +159,26 @@ class Case:
     make: Callable[[Path], Path] | None = None
     change: Callable[[Any], Any] | None = None
     # what the floor does on it, held by test_floor_replay_identity.py: the bad-channel branch (None
-    # when the step was skipped), whether flatline and the branch removed a channel, the band-stops,
-    # whether a channel was left not assessed by the branch, and whether the window step ran
+    # when the step was skipped), whether flatline and the branch removed a channel, the line
+    # frequencies Zapline-plus cleaned (to the nearest hertz, in order) or why it was skipped, whether a
+    # channel was left not assessed by the branch, and whether the window step ran
     branch: str | None = None
     flat: bool = False
     removed: bool = False
-    band_stops: tuple[int, ...] = ()
+    lines: tuple[int, ...] = ()
+    line_skip: str | None = None
     not_assessed: bool = False
     windows: bool = True
 
 
 CASES = (
-    Case("fixture", branch="ransac", removed=True),
-    Case("fixture_flat_ransac", change=_flat_fixture, branch="ransac", flat=True, removed=True),
-    Case(
-        "fixture_line_50",
-        change=_line_noise((50.0,)),
-        branch="ransac",
-        removed=True,
-        band_stops=(50,),
-    ),
-    Case(
-        "fixture_line_60",
-        change=_line_noise((60.0,)),
-        branch="ransac",
-        band_stops=(60,),
-    ),
-    Case(
-        "fixture_line_50_60",
-        change=_line_noise((50.0, 60.0)),
-        branch="ransac",
-        band_stops=(50, 60),
-    ),
+    Case("fixture", branch="ransac", lines=(60,)),
+    Case("fixture_flat_ransac", change=_flat_fixture, branch="ransac", flat=True, lines=(60,)),
+    Case("fixture_line_50", change=_line_noise((50.0,)), branch="ransac", lines=(50, 60)),
+    Case("fixture_line_60", change=_line_noise((60.0,)), branch="ransac", lines=(60,)),
+    Case("fixture_line_50_60", change=_line_noise((50.0, 60.0)), branch="ransac", lines=(50, 60)),
+    Case("line_with_harmonics", _harmonics, branch="ransac", lines=(60,)),
+    Case("no_line_noise", _no_line, branch="ransac"),
     Case("nolocs_removal", _nolocs, branch="nolocs", removed=True),
     Case("flat_then_nolocs", _flat_nolocs, branch="nolocs", flat=True),
     Case("flat_nolocs_removal", _flat_nolocs_removal, branch="nolocs", flat=True, removed=True),
@@ -163,11 +188,14 @@ CASES = (
         _ransac_low_rate_unlocated,
         branch="ransac",
         removed=True,
+        line_skip="frequency_not_measurable",
         not_assessed=True,
     ),
     Case("few_channels", _few),
-    Case("low_rate_without_locations", _low_rate),
+    Case("low_rate_without_locations", _low_rate, line_skip="frequency_not_measurable"),
     Case("short_smoke", _smoke, flat=True, windows=False),
+    Case("short_with_line", _short_with_line, lines=(50,), windows=False),
+    Case("too_short_for_zapline", _too_short_for_zapline, line_skip="too_short", windows=False),
 )
 
 

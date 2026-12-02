@@ -14,7 +14,7 @@ steps differ: sccn/eegprep#541).
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -25,7 +25,6 @@ from eegprep import (
     clean_drifts,
     clean_flatlines,
     clean_windows,
-    pop_eegfiltnew,
     pop_select,
 )
 
@@ -43,7 +42,7 @@ from nemar_process.common.errors import (
     guarded,
 )
 from nemar_process.common.io import Loaded
-from nemar_process.nemar_floor import steps
+from nemar_process.nemar_floor import linenoise, steps
 
 Branch = Literal["ransac", "nolocs"]
 
@@ -247,7 +246,8 @@ def drift(recipe: plans.Plan, work: dict[str, Any]) -> tuple[dict[str, Any], dic
 
 
 def measure_step(recipe: plans.Plan) -> plans.PlanStep:
-    """Step 5's entry in the plan; its measurements are set once the band-stops ran (``measured``)."""
+    """Step 5's entry in the plan; its measurements are set once line noise was removed
+    (``measured``)."""
     return recipe.add_step(
         "line_noise_measure",
         steps.MEASURE_FUNCTION,
@@ -256,71 +256,57 @@ def measure_step(recipe: plans.Plan) -> plans.PlanStep:
     )
 
 
-def band_stop_skips(line_before: dict[int, float | None]) -> dict[int, str | None]:
-    """What the measured excess decides for each line frequency: None for a band-stop, else the
-    reason its step is skipped."""
-    decided: dict[int, str | None] = {}
-    for frequency in qc.LINE_FREQUENCIES:
-        excess = line_before[frequency]
-        if excess is None:
-            decided[frequency] = "frequency_not_measurable"
-        elif excess < qc.LINE_THRESHOLD_DB:
-            decided[frequency] = "below_threshold"
-        else:
-            decided[frequency] = None
-    return decided
+def line_noise_skip(line_before: dict[int, float | None], duration: float) -> str | None:
+    """Whether the line-noise step is skipped, and why: ``frequency_not_measurable`` when neither line
+    frequency can be measured (the rate leaves no neighborhood for either under Nyquist, as at 100 Hz),
+    ``too_short`` below ``steps.ZAPLINE_MIN_DURATION_S``; None when Zapline-plus runs."""
+    if all(line_before[frequency] is None for frequency in qc.LINE_FREQUENCIES):
+        return "frequency_not_measurable"
+    if duration < steps.ZAPLINE_MIN_DURATION_S:
+        return "too_short"
+    return None
 
 
-def applied_taps_sha256(work: dict[str, Any], step_id: str) -> str:
-    """The SHA-256 of the taps the band-stop just applied, as little-endian float64 bytes, like the
-    drift kernel's: ``pop_eegfiltnew`` appends the design it applied, coefficients included, to
-    ``etc.eegfiltnew``, so the digest is of what filtered the samples, not of a second design."""
-    designs = work.get("etc", {}).get("eegfiltnew")
-    if not isinstance(designs, list) or not designs:
-        raise RecordingError(INTERNAL_ERROR, step_id, "band_stop_design_missing")
-    taps = np.asarray(designs[-1]["coefficients"], dtype="<f8")
-    return hashlib.sha256(taps.tobytes()).hexdigest()
+def line_noise(
+    recipe: plans.Plan,
+    work: dict[str, Any],
+    skip: str | None,
+    stored: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[float], dict[str, Any] | None]:
+    """Step 6: Zapline-plus, or the reason it was skipped. The copy with the stored filters applied,
+    the noise frequencies it cleaned, in order, and the stored filters (``linenoise.py``), None when the
+    step was skipped.
 
-
-def band_stops(
-    recipe: plans.Plan, work: dict[str, Any], srate: float, skips: dict[int, str | None]
-) -> tuple[dict[str, Any], list[int], list[dict[str, Any]]]:
-    """Step 6: a band-stop for each frequency ``skips`` gives no reason for, ascending; the filtered
-    copy, the frequencies removed and the band-stops of ``_filters.json``."""
-    removed_hz: list[int] = []
-    stops: list[dict[str, Any]] = []
-    for frequency in qc.LINE_FREQUENCIES:
-        step_id = "line_noise_{}".format(frequency)
-        reason = skips[frequency]
-        if reason is not None:
-            recipe.add_skip(step_id, steps.BAND_STOP_FUNCTION, reason)
-            continue
-        with guarded(step_id):
-            work = pop_eegfiltnew(work, **steps.band_stop_call(frequency))
-            design = {
-                **plans.recorded_band_stop(srate, frequency),
-                "tapsSha256": applied_taps_sha256(work, step_id),
-            }
-            recipe.add_step(
-                step_id,
-                steps.BAND_STOP_FUNCTION,
-                steps.band_stop_parameters(frequency),
-                description=steps.DESCRIPTIONS[step_id],
-                quality={"frequencyHz": frequency, **design},
-            )
-            recipe.add_rule("line-noise-{}".format(frequency))
-        removed_hz.append(frequency)
-        stops.append({"frequencyHz": frequency, **design})
-    return work, removed_hz, stops
+    The floor passes no ``stored``: Zapline-plus is fitted here and its filters encoded. ``replay``
+    passes the filters the floor stored, and nothing is fitted. Either way the copy is changed only by
+    ``linenoise.apply`` of those filters, so the two give the same bytes (gate I1). No line noise is a
+    step that ran: no frequency, no chunk, the samples unchanged.
+    """
+    if skip is not None:
+        recipe.add_skip("line_noise", steps.ZAPLINE_FUNCTION, skip)
+        return work, [], None
+    with guarded("line_noise"):
+        if stored is None:
+            stored = linenoise.fit(work)
+        work = linenoise.apply(work, stored)
+        recipe.add_step(
+            "line_noise",
+            steps.ZAPLINE_FUNCTION,
+            steps.removal_parameters(),
+            description=steps.DESCRIPTIONS["line_noise"],
+            quality=linenoise.quality(stored),
+        )
+    return work, list(stored["noiseFrequenciesHz"]), dict(stored)
 
 
 def measured(
     measure: plans.PlanStep,
     line_before: dict[int, float | None],
     line_after: dict[int, float | None],
-    removed_hz: list[int],
+    removed_hz: list[float],
 ) -> None:
-    """Step 5's measurements: the excess before and after the band-stops, and what was removed."""
+    """Step 5's measurements: the excess before and after the line-noise step, and the noise
+    frequencies it cleaned (measured again only when it cleaned one)."""
     measure.quality = {
         "beforeDb": {str(f): rounded(v, 3) for f, v in line_before.items()},
         "afterDb": {str(f): rounded(v, 3) for f, v in line_after.items()},
@@ -449,21 +435,21 @@ def filters_of(
     drift_filter: dict[str, Any],
     power_line_hz_declared: float | int | None,
     measure: plans.PlanStep,
-    removed_hz: list[int],
-    stops: list[dict[str, Any]],
+    removed_hz: list[float],
+    stored: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """The content of ``_filters.json``: the drift filter and the line-noise measurement with the
-    band-stops it decided."""
+    """The content of ``_filters.json``: the drift filter, the line-noise measurement and the
+    Zapline-plus filters applied (``zapline``: what ``linenoise.apply`` applies; null when the step was
+    skipped)."""
     return {
         "drift": drift_filter,
         "lineNoise": {
-            "thresholdDb": qc.LINE_THRESHOLD_DB,
             "candidatesHz": list(qc.LINE_FREQUENCIES),
             "powerLineHzDeclared": power_line_hz_declared,
             "beforeDb": measure.quality["beforeDb"],
             "afterDb": measure.quality["afterDb"],
             "remeasured": bool(removed_hz),
-            "filters": stops,
+            "zapline": stored,
         },
     }
 
@@ -508,11 +494,12 @@ def process(
     work, kept_after_flatline = flatline(recipe, opened.work, signal_names)
     work, drift_filter = drift(recipe, work)
 
-    # 5 line noise: measure; 6 the band-stops it decides
+    # 5 line noise: measure; 6 Zapline-plus
     with guarded("line_noise_measure"):
         line_before = qc.line_noise_excess(work)
         measure = measure_step(recipe)
-    work, removed_hz, stops = band_stops(recipe, work, srate, band_stop_skips(line_before))
+    skip = line_noise_skip(line_before, opened.duration)
+    work, removed_hz, stored = line_noise(recipe, work, skip)
     with guarded("line_noise_measure"):
         line_after = qc.line_noise_excess(work) if removed_hz else dict(line_before)
         measured(measure, line_before, line_after, removed_hz)
@@ -578,7 +565,7 @@ def process(
         bad_channels_branch=branch,
         sample_mask=sample_mask,
         metrics=metrics,
-        filters=filters_of(drift_filter, power_line_hz_declared, measure, removed_hz, stops),
+        filters=filters_of(drift_filter, power_line_hz_declared, measure, removed_hz, stored),
         duration_s=opened.duration,
         srate_hz=srate,
         n_input=opened.n_input,

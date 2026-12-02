@@ -182,7 +182,7 @@ def _strongest_line(result: FloorResult) -> tuple[int | None, float | None, floa
 
 def line_frequency(result: FloorResult) -> int | None:
     """The line frequency the floor measured, its table's ``line_hz``: whichever of 50 and 60 Hz had the
-    larger excess before the filters, or None when neither was measured (what nemar-ica hands a quality
+    larger excess before Zapline-plus, or None when neither was measured (what nemar-ica hands a quality
     plugin as the floor's ``line_hz``)."""
     return _strongest_line(result)[0]
 
@@ -212,8 +212,8 @@ COUNT = (0, None)
 # The floor's recipe metrics (ADR 0137 C6): each recording's record holds them as neuroschema
 # ``qualityMetric`` objects with the recipe as producer (``extensions.nemar.metrics``), valued by
 # ``metric_values``; the four with a column and edges are summarized over the dataset. The line-noise
-# metrics are the excess, before and after the filters, at the line frequency with the larger excess
-# before them (the table's ``line_hz``), the value the table holds; the record's
+# metrics are the excess, before and after Zapline-plus, at the line frequency with the larger excess
+# before it (the table's ``line_hz``), the value the table holds; the record's
 # ``summaryMetrics`` keeps the excess at each frequency.
 RECIPE_METRICS = (
     RecipeMetric("nChannelsInput", "count", "Channels in the recording, of every type.", COUNT),
@@ -249,8 +249,8 @@ RECIPE_METRICS = (
     RecipeMetric(
         "lineNoiseBeforeDb",
         "dB",
-        "Line-noise excess before the band-stop filters, at whichever of 50 and 60 Hz had the "
-        "larger excess before them.",
+        "Line-noise excess before Zapline-plus, at whichever of 50 and 60 Hz had the "
+        "larger excess before it.",
         None,
         "line_db_before",
         DB_EDGES,
@@ -258,8 +258,8 @@ RECIPE_METRICS = (
     RecipeMetric(
         "lineNoiseAfterDb",
         "dB",
-        "Line-noise excess after the band-stop filters, at whichever of 50 and 60 Hz had the "
-        "larger excess before them.",
+        "Line-noise excess after Zapline-plus, at whichever of 50 and 60 Hz had the "
+        "larger excess before it.",
         None,
         "line_db_after",
         DB_EDGES,
@@ -315,8 +315,9 @@ INLINE_ABOUT = {
     FILTERS_ROLE: (
         "Filters applied, the text of _filters.json",
         "The exact UTF-8 text of the file at location: a JSON object with the recipe stamp, the drift "
-        "filter with its kernel's SHA-256, and the line-noise measurement with each band-stop applied "
-        "and its taps' SHA-256.",
+        "filter with its kernel's SHA-256, and the line-noise measurement with the Zapline-plus "
+        "filters applied: per noise frequency, per chunk its sample range, smoothing period, "
+        "components removed and projector as two float64 factors (base64).",
     ),
     QC_ROLE: (
         "Quality-control metrics, the text of _qc.json",

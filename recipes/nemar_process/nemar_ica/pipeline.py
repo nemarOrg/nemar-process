@@ -319,8 +319,8 @@ def decomposition_input(
 
     ``preprocessing`` names, in the order they ran, the steps of the plan that changed the data the fit
     received (the functions of ``steps.PREPROCESSING_FUNCTIONS``: channel selection and removal, the
-    drift filter, each line-noise band-stop, ASR, the average reference); their parameters are those
-    steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
+    drift filter, Zapline-plus when it cleaned a noise frequency, ASR, the average reference); their
+    parameters are those steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
     of the recording (on the serving copy, store row order).
 
     On the serving copy the block also names the store (its source path, the channel group read and
@@ -331,7 +331,9 @@ def decomposition_input(
     """
     shaped = []
     for step in plan.steps:
-        if step.function in steps.PREPROCESSING_FUNCTIONS:
+        # Zapline-plus that found no noise frequency ran and left the samples as they were
+        unchanged = step.step_id == "line_noise" and not step.quality.get("noiseFrequenciesHz")
+        if step.function in steps.PREPROCESSING_FUNCTIONS and not unchanged:
             shaped.append({"step": step.step_id, "function": step.function})
     typed = channel_types(result)
     block: dict[str, Any] = {

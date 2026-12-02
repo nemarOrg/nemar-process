@@ -447,7 +447,7 @@ def test_the_serving_copy_gets_the_full_chain(runs):
     run = runs[STORE]
     record = run.product.record
     ids = [step["stepId"] for step in record["processingSteps"]]
-    for step_id in ("flatline", "drift", "line_noise_measure", "line_noise_50", "asr", "reref"):
+    for step_id in ("flatline", "drift", "line_noise_measure", "line_noise", "asr", "reref"):
         assert step_id in ids
     skipped = record["extensions"]["nemar"]["skipped_steps"]
     assert "asr" not in [entry["step_id"] for entry in skipped]
@@ -457,7 +457,7 @@ def test_the_serving_copy_gets_the_full_chain(runs):
     assert [(entry["step"], entry["function"]) for entry in preprocessing] == [
         ("flatline", "eegprep.clean_flatlines"),
         ("drift", "eegprep.clean_drifts"),
-        ("line_noise_50", "eegprep.pop_eegfiltnew"),
+        ("line_noise", "eegprep.zapline_plus"),
         ("bad_channels", "eegprep.clean_channels"),
         ("asr", "eegprep.clean_asr"),
         ("reref", "eegprep.pop_reref"),

@@ -1,189 +1,350 @@
-"""Line noise: measured on every recording, removed only at 10 dB or more over its neighbors.
+"""Line noise: measured on every recording, removed by Zapline-plus with its harmonics, never notched.
 
-The contamination is applied in memory, with NumPy, to the loaded fixture and handed to the floor's
-in-memory entry point: eegprep cannot write what `pop_load_frombids` returns for channels without an
-electrode row (docs/upstream.md), and has no EDF writer.
+The contamination is applied in memory, with NumPy, to the loaded fixture (and to EEGLAB sets eegprep
+writes) and handed to the floor's in-memory entry point: eegprep cannot write what `pop_load_frombids`
+returns for channels without an electrode row (docs/upstream.md), and has no EDF writer. A line is
+given a spatial pattern (each channel its own gain), as a line picked up through the electrodes is.
 """
 
 from __future__ import annotations
 
 import copy
-import hashlib
+import json
 
 import numpy as np
 import pytest
-from eegprep import pop_eegfiltnew, pop_resample
-from nemar_process.common.plan import recorded_band_stop
-from nemar_process.nemar_floor import process
-from nemar_process.nemar_floor.steps import DESCRIPTIONS
-from recipe_support import loaded_fixture, step_of
+from eegprep import pop_resample, zapline_plus, zapline_plus_apply
+from nemar_process.common import determinism, io, qc
+from nemar_process.common import plan as plans
+from nemar_process.nemar_floor import linenoise, pipeline, process, steps
+from recipe_support import correlated_channels, loaded_fixture, step_of, write_set
+
+HARMONIC_RATE = 500.0
 
 
-def taps_sha256(srate, frequency):
-    """The SHA-256 of the taps eegprep designs for the floor's band-stop, as little-endian float64,
-    computed here from eegprep's design function, not from what the floor recorded."""
-    from eegprep.plugins.firfilt._filtering import design_eegfiltnew
-
-    taps, _ = design_eegfiltnew(
-        float(srate), locutoff=frequency - 1.0, hicutoff=frequency + 1.0, revfilt=True
-    )
-    return hashlib.sha256(np.asarray(taps, dtype="<f8").tobytes()).hexdigest()
+def gains(channels, seed=3):
+    return np.random.default_rng(seed).uniform(0.2, 1.5, (channels, 1))
 
 
-def contaminated(frequency, amplitude):
+def contaminated(frequencies, amplitude=20.0):
     loaded = loaded_fixture()
-    srate = loaded.eeg["srate"]
-    t = np.arange(loaded.eeg["pnts"]) / srate
-    loaded.eeg["data"] = loaded.eeg["data"] + amplitude * np.sin(2 * np.pi * frequency * t)
+    eeg = loaded.eeg
+    t = np.arange(eeg["pnts"]) / eeg["srate"]
+    for number, frequency in enumerate(frequencies):
+        pattern = gains(eeg["data"].shape[0], seed=3 + number)
+        eeg["data"] = eeg["data"] + amplitude * pattern * np.sin(2 * np.pi * frequency * t)
     return loaded
+
+
+def floored(loaded):
+    with determinism.pinned_threads():
+        return process(loaded)
+
+
+def after_drift(loaded):
+    """The working copy the line-noise step receives, made by the floor's own first four steps."""
+    recipe = plans.Plan(steps.RECIPE_ID, steps.RECIPE_VERSION)
+    opened = pipeline.open_recording(recipe, loaded)
+    work, _ = pipeline.flatline(recipe, opened.work, opened.signal_names)
+    work, _ = pipeline.drift(recipe, work)
+    return recipe, work, opened.duration
+
+
+def harmonic_set(tmp_path, with_line=True):
+    """Sixteen correlated channels at 500 Hz for 70 s: a 60 Hz line with its second and third
+    harmonics, each with its own spatial pattern, or none."""
+    samples = int(HARMONIC_RATE * 70)
+    t = np.arange(samples) / HARMONIC_RATE
+    data = 10.0 * correlated_channels(np.random.default_rng(60), 16, samples)
+    if with_line:
+        for number, (frequency, amplitude) in enumerate(((60, 20.0), (120, 16.0), (180, 12.0))):
+            line = amplitude * np.sin(2 * np.pi * frequency * t + 0.7 * number)
+            data = data + gains(16, seed=10 + number) * line
+    write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data, srate=HARMONIC_RATE)
+    (recording,) = io.discover(tmp_path)
+    return io.load(recording)
 
 
 @pytest.fixture(scope="module")
 def noisy():
-    return process(contaminated(50.0, 20.0))
+    return floored(contaminated((50.0,)))
 
 
-def test_a_50_hz_contamination_triggers_the_band_stop_and_the_db_falls(noisy):
-    step = step_of(noisy.plan, "line_noise_50")
-    assert step.function == "eegprep.pop_eegfiltnew"
-    assert step.parameters == {
-        "locutoff": 49.0,
-        "hicutoff": 51.0,
-        "revfilt": True,
-        "gui": False,
-        "filtorder": None,
-        "minphase": False,
-        "usefftfilt": False,
-        "channels": None,
-        "chantype": None,
-        "plotfreqz": False,
-    }
-    assert noisy.line_before[50] >= 10.0
-    assert noisy.line_after[50] < noisy.line_before[50] - 20.0
-    assert "line-noise-50" in noisy.plan.rules
-    assert noisy.metrics["lineNoise"]["removedHz"] == [50]
+# ---- the step and what it removes -----------------------------------------------------------------
 
 
-def test_the_applied_design_is_recorded_and_the_other_frequency_is_left_alone(noisy):
-    step = step_of(noisy.plan, "line_noise_50")
-    assert step.quality == {
-        "frequencyHz": 50,
-        "order": 660,
-        "transitionHz": 1.0,
-        "cutoffHz": [49.5, 50.5],
-        "tapsSha256": taps_sha256(200.0, 50),
-    }
-    assert not noisy.plan.has_step("line_noise_60")
-    assert {"step_id": "line_noise_60", "reason": "below_threshold"}.items() <= next(
-        s for s in noisy.plan.skipped if s["step_id"] == "line_noise_60"
-    ).items()
+def test_a_50_hz_line_is_detected_and_removed(noisy):
+    step = step_of(noisy.plan, "line_noise")
+    assert step.function == "eegprep.zapline_plus"
+    assert step.parameters == steps.removal_parameters()
+    assert (step.parameters["minfreq"], step.parameters["maxfreq"]) == (47.0, 63.0)
+    assert step.parameters["noisefreqs"] is None
+    # the added 50 Hz line, and the fixture's own 60 Hz line, each detected and cleaned in that order
+    found = step.quality["noiseFrequenciesHz"]
+    assert len(found) == 2
+    assert abs(found[0] - 50.0) < 0.05
+    assert abs(found[1] - 60.0) < 0.05
+    assert noisy.line_before[50] > 20.0
+    assert noisy.line_after[50] < 1.0
+    assert noisy.line_after[60] < noisy.line_before[60]
+    assert noisy.metrics["lineNoise"]["removedHz"] == sorted(found)
+    assert noisy.plan.rules == ["signal-channels-typed", "locations-usable"]
 
 
 def test_the_measurement_step_carries_before_after_and_whether_it_was_remeasured(noisy):
     quality = step_of(noisy.plan, "line_noise_measure").quality
     assert quality["remeasured"] is True
-    assert quality["removedHz"] == [50]
+    assert quality["removedHz"] == step_of(noisy.plan, "line_noise").quality["noiseFrequenciesHz"]
     assert quality["afterDb"]["50"] < quality["beforeDb"]["50"] - 20.0
-    assert noisy.filters["lineNoise"]["remeasured"] is True
-    assert noisy.filters["lineNoise"]["filters"] == [
-        {
-            "frequencyHz": 50,
-            "order": 660,
-            "transitionHz": 1.0,
-            "cutoffHz": [49.5, 50.5],
-            "tapsSha256": taps_sha256(200.0, 50),
-        }
-    ]
-    assert noisy.metrics["lineNoise"]["removedHz"] == [50]
+    line = noisy.filters["lineNoise"]
+    assert line["remeasured"] is True
+    assert set(line) == {
+        "candidatesHz",
+        "powerLineHzDeclared",
+        "beforeDb",
+        "afterDb",
+        "remeasured",
+        "zapline",
+    }
+    assert line["zapline"]["noiseFrequenciesHz"] == quality["removedHz"]
 
 
-def test_the_step_description_says_the_filter_is_a_notch_one_hertz_wide_at_minus_six_db(noisy):
-    for frequency in (50, 60):
-        description = DESCRIPTIONS["line_noise_{}".format(frequency)]
-        assert "{} Hz".format(frequency) in description
-        assert "notch" in description
-        assert "1 Hz wide at -6 dB" in description
-    assert step_of(noisy.plan, "line_noise_50").description == DESCRIPTIONS["line_noise_50"]
+@pytest.mark.parametrize(
+    "frequencies",
+    [
+        pytest.param((60.0,), id="60 Hz"),
+        pytest.param((50.0, 60.0), id="50 and 60 Hz"),
+    ],
+)
+def test_each_line_on_the_fixture_drops_by_at_least_ten_decibels(frequencies):
+    """The fixture is at 200 Hz: a 60 Hz period is 3.3 samples, where ZapLine's boxcar is coarsest."""
+    result = floored(contaminated(frequencies))
+    for frequency in frequencies:
+        assert result.line_before[int(frequency)] > 20.0
+        assert result.line_after[int(frequency)] < result.line_before[int(frequency)] - 10.0
+    found = step_of(result.plan, "line_noise").quality["noiseFrequenciesHz"]
+    for frequency in frequencies:
+        assert any(abs(f - frequency) < 0.05 for f in found)
 
 
-@pytest.mark.parametrize("srate", [128, 200, 250, 256, 500, 1000])
-def test_the_notch_eegprep_designs_is_one_hertz_wide_at_minus_six_db_centered_on_the_line(srate):
-    """The arguments are f-1 and f+1, the notch is not 2 Hz wide: the description rests on this."""
-    for frequency in (50, 60):
-        low, high = recorded_band_stop(float(srate), frequency)["cutoffHz"]
-        assert high - low == pytest.approx(1.0, abs=0.01)
-        assert (low + high) / 2 == pytest.approx(frequency, abs=1e-6)
+def test_the_harmonics_go_with_the_fundamental_without_being_searched(tmp_path):
+    """Zapline-plus searches 47 to 63 Hz only, yet the 120 and 180 Hz harmonics fall with 60 Hz:
+    its boxcar and its spatial filters span every harmonic below Nyquist."""
+    harmonics = (60, 120, 180)
+    with determinism.pinned_threads():
+        recipe, work, duration = after_drift(harmonic_set(tmp_path))
+        before = qc.line_noise_excess(work, harmonics)
+        skip = pipeline.line_noise_skip(qc.line_noise_excess(work), duration)
+        work, removed, stored = pipeline.line_noise(recipe, work, skip)
+        after = qc.line_noise_excess(work, harmonics)
+    # 70 s give an 8 s spectrum window (an eighth of the recording): a bin of about 0.12 Hz
+    assert stored is not None
+    assert stored["noiseFrequenciesHz"] == removed
+    assert len(removed) == 1
+    assert abs(removed[0] - 60.0) < 1.0 / stored["spectrumWindowS"]
+    for frequency in harmonics:
+        was, now = before[frequency], after[frequency]
+        assert was is not None
+        assert now is not None
+        assert was > 15.0, frequency
+        assert now < 3.0, (frequency, now)
 
 
-def test_a_band_stop_leaves_a_notch_below_its_neighbors_so_the_excess_after_is_negative(noisy):
-    assert noisy.line_after[50] < 0.0
+def test_no_line_noise_is_a_step_that_ran_and_changed_nothing(tmp_path):
+    """Nothing detected: the step is recorded with no frequency and no chunk, the samples are the
+    same bytes, and the measurement is not made again."""
+    with determinism.pinned_threads():
+        recipe, work, duration = after_drift(harmonic_set(tmp_path, with_line=False))
+        data = work["data"].copy()
+        skip = pipeline.line_noise_skip(qc.line_noise_excess(work), duration)
+        work, removed, stored = pipeline.line_noise(recipe, work, skip)
+    assert skip is None
+    assert removed == []
+    assert stored is not None
+    assert stored["noiseFrequenciesHz"] == [] == stored["frequencies"]
+    assert work["data"].tobytes() == data.tobytes()
+    assert step_of(recipe, "line_noise").quality["nChunks"] == []
+    whole = floored(harmonic_set(tmp_path / "again", with_line=False))
+    assert whole.line_after == whole.line_before
+    assert step_of(whole.plan, "line_noise_measure").quality["remeasured"] is False
+    assert whole.metrics["lineNoise"]["removedHz"] == []
 
 
-def test_the_uncontaminated_fixture_has_no_band_stop_and_after_equals_before(fixture_result):
-    assert not fixture_result.plan.has_step("line_noise_50")
-    assert not fixture_result.plan.has_step("line_noise_60")
-    assert fixture_result.metrics["lineNoise"]["removedHz"] == []
-    assert fixture_result.line_after == fixture_result.line_before
-    assert step_of(fixture_result.plan, "line_noise_measure").quality["remeasured"] is False
+def test_the_uncontaminated_fixture_has_its_60_hz_line_removed(fixture_result):
+    """7.5 dB at 60 Hz: under the 10 dB the band-stops needed, so it was never removed before."""
     assert fixture_result.line_before[60] == pytest.approx(7.4801, abs=1e-3)
     assert fixture_result.line_before[50] == pytest.approx(0.0717, abs=1e-3)
+    assert fixture_result.metrics["lineNoise"]["removedHz"] == [60.009765625]
+    assert fixture_result.line_after[60] < 1.0
+    assert step_of(fixture_result.plan, "line_noise_measure").quality["remeasured"] is True
 
 
-def test_both_frequencies_can_be_removed_and_in_ascending_order():
-    loaded = contaminated(50.0, 20.0)
-    t = np.arange(loaded.eeg["pnts"]) / loaded.eeg["srate"]
-    loaded.eeg["data"] = loaded.eeg["data"] + 20.0 * np.sin(2 * np.pi * 60.0 * t)
-    result = process(loaded)
-    assert result.metrics["lineNoise"]["removedHz"] == [50, 60]
-    ids = [s.step_id for s in result.plan.steps]
-    assert ids.index("line_noise_50") < ids.index("line_noise_60") < ids.index("bad_channels")
-    assert result.plan.rules[1:3] == ["line-noise-50", "line-noise-60"]
-    stops = result.filters["lineNoise"]["filters"]
-    assert [stop["tapsSha256"] for stop in stops] == [taps_sha256(200.0, f) for f in (50, 60)]
-    assert stops[0]["tapsSha256"] != stops[1]["tapsSha256"]
-
-
-def test_the_taps_digest_is_of_the_coefficients_the_band_stop_applied(noisy):
-    """``pop_eegfiltnew`` keeps the design it applied under ``etc.eegfiltnew``: the recorded digest is
-    of those coefficients, the 661 taps of an order-660 filter."""
-    (applied,) = noisy.work["etc"]["eegfiltnew"]
-    taps = np.asarray(applied["coefficients"], dtype="<f8")
-    assert taps.size == 661
-    digest = hashlib.sha256(taps.tobytes()).hexdigest()
-    assert step_of(noisy.plan, "line_noise_50").quality["tapsSha256"] == digest
-
-
-def test_a_recording_too_slow_to_see_60_hz_reports_it_as_not_measurable():
-    loaded = loaded_fixture()
+def test_a_recording_too_slow_to_see_60_hz_is_still_cleaned_at_50():
+    """At 128 Hz the 60 Hz neighborhood passes Nyquist (not measurable) and 50 Hz is measurable, so
+    Zapline-plus runs; it searches up to Nyquist."""
+    loaded = contaminated((50.0,))
     loaded.eeg = pop_resample(loaded.eeg, 128)
     loaded.eeg["data"] = np.asarray(loaded.eeg["data"], dtype=np.float64)
-    result = process(loaded)
-    skipped = {s["step_id"]: s["reason"] for s in result.plan.skipped}
-    assert skipped["line_noise_60"] == "frequency_not_measurable"
-    assert skipped["line_noise_50"] == "below_threshold"
+    result = floored(loaded)
+    assert result.srate_hz == 128.0
     assert result.line_before[60] is None
     assert result.metrics["lineNoise"]["beforeDb"]["60"] is None
-    assert result.srate_hz == 128.0
+    assert result.plan.has_step("line_noise")
+    assert result.line_after[50] < result.line_before[50] - 10.0
 
 
-def test_passing_the_defaults_pop_eegfiltnew_applies_changes_nothing():
-    """The 'applied unspecified' parameters the record states really are what eegprep applies."""
-    loaded = loaded_fixture()
-    plain = pop_eegfiltnew(
-        copy.deepcopy(loaded.eeg), locutoff=59.0, hicutoff=61.0, revfilt=True, gui=False
-    )
-    explicit = pop_eegfiltnew(
-        copy.deepcopy(loaded.eeg),
-        locutoff=59.0,
-        hicutoff=61.0,
-        revfilt=True,
-        gui=False,
-        filtorder=None,
-        minphase=False,
-        usefftfilt=False,
-        channels=None,
-        chantype=None,
-        plotfreqz=False,
-    )
-    assert np.array_equal(plain["data"], explicit["data"])
-    assert not np.array_equal(plain["data"], loaded.eeg["data"])
+# ---- no band-stop, anywhere ------------------------------------------------------------------------
+
+
+def test_no_band_stop_is_applied(noisy):
+    """No notch: no ``pop_eegfiltnew`` step or skip, no filter design in the header (it keeps every
+    design it applies under ``etc.eegfiltnew``), no band-stop in ``_filters.json``, and no hole carved
+    under the neighbors (a notch left the excess at about -20 dB; Zapline-plus leaves the line bin at
+    its neighbors' level)."""
+    functions = {step.function for step in noisy.plan.steps}
+    functions |= {skip["function"] for skip in noisy.plan.skipped}
+    assert "eegprep.pop_eegfiltnew" not in functions
+    assert [s.step_id for s in noisy.plan.steps if s.step_id.startswith("line_noise")] == [
+        "line_noise_measure",
+        "line_noise",
+    ]
+    assert "eegfiltnew" not in noisy.work["etc"]
+    assert "filters" not in noisy.filters["lineNoise"]
+    assert "band" not in json.dumps(noisy.filters).lower()
+    assert noisy.line_after[50] > -3.0
+    assert not hasattr(steps, "BAND_STOP_FUNCTION")
+    assert "line_noise_50" not in steps.STEP_ORDER
+    assert "line_noise_60" not in steps.STEP_ORDER
+
+
+def test_the_step_description_names_zapline_plus_and_no_notch(noisy):
+    description = steps.DESCRIPTIONS["line_noise"]
+    assert "Zapline-plus" in description
+    assert "harmonics" in description
+    assert "notch" not in description
+    assert "band-stop" not in description
+    assert step_of(noisy.plan, "line_noise").description == description
+
+
+# ---- what is stored, and what is applied -----------------------------------------------------------
+
+
+def test_the_floor_applies_the_stored_filters_which_are_zapline_pluss_own(fixture_result):
+    """The floor's samples are the stored projectors applied by ``zapline_plus_apply``: the projectors
+    Zapline-plus fitted, bit for bit, so the samples are the ones it returned while fitting."""
+    with determinism.pinned_threads():
+        _, work, _ = after_drift(loaded_fixture())
+        data = work["data"].copy()
+        stored = linenoise.fit(work)
+        fitted, report = zapline_plus(copy.deepcopy(work), None, **steps.removal_call())
+        applied = linenoise.apply(copy.deepcopy(work), stored)["data"]
+        again = zapline_plus_apply(data, {"filters": linenoise.filters_of(stored)})
+    assert stored == fixture_result.filters["lineNoise"]["zapline"]
+    assert applied.tobytes() == again.tobytes() == fitted["data"].tobytes()
+    decoded = [chunk for stage in linenoise.filters_of(stored) for chunk in stage]
+    fitted_chunks = [chunk for stage in report["filters"] for chunk in stage]
+    for mine, theirs in zip(decoded, fitted_chunks, strict=True):
+        assert mine["projector"].tobytes() == theirs["projector"].tobytes()
+        assert mine["smoothing_period"] == theirs["smoothing_period"]
+        assert (mine["start"], mine["stop"]) == (theirs["start"], theirs["stop"])
+
+
+def test_each_projector_is_the_channels_by_channels_matrix(fixture_result):
+    stored = fixture_result.filters["lineNoise"]["zapline"]
+    channels = stored["nChannels"]
+    for entry in stored["frequencies"]:
+        for chunk in entry["chunks"]:
+            assert 0 < chunk["componentsRemoved"] <= round(channels / 5)
+            matrix = linenoise.decoded(chunk["projector"], channels, channels)
+            assert matrix.shape == (channels, channels)
+            assert len(chunk["projector"]) == 4 * ((8 * channels * channels + 2) // 3)
+
+
+def test_a_chunk_that_removes_nothing_stores_no_projector_and_leaves_its_samples():
+    """``fixedNremove`` 0 is not the floor's, but a stored chunk with no component is read as
+    Zapline-plus reports one: no projector, its samples unchanged."""
+    projector = np.zeros((3, 3))
+    projector[0, 0] = 0.5
+    stored = {
+        "function": steps.ZAPLINE_FUNCTION,
+        "apply": steps.ZAPLINE_APPLY_FUNCTION,
+        "projectorEncoding": steps.ZAPLINE_PROJECTOR_ENCODING,
+        "nChannels": 3,
+        "nSamples": 400,
+        "spectrumWindowS": 1.0,
+        "noiseFrequenciesHz": [50.0],
+        "frequencies": [
+            {
+                "frequencyHz": 50.0,
+                **dict.fromkeys(linenoise.ANALYTICS),
+                "chunks": [
+                    {
+                        "start": 0,
+                        "stop": 200,
+                        "noisePeakHz": 50.0,
+                        "smoothingPeriod": 5.0,
+                        "componentsRemoved": 0,
+                        "foundNoise": False,
+                        "projector": None,
+                    },
+                    {
+                        "start": 200,
+                        "stop": 400,
+                        "noisePeakHz": 50.0,
+                        "smoothingPeriod": 5.0,
+                        "componentsRemoved": 1,
+                        "foundNoise": True,
+                        "projector": linenoise.encoded(projector),
+                    },
+                ],
+            }
+        ],
+    }
+    (stage,) = linenoise.filters_of(stored)
+    assert stage[0]["projector"].shape == (0, 0)
+    assert stage[1]["projector"].tobytes() == projector.tobytes()
+    data = np.random.default_rng(5).standard_normal((3, 400))
+    applied = linenoise.apply({"data": data.copy()}, stored)["data"]
+    assert applied[:, :200].tobytes() == data[:, :200].tobytes()
+    assert not np.array_equal(applied[:, 200:], data[:, 200:])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda s: s.update(nSamples=s["nSamples"] + 1), id="other samples"),
+        pytest.param(lambda s: s["frequencies"][0]["chunks"][0].update(stop=1), id="a gap"),
+        pytest.param(lambda s: s["frequencies"][0]["chunks"].pop(), id="a chunk missing"),
+        pytest.param(
+            lambda s: s["frequencies"][0]["chunks"][0].update(projector="AAAA"), id="a projector"
+        ),
+        pytest.param(
+            lambda s: s["frequencies"][0]["chunks"][0].update(componentsRemoved=0),
+            id="a projector where nothing was removed",
+        ),
+        pytest.param(lambda s: s.update(noiseFrequenciesHz=[50.0]), id="the frequencies"),
+        pytest.param(lambda s: s.update(apply="eegprep.pop_eegfiltnew"), id="another apply"),
+        pytest.param(lambda s: s.update(projectorEncoding="factors"), id="another encoding"),
+        pytest.param(lambda s: s["frequencies"][0].pop("chunks"), id="a missing key"),
+    ],
+)
+def test_stored_filters_that_are_not_of_their_format_are_refused(fixture_result, change):
+    stored = copy.deepcopy(fixture_result.filters["lineNoise"]["zapline"])
+    change(stored)
+    with pytest.raises(ValueError):
+        linenoise.filters_of(stored)
+
+
+def test_filters_for_another_copy_are_refused(fixture_result):
+    stored = fixture_result.filters["lineNoise"]["zapline"]
+    work = {"data": np.zeros((stored["nChannels"] - 1, stored["nSamples"]))}
+    with pytest.raises(ValueError, match="another copy"):
+        linenoise.apply(work, stored)
+
+
+def test_two_fits_store_the_same_bytes():
+    with determinism.pinned_threads():
+        _, work, _ = after_drift(contaminated((50.0,)))
+        first = linenoise.fit(copy.deepcopy(work))
+        second = linenoise.fit(copy.deepcopy(work))
+    assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
