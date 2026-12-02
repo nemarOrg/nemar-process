@@ -458,6 +458,7 @@ def floor_literals() -> dict:
                 "noisefreqs": None,
                 "minfreq": 47.0,
                 "maxfreq": 63.0,
+                "extra_pass_db": 3.0,
                 "fixedNremove": 1,
                 "detectionWinsize": 6.0,
                 "coarseFreqDetectPowerDiff": 4.0,

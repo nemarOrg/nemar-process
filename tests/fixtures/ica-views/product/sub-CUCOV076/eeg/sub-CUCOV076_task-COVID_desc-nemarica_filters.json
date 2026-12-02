@@ -28,7 +28,22 @@
     "remeasured": true,
     "zapline": {
       "apply": "eegprep.zapline_plus_apply",
-      "frequencies": [
+      "excessDbBeforeExtraPass": [
+        2.544589
+      ],
+      "excessDbFinal": [
+        2.544589
+      ],
+      "extraPassDb": 3.0,
+      "function": "eegprep.zapline_plus",
+      "nChannels": 21,
+      "nSamples": 56400,
+      "noiseFrequenciesHz": [
+        60.009765625
+      ],
+      "projectorEncoding": "lowrank_factors_float64le_base64",
+      "spectrumWindowS": 35.0,
+      "stages": [
         {
           "chunks": [
             {
@@ -79,6 +94,7 @@
           "frequencyHz": 60.009765625,
           "noisePowerCleanDb": -2.581729,
           "noisePowerRawDb": 10.384948,
+          "pass": 1,
           "proportionAboveUpper": 0.0,
           "proportionBelowLower": 0.0,
           "proportionRemoved": 0.022949,
@@ -88,15 +104,7 @@
           "ratioNoiseRaw": 34.090722,
           "sigmaFinal": 3.0
         }
-      ],
-      "function": "eegprep.zapline_plus",
-      "nChannels": 21,
-      "nSamples": 56400,
-      "noiseFrequenciesHz": [
-        60.009765625
-      ],
-      "projectorEncoding": "lowrank_factors_float64le_base64",
-      "spectrumWindowS": 35.0
+      ]
     }
   },
   "recipe": "nemar-ica",

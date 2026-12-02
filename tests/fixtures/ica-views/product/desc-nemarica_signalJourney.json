@@ -41,7 +41,7 @@
         ],
         "threads": 1,
         "torch": "2.12.1",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "fallbacks": [],
       "floor": {
@@ -73,7 +73,7 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:2e9d3a8b459201dd8f199651064fd7c3f290e8bb9b6b72be6fd437b7918ab092": 1
+        "sha256:c3af2e8c4d6f9a8ba5f5e7189d6834b59489ead85167564fcebffe8c52c33835": 1
       },
       "process": {
         "build": "source",
@@ -97,7 +97,7 @@
           21,
           282.0,
           200.0,
-          "sha256:2e9d3a8b459201dd8f199651064fd7c3f290e8bb9b6b72be6fd437b7918ab092",
+          "sha256:c3af2e8c4d6f9a8ba5f5e7189d6834b59489ead85167564fcebffe8c52c33835",
           "pamica-torch",
           20,
           56400,
@@ -116,7 +116,7 @@
           55.0,
           0.023719,
           null,
-          "28b25842cfb2b01d93bffbe48576f5c3c8bd1b65b69f710d2c1c987bf87d1b3c"
+          "480ae72c530d5f6da4d0c728c7f1e6eba681d5a48a4ea1f874ca0241f6cf9dd1"
         ]
       ],
       "recordings_table": {
@@ -155,20 +155,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "5da73448f9505a95a77cd145bc0faae5aa7db0a1eae15ce87147c4599046aba0",
+        "sha256": "56e6032cb8de589d68c033467555aa54de3d329f3be001a1653869de65c7767c",
         "size": 719
       },
       "report": {
         "discovered_count": 1,
-        "engine_version": "nemar-ica@1.0.0-b3/eegprep==0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "engine_version": "nemar-ica@1.0.0-b3/eegprep==0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-02T02:29:23Z",
+        "finished_utc": "2026-12-02T02:37:11Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-02T02:29:19Z",
+        "started_utc": "2026-12-02T02:37:07Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -179,7 +179,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-02T02:29:23Z",
+    "executionDate": "2026-12-02T02:37:11Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b3"
@@ -221,7 +221,7 @@
         "functionCall": "eegprep.pop_load_frombids",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "load"
     },
@@ -259,7 +259,7 @@
         "functionCall": "eegprep.pop_select",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "signal_channels"
     },
@@ -295,7 +295,7 @@
         "functionCall": "eegprep.clean_flatlines",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "flatline"
     },
@@ -335,7 +335,7 @@
         "functionCall": "eegprep.clean_drifts",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "drift"
     },
@@ -392,7 +392,7 @@
         "functionCall": "eegprep.functions.sigprocfunc.spectopo.compute_spectra",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "line_noise_measure"
     },
@@ -432,6 +432,7 @@
           0.05
         ],
         "detectionWinsize": 6.0,
+        "extra_pass_db": 3.0,
         "fixedNremove": 1,
         "freqDetectMultFine": 2.0,
         "maxProportionAboveUpper": 0.005,
@@ -461,7 +462,7 @@
         "functionCall": "eegprep.zapline_plus",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "line_noise"
     },
@@ -508,7 +509,7 @@
         "functionCall": "eegprep.clean_channels",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "bad_channels"
     },
@@ -577,7 +578,7 @@
         "functionCall": "eegprep.clean_windows",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "bad_windows"
     },
@@ -663,7 +664,7 @@
         "functionCall": "eegprep.clean_asr",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "asr"
     },
@@ -698,7 +699,7 @@
         "functionCall": "eegprep.pop_reref",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "reref"
     },
@@ -733,7 +734,7 @@
         "functionCall": "eegprep.pop_runica",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "ica"
     },
@@ -768,7 +769,7 @@
         "functionCall": "eegprep.pop_iclabel",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0"
+        "version": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d"
       },
       "stepId": "iclabel"
     }

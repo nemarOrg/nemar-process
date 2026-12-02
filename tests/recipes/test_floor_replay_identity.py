@@ -42,6 +42,9 @@ def test_the_case_takes_the_branch_it_is_named_for(case_pair):
     skipped = [s["reason"] for s in ref.plan.skipped if s["step_id"] == "line_noise"]
     assert skipped == ([] if case.line_skip is None else [case.line_skip])
     assert ref.plan.has_step("line_noise") is (case.line_skip is None)
+    removal = ref.filters["lineNoise"]["zapline"]
+    extra = 0 if removal is None else sum(stage["pass"] == 2 for stage in removal["stages"])
+    assert extra == case.extra_passes
     assert bool(ref.bad_channels_branch is not None and ref.not_assessed.any()) == (
         case.not_assessed
     )
@@ -225,12 +228,12 @@ def test_filters_where_the_rule_says_skip_are_refused(fixture_run):
         pytest.param(lambda z: z.update(nSamples=z["nSamples"] - 1), id="another length"),
         pytest.param(lambda z: z.update(nChannels=z["nChannels"] + 1), id="other channels"),
         pytest.param(
-            lambda z: z["frequencies"][0]["chunks"][1].update(
-                mixing=z["frequencies"][0]["chunks"][1]["mixing"][:-12]
+            lambda z: z["stages"][0]["chunks"][1].update(
+                mixing=z["stages"][0]["chunks"][1]["mixing"][:-12]
             ),
             id="a factor of another shape",
         ),
-        pytest.param(lambda z: z["frequencies"][0]["chunks"].pop(0), id="a chunk missing"),
+        pytest.param(lambda z: z["stages"][0]["chunks"].pop(0), id="a chunk missing"),
         pytest.param(lambda z: z.update(projectorEncoding="full"), id="another encoding"),
     ],
 )
@@ -254,7 +257,7 @@ def test_stored_filters_are_applied_and_never_fitted_again(fixture_run):
     """Applied as stored: a chunk's smoothing period moved in the decisions moves the replayed
     samples, so the samples come from the stored filters, not from a new fit."""
     document = _changed(fixture_run)
-    chunk = _zapline(document)["frequencies"][0]["chunks"][0]
+    chunk = _zapline(document)["stages"][0]["chunks"][0]
     chunk["smoothingPeriod"] = chunk["smoothingPeriod"] * 1.001
     replayed = replay.replay(fixture_run.load(), resigned(document))
     reference = fixture_run.reference.work["data"]
@@ -268,7 +271,7 @@ def test_another_noise_frequency_than_the_steps_is_refused(fixture_run):
     document = _changed(fixture_run)
     zapline_filters = _zapline(document)
     zapline_filters["noiseFrequenciesHz"] = [59.5]
-    zapline_filters["frequencies"][0]["frequencyHz"] = 59.5
+    zapline_filters["stages"][0]["frequencyHz"] = 59.5
     refused = _refused(fixture_run, resigned(document))
     assert refused.step in ("line_noise", "line_noise_measure")
     assert refused.detail == "quality"

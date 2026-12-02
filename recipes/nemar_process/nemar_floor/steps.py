@@ -114,7 +114,12 @@ ZAPLINE_APPLY_FUNCTION = "eegprep.zapline_plus_apply"
 # round(C/5) a chunk), the line period is a whole number of samples (else the boxcar leaves part of
 # every harmonic in the smoothed part, which no component touches), and the fundamental is detected.
 ZAPLINE_NOISEFREQS = None
-ZAPLINE_CALL: dict[str, Any] = {"minfreq": 47.0, "maxfreq": 63.0}
+# ``extra_pass_db`` (an EEGPrep extension of sccn/eegprep#1061, the owner's ruling of 2026-12-01): after
+# the plugin's own cleaning, a noise frequency whose excess over its surroundings is still above 3 dB is
+# fitted and cleaned once more (one extra stage, at most once per frequency). It takes out most of what
+# the boxcar's fractional last tap leaves when the line period is not a whole number of samples
+# (docs/recipes.md, "What it leaves"); what is left after it is measured and recorded.
+ZAPLINE_CALL: dict[str, Any] = {"minfreq": 47.0, "maxfreq": 63.0, "extra_pass_db": 3.0}
 # Every other option, at the Zapline-plus default read from eegprep's signature (``saveSpectra`` is
 # left out: it keeps spectra in the in-memory report only and changes no decision).
 ZAPLINE_APPLIED = (

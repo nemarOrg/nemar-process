@@ -634,7 +634,7 @@
   "torch_cuda": null,
   "torch_version": "2.12.1",
   "versions": {
-    "eegprep": "0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0",
+    "eegprep": "0.5.0+369d025e50a1e2b74222ed90e2918eb6b2c2402d",
     "onnxruntime": "1.32.0",
     "pamica": "0.4.0",
     "torch": "2.12.1"

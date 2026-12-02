@@ -264,6 +264,13 @@ RECIPE_METRICS = (
         "line_db_after",
         DB_EDGES,
     ),
+    RecipeMetric(
+        "lineNoiseResidualDb",
+        "dB",
+        "The largest excess Zapline-plus measured, after its extra pass, at a noise frequency it "
+        "cleaned; above 3 dB the line was not fully removed. Null when it cleaned none.",
+        None,
+    ),
 )
 
 
@@ -284,7 +291,17 @@ def metric_values(result: FloorResult) -> dict[str, Any]:
         "samplingRateHz": result.metrics["samplingRateHz"],
         "lineNoiseBeforeDb": None if before is None else round(before, 3),
         "lineNoiseAfterDb": None if after is None else round(after, 3),
+        "lineNoiseResidualDb": residual_db(result),
     }
+
+
+def residual_db(result: FloorResult) -> float | None:
+    """The largest final excess Zapline-plus measured at a frequency it cleaned (``_qc.json``'s
+    ``lineNoise.zapline.excessDbFinal``), to three decimals; None when the step was skipped, cleaned
+    nothing or measured nothing."""
+    removal = result.metrics["lineNoise"].get("zapline")
+    finals = [] if removal is None else [v for v in removal["excessDbFinal"] if v is not None]
+    return round(max(finals), 3) if finals else None
 
 
 def segment_tables_written(result: FloorResult, extra_segments: Sequence[Any] = ()) -> bool:

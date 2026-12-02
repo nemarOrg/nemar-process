@@ -466,6 +466,13 @@ def assembled(**overrides):
         "line_before": {60: None, 50: 1.23456},
         "line_after": {50: 1.0, 60: None},
         "removed_hz": [60, 50],
+        "line_removal": {
+            "noiseFrequenciesHz": [60.01, 50.0],
+            "extraPassDb": 3.0,
+            "excessDbBeforeExtraPass": [7.5, 1.2],
+            "excessDbFinal": [2.1, None],
+            "stages": [],
+        },
         "duration_s": 30.0,
         "srate_hz": 200.0,
     }
@@ -482,6 +489,12 @@ def test_the_floor_metrics_are_the_counts_the_line_noise_and_the_rounded_measure
         "beforeDb": {"50": 1.235, "60": None},
         "afterDb": {"50": 1.0, "60": None},
         "removedHz": [50, 60],
+        "zapline": {
+            "frequenciesHz": [60.01, 50.0],
+            "extraPassDb": 3.0,
+            "excessDbBeforeExtraPass": [7.5, 1.2],
+            "excessDbFinal": [2.1, None],
+        },
     }
     assert metrics["robustAmplitude"] == {
         "unit": "as loaded",
@@ -490,6 +503,10 @@ def test_the_floor_metrics_are_the_counts_the_line_noise_and_the_rounded_measure
     }
     assert metrics["spectrum"]["frequenciesHz"] == list(range(1, 71))
     assert (metrics["durationS"], metrics["samplingRateHz"]) == (30.0, 200.0)
+
+
+def test_a_skipped_line_noise_step_leaves_zaplines_measurements_null():
+    assert assembled(line_removal=None)["lineNoise"]["zapline"] is None
 
 
 def test_a_skipped_window_step_leaves_the_samples_null_and_never_a_hundred_percent():

@@ -555,6 +555,7 @@ def process(
             line_before=line_before,
             line_after=line_after,
             removed_hz=removed_hz,
+            line_removal=stored,
             duration_s=opened.duration,
             srate_hz=srate,
         )

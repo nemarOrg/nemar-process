@@ -20,7 +20,7 @@ sample mask ``clean_windows`` returns), never recomputed from the data.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -330,6 +330,7 @@ def floor_metrics(
     line_before: dict[int, float | None],
     line_after: dict[int, float | None],
     removed_hz: Sequence[float],
+    line_removal: Mapping[str, Any] | None,
     duration_s: float,
     srate_hz: float,
 ) -> dict[str, Any]:
@@ -354,6 +355,17 @@ def floor_metrics(
             "beforeDb": _by_frequency(line_before),
             "afterDb": _by_frequency(line_after),
             "removedHz": sorted(removed_hz),
+            # what Zapline-plus measured of each frequency it cleaned, before its extra pass and at the
+            # end (its excess over the surroundings, dB), with the extra pass's threshold; null when the
+            # line-noise step was skipped. A final excess above the threshold is a line the floor left.
+            "zapline": None
+            if line_removal is None
+            else {
+                "frequenciesHz": list(line_removal["noiseFrequenciesHz"]),
+                "extraPassDb": line_removal["extraPassDb"],
+                "excessDbBeforeExtraPass": list(line_removal["excessDbBeforeExtraPass"]),
+                "excessDbFinal": list(line_removal["excessDbFinal"]),
+            },
         },
         "robustAmplitude": {
             "unit": "as loaded",

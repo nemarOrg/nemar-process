@@ -115,6 +115,19 @@ def _harmonics(root: Path, with_line: bool = True) -> Path:
     return _set_dataset(root, data, labels=names, srate=500.0, locations=located)
 
 
+def _line_at_128_hz(root: Path) -> Path:
+    """Sixteen correlated channels with positions at 128 Hz for 70 s with a 60 Hz line of one gain on
+    every channel: a 60 Hz period is 2.13 samples, the boxcar passes the line at -20.4 dB, and even after
+    Zapline-plus's extra pass an excess above 3 dB is left (recorded, ``excessDbFinal``)."""
+    names = ["E{}".format(i + 1) for i in range(16)]
+    samples = 128 * 70
+    t = np.arange(samples) / 128.0
+    data = 10.0 * correlated_channels(np.random.default_rng(62), 16, samples)
+    data = data + 30.0 * np.sin(2 * np.pi * 60.0 * t)
+    located = sphere_positions(names, seed=8)
+    return _set_dataset(root, data, labels=names, srate=128.0, locations=located)
+
+
 def _no_line(root: Path) -> Path:
     return _harmonics(root, with_line=False)
 
@@ -166,6 +179,7 @@ class Case:
     flat: bool = False
     removed: bool = False
     lines: tuple[int, ...] = ()
+    extra_passes: int = 0
     line_skip: str | None = None
     not_assessed: bool = False
     windows: bool = True
@@ -174,11 +188,30 @@ class Case:
 CASES = (
     Case("fixture", branch="ransac", lines=(60,)),
     Case("fixture_flat_ransac", change=_flat_fixture, branch="ransac", flat=True, lines=(60,)),
-    Case("fixture_line_50", change=_line_noise((50.0,)), branch="ransac", lines=(50, 60)),
-    Case("fixture_line_60", change=_line_noise((60.0,)), branch="ransac", lines=(60,)),
-    Case("fixture_line_50_60", change=_line_noise((50.0, 60.0)), branch="ransac", lines=(50, 60)),
+    Case(
+        "fixture_line_50",
+        change=_line_noise((50.0,)),
+        branch="ransac",
+        lines=(50, 60),
+        extra_passes=1,
+    ),
+    Case(
+        "fixture_line_60",
+        change=_line_noise((60.0,)),
+        branch="ransac",
+        lines=(60,),
+        extra_passes=1,
+    ),
+    Case(
+        "fixture_line_50_60",
+        change=_line_noise((50.0, 60.0)),
+        branch="ransac",
+        lines=(50, 60),
+        extra_passes=1,
+    ),
     Case("line_with_harmonics", _harmonics, branch="ransac", lines=(60,)),
     Case("no_line_noise", _no_line, branch="ransac"),
+    Case("line_60_at_128_hz", _line_at_128_hz, branch="ransac", lines=(60,), extra_passes=1),
     Case("nolocs_removal", _nolocs, branch="nolocs", removed=True),
     Case("flat_then_nolocs", _flat_nolocs, branch="nolocs", flat=True),
     Case("flat_nolocs_removal", _flat_nolocs_removal, branch="nolocs", flat=True, removed=True),

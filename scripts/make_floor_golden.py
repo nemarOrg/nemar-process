@@ -18,7 +18,7 @@ directory to ``nemar-floor-<RECIPE_VERSION>``, change ``GOLDEN`` and this text, 
 A move that changes no decision changes only ``recipe.version`` and ``plan_hash`` in
 ``decisions.json`` (the plan hash covers the recipe's name and version), and ``channels.tsv`` and
 ``badsegments.tsv`` stay byte-identical. At ``1.0.0`` the plan hash is the fixture's hash with the
-version set to 1.0.0, ``sha256:0530f11148c3a0140401e404c2d506de97b7cc3eddbde74bac0f5f66274ef485``,
+version set to 1.0.0, ``sha256:146b4f664d0b671be942123bec786de9f6ae6fd85a377c0c5ce3e0c02445bc1a``,
 unless a decision changes (``tests/recipes/test_golden_decisions.py``; docs/recipes.md); it moved
 once, in 1.0.0-b3, when Zapline-plus replaced the band-stops (it was the hash from before the scheme).
 

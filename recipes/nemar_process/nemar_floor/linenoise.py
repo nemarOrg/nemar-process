@@ -2,10 +2,13 @@
 
 ``fit`` runs eegprep's ``zapline_plus`` on the working copy after the drift filter (with the options of
 ``steps.removal_parameters``) and returns what it fitted as the object ``_filters.json`` holds under
-``lineNoise.zapline`` (``stored``): the noise frequencies it detected, in the order it cleaned them, and
-for each its chunks (sample ranges), the noise peak and the smoothing period of each chunk, the
-components each removed and each chunk's projector. ``apply`` decodes that object and applies it with
-eegprep's ``zapline_plus_apply``, which never fits. The floor calls ``fit`` then ``apply`` on the same
+``lineNoise.zapline`` (``stored``): the noise frequencies it detected, in the order it cleaned them, its
+stages (one per frequency, then one more for each frequency whose excess was still above
+``extra_pass_db`` after it, each with its frequency and pass) and for each stage its chunks (sample
+ranges), the noise peak and the smoothing period of each chunk, the components each removed and each
+chunk's filter; and per frequency the excess Zapline-plus measured before the extra pass and at the end.
+``apply`` decodes that object and applies its stages in order with eegprep's ``zapline_plus_apply``,
+which never fits. The floor calls ``fit`` then ``apply`` on the same
 copy, and ``replay`` calls ``apply`` alone on the same copy with the stored object, so the floor run
 here and the floor replayed are one function of the data and the stored filters (gate I1).
 
@@ -71,7 +74,7 @@ FACTOR_CHUNK_KEYS = (
     "unmixing",
     "mixing",
 )
-FREQUENCY_KEYS = ("frequencyHz", *ANALYTICS, "chunks")
+STAGE_KEYS = ("frequencyHz", "pass", *ANALYTICS, "chunks")
 STORED_KEYS = (
     "function",
     "apply",
@@ -80,8 +83,13 @@ STORED_KEYS = (
     "nSamples",
     "spectrumWindowS",
     "noiseFrequenciesHz",
-    "frequencies",
+    "extraPassDb",
+    "excessDbBeforeExtraPass",
+    "excessDbFinal",
+    "stages",
 )
+# A stage's pass: the plugin's own cleaning of a frequency, or the extra one (``extra_pass_db``).
+PASSES = (1, 2)
 
 
 def _measured(value: Any) -> float | None:
@@ -151,9 +159,14 @@ def fit(work: Mapping[str, Any]) -> dict[str, Any]:
     _, report = zapline_plus(view, steps.ZAPLINE_NOISEFREQS, **steps.removal_call())
     analytics = report["analyticsResults"]
     stored_as, _ = ENCODINGS[steps.ZAPLINE_PROJECTOR_ENCODING]
-    frequencies = []
-    for index, (frequency, stage) in enumerate(
-        zip(report["config"]["noisefreqs"], report["filters"], strict=True)
+    stages = []
+    for index, (frequency, passed, stage) in enumerate(
+        zip(
+            analytics["stageFrequencies"],
+            analytics["stagePasses"],
+            report["filters"],
+            strict=True,
+        )
     ):
         chunks = [
             {
@@ -167,13 +180,15 @@ def fit(work: Mapping[str, Any]) -> dict[str, Any]:
             }
             for number, chunk in enumerate(stage)
         ]
-        frequencies.append(
+        stages.append(
             {
                 "frequencyHz": float(frequency),
+                "pass": int(passed),
                 **{name: _measured(analytics[name][index]) for name in ANALYTICS},
                 "chunks": chunks,
             }
         )
+    threshold = report["config"]["extra_pass_db"]
     return {
         "function": steps.ZAPLINE_FUNCTION,
         "apply": steps.ZAPLINE_APPLY_FUNCTION,
@@ -182,7 +197,14 @@ def fit(work: Mapping[str, Any]) -> dict[str, Any]:
         "nSamples": int(data.shape[1]),
         "spectrumWindowS": float(report["config"]["winSizeCompleteSpectrum"]),
         "noiseFrequenciesHz": [float(f) for f in report["config"]["noisefreqs"]],
-        "frequencies": frequencies,
+        # the extra pass's threshold and, per noise frequency in the order cleaned, its excess before
+        # the extra pass and at the end (Zapline-plus's measure, six decimals, null where unmeasured)
+        "extraPassDb": None if threshold is None else float(threshold),
+        "excessDbBeforeExtraPass": [
+            _measured(v) for v in analytics.get("excessDbBeforeExtraPass", [])
+        ],
+        "excessDbFinal": [_measured(v) for v in analytics.get("excessDbFinal", [])],
+        "stages": stages,
     }
 
 
@@ -214,9 +236,8 @@ def filters_of(stored: Mapping[str, Any]) -> list[list[dict[str, Any]]]:
     channels, samples = stored["nChannels"], stored["nSamples"]
     if not all(_count(value) and value >= 1 for value in (channels, samples)):
         raise ValueError("the stored filters name no channels or no samples")
-    listed = [_shaped(entry, FREQUENCY_KEYS) for entry in stored["frequencies"]]
-    if [entry["frequencyHz"] for entry in listed] != stored["noiseFrequenciesHz"]:
-        raise ValueError("the stored frequencies are not the cleaned ones")
+    listed = [_shaped(entry, STAGE_KEYS) for entry in stored["stages"]]
+    _hold_stages(stored, listed)
     stages = []
     for entry in listed:
         stage = []
@@ -251,6 +272,36 @@ def filters_of(stored: Mapping[str, Any]) -> list[list[dict[str, Any]]]:
     return stages
 
 
+def _hold_stages(stored: Mapping[str, Any], listed: list[Mapping[str, Any]]) -> None:
+    """The stages are each frequency's own pass, in the order cleaned, then the extra passes, each
+    frequency at most once and in the same order; the excess lists have one value per frequency."""
+    frequencies = stored["noiseFrequenciesHz"]
+    if not isinstance(frequencies, list) or len(set(frequencies)) != len(frequencies):
+        raise ValueError("the stored frequencies are not the cleaned ones")
+    passes = [entry["pass"] for entry in listed]
+    if any(isinstance(p, bool) or p not in PASSES for p in passes):
+        raise ValueError("a stage's pass is 1 or 2")
+    first = [entry["frequencyHz"] for entry in listed if entry["pass"] == 1]
+    extra = [entry["frequencyHz"] for entry in listed if entry["pass"] == 2]
+    if first != frequencies or passes != sorted(passes):
+        raise ValueError("the stored frequencies are not the cleaned ones")
+    if extra != [f for f in frequencies if f in extra] or len(set(extra)) != len(extra):
+        raise ValueError("an extra pass is not one of a cleaned frequency")
+    threshold = stored["extraPassDb"]
+    if threshold is None:
+        if extra or stored["excessDbBeforeExtraPass"] or stored["excessDbFinal"]:
+            raise ValueError("extra passes without their threshold")
+        return
+    if not (isinstance(threshold, float) and math.isfinite(threshold) and threshold > 0):
+        raise ValueError("the extra pass's threshold is a positive number")
+    for key in ("excessDbBeforeExtraPass", "excessDbFinal"):
+        values = stored[key]
+        if not isinstance(values, list) or len(values) != len(frequencies):
+            raise ValueError("the excess is one value per frequency")
+        if not all(v is None or (isinstance(v, float) and math.isfinite(v)) for v in values):
+            raise ValueError("an excess is a number or null")
+
+
 def apply(work: dict[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
     """The working copy with the stored filters applied by ``zapline_plus_apply``, frequency by
     frequency in the order cleaned; unchanged when Zapline-plus found no noise frequency. ValueError
@@ -267,10 +318,14 @@ def apply(work: dict[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
 
 def quality(stored: Mapping[str, Any]) -> dict[str, Any]:
     """The step's measurements, read from the stored object alone so that a replay states the same."""
-    listed = stored["frequencies"]
+    listed = stored["stages"]
     return {
         "noiseFrequenciesHz": list(stored["noiseFrequenciesHz"]),
         "spectrumWindowS": stored["spectrumWindowS"],
+        "excessDbBeforeExtraPass": list(stored["excessDbBeforeExtraPass"]),
+        "excessDbFinal": list(stored["excessDbFinal"]),
+        "stageFrequenciesHz": [entry["frequencyHz"] for entry in listed],
+        "stagePasses": [entry["pass"] for entry in listed],
         "nChunks": [len(entry["chunks"]) for entry in listed],
         "componentsRemoved": [
             [chunk["componentsRemoved"] for chunk in entry["chunks"]] for entry in listed

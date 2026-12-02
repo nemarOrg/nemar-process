@@ -191,32 +191,47 @@ def test_the_limit_is_four_mebibytes_and_the_writer_measures_what_it_writes(
 # ---- Zapline-plus's filters -------------------------------------------------------------------------
 
 
-def with_filters(result, n_channels: int, n_chunks: int, removed: int = 4):
+def with_filters(
+    result, n_channels: int, n_chunks: int, removed: int = 4, extra_pass: bool = False
+):
     """``result`` with Zapline-plus filters of ``n_chunks`` chunks over ``n_channels`` channels, each
     removing ``removed`` components, in the stored form (``linenoise.fit``), with random factors (which
-    base64 cannot shorten) and the line-noise step's measurements read from them."""
+    base64 cannot shorten) and the line-noise step's measurements read from them. With ``extra_pass``
+    the chunks are split between the frequency's own stage and its extra pass, as when Zapline-plus
+    cleans it twice."""
     from nemar_process.nemar_floor import linenoise
 
     rng = np.random.default_rng(142)
     stop = int(result.work["pnts"])
-    bounds = np.linspace(0, stop, n_chunks + 1).astype(int)
-    chunks = [
-        {
-            "start": int(start),
-            "stop": int(end),
-            "noisePeakHz": 60.009765625,
-            "smoothingPeriod": 16.661096542663,
-            "componentsRemoved": removed,
-            "foundNoise": True,
-            "factorComponents": removed,
-            "unmixing": linenoise.encoded(rng.standard_normal((removed, n_channels))),
-            "mixing": linenoise.encoded(rng.standard_normal((n_channels, removed))),
-        }
-        for start, end in itertools.pairwise(bounds)
-    ]
+
+    def chunks_of(count):
+        bounds = np.linspace(0, stop, count + 1).astype(int)
+        return [
+            {
+                "start": int(start),
+                "stop": int(end),
+                "noisePeakHz": 60.009765625,
+                "smoothingPeriod": 16.661096542663,
+                "componentsRemoved": removed,
+                "foundNoise": True,
+                "factorComponents": removed,
+                "unmixing": linenoise.encoded(rng.standard_normal((removed, n_channels))),
+                "mixing": linenoise.encoded(rng.standard_normal((n_channels, removed))),
+            }
+            for start, end in itertools.pairwise(bounds)
+        ]
+
     stored = copy.deepcopy(result.filters["lineNoise"]["zapline"])
     stored.update(nChannels=n_channels, nSamples=stop)
-    stored["frequencies"][0]["chunks"] = chunks
+    (own,) = stored["stages"]
+    if extra_pass:
+        second = n_chunks // 2
+        stored["stages"] = [
+            {**own, "chunks": chunks_of(n_chunks - second)},
+            {**own, "pass": 2, "chunks": chunks_of(second)},
+        ]
+    else:
+        stored["stages"] = [{**own, "chunks": chunks_of(n_chunks)}]
     linenoise.filters_of(stored)  # of its format: what replay would apply
     plan = copy.deepcopy(result.plan)
     for step in plan.steps:
@@ -246,7 +261,7 @@ def factor_bytes(n_channels: int, removed: int) -> int:
 @pytest.mark.parametrize(
     ("n_channels", "removed", "fits", "refused"),
     [
-        pytest.param(19, 4, 2033, 2034, id="19 channels, 4 components: 2,033 chunks"),
+        pytest.param(19, 4, 2032, 2033, id="19 channels, 4 components: 2,032 chunks"),
         pytest.param(32, 4, 1311, 1312, id="32 channels, 4 components: 1,311 chunks"),
         pytest.param(32, 6, 914, 915, id="32 channels, the cap of 6: 914 chunks"),
         pytest.param(64, 4, 700, 701, id="64 channels, 4 components: 700 chunks"),
@@ -300,3 +315,14 @@ def test_an_hours_filters_fit_six_times_over_and_four_hours_fit_the_limit_only(
     assert bare <= 256 * 1024, bare
     assert (hour - bare) * 6 <= records.RECORDING_RECORD_BYTES_LIMIT, hour - bare
     assert 256 * 1024 < four <= records.RECORDING_RECORD_BYTES_LIMIT, four
+
+
+def test_an_extra_pass_counts_its_chunks_like_the_first(fixture_result, tmp_path):
+    """A frequency cleaned twice stores two stages: the envelope above is in chunk filters, whichever
+    stage holds them, so 182 at 256 channels and 4 components fit split between the two as well."""
+    base = four_hours(fixture_result, 256)
+    product = write(with_filters(base, 256, 182, extra_pass=True), tmp_path / "fits")
+    assert records.size_of(product.record) <= records.RECORDING_RECORD_BYTES_LIMIT
+    assert carried(product.record)["filters.json"].count('"pass": 2') == 1
+    with pytest.raises(RecordingError):
+        write(with_filters(base, 256, 183, extra_pass=True), tmp_path / "refused")

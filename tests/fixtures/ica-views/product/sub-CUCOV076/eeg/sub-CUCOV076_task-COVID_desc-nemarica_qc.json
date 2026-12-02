@@ -25,7 +25,19 @@
     },
     "removedHz": [
       60.009765625
-    ]
+    ],
+    "zapline": {
+      "excessDbBeforeExtraPass": [
+        2.544589
+      ],
+      "excessDbFinal": [
+        2.544589
+      ],
+      "extraPassDb": 3.0,
+      "frequenciesHz": [
+        60.009765625
+      ]
+    }
   },
   "recipe": "nemar-ica",
   "recipeVersion": "1.0.0-b3",

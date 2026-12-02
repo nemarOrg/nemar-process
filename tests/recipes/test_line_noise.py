@@ -164,7 +164,7 @@ def test_no_line_noise_is_a_step_that_ran_and_changed_nothing(tmp_path):
     assert skip is None
     assert removed == []
     assert stored is not None
-    assert stored["noiseFrequenciesHz"] == [] == stored["frequencies"]
+    assert stored["noiseFrequenciesHz"] == [] == stored["stages"]
     assert work["data"].tobytes() == data.tobytes()
     assert step_of(recipe, "line_noise").quality["nChunks"] == []
     whole = floored(harmonic_set(tmp_path / "again", with_line=False))
@@ -258,7 +258,7 @@ def test_each_chunk_stores_two_factors_of_at_most_its_components(fixture_result)
     stored = fixture_result.filters["lineNoise"]["zapline"]
     assert stored["projectorEncoding"] == "lowrank_factors_float64le_base64"
     channels = stored["nChannels"]
-    for entry in stored["frequencies"]:
+    for entry in stored["stages"]:
         for chunk in entry["chunks"]:
             removed, rank = chunk["componentsRemoved"], chunk["factorComponents"]
             assert 0 < removed <= round(channels / 5)
@@ -279,9 +279,13 @@ def stored_by_hand(unmixing, mixing):
         "nSamples": 400,
         "spectrumWindowS": 1.0,
         "noiseFrequenciesHz": [50.0],
-        "frequencies": [
+        "extraPassDb": 3.0,
+        "excessDbBeforeExtraPass": [1.0],
+        "excessDbFinal": [1.0],
+        "stages": [
             {
                 "frequencyHz": 50.0,
+                "pass": 1,
                 **dict.fromkeys(linenoise.ANALYTICS),
                 "chunks": [
                     {
@@ -345,28 +349,26 @@ def test_an_encoding_this_layer_does_not_read_is_refused(encoding):
     "change",
     [
         pytest.param(lambda s: s.update(nSamples=s["nSamples"] + 1), id="other samples"),
-        pytest.param(lambda s: s["frequencies"][0]["chunks"][0].update(stop=1), id="a gap"),
-        pytest.param(lambda s: s["frequencies"][0]["chunks"].pop(), id="a chunk missing"),
+        pytest.param(lambda s: s["stages"][0]["chunks"][0].update(stop=1), id="a gap"),
+        pytest.param(lambda s: s["stages"][0]["chunks"].pop(), id="a chunk missing"),
+        pytest.param(lambda s: s["stages"][0]["chunks"][0].update(unmixing="AAAA"), id="a factor"),
         pytest.param(
-            lambda s: s["frequencies"][0]["chunks"][0].update(unmixing="AAAA"), id="a factor"
-        ),
-        pytest.param(
-            lambda s: s["frequencies"][0]["chunks"][0].update(componentsRemoved=0),
+            lambda s: s["stages"][0]["chunks"][0].update(componentsRemoved=0),
             id="factors where nothing was removed",
         ),
         pytest.param(
-            lambda s: s["frequencies"][0]["chunks"][0].update(
-                factorComponents=s["frequencies"][0]["chunks"][0]["componentsRemoved"] + 1
+            lambda s: s["stages"][0]["chunks"][0].update(
+                factorComponents=s["stages"][0]["chunks"][0]["componentsRemoved"] + 1
             ),
             id="more factor components than removed",
         ),
         pytest.param(
-            lambda s: s["frequencies"][0]["chunks"][0].update(projector=None), id="an extra key"
+            lambda s: s["stages"][0]["chunks"][0].update(projector=None), id="an extra key"
         ),
         pytest.param(lambda s: s.update(noiseFrequenciesHz=[50.0]), id="the frequencies"),
         pytest.param(lambda s: s.update(apply="eegprep.pop_eegfiltnew"), id="another apply"),
         pytest.param(lambda s: s.update(projectorEncoding="factors"), id="another encoding"),
-        pytest.param(lambda s: s["frequencies"][0].pop("chunks"), id="a missing key"),
+        pytest.param(lambda s: s["stages"][0].pop("chunks"), id="a missing key"),
     ],
 )
 def test_stored_filters_that_are_not_of_their_format_are_refused(fixture_result, change):
@@ -412,13 +414,16 @@ def line_amplitude(data, rate, frequency):
     return float(np.hypot(*coefficients).mean())
 
 
-def test_the_residual_at_200_hz_is_the_fractional_boxcars():
-    """The fixture (200 Hz) with a 60 Hz line of the same gain on every channel added: Zapline-plus
-    leaves 8.6 dB of excess, and the line's amplitude falls by exactly the boxcar's gain at 60 Hz for
-    a period of 3.33 samples, -23.4 dB. The line is not left because its gain is equal on every channel
-    (one spatial component holds it): ZapLine removes it from the residual, and what stays is the part
-    the boxcar's fractional last tap passed into the smoothed part. A 50 Hz period is 4 samples there,
-    and the boxcar passes none of a 50 Hz line. Pinned as it is today."""
+def test_the_residual_at_200_hz_is_the_fractional_boxcars_and_the_extra_pass_takes_most_of_it():
+    """The fixture (200 Hz) with a 60 Hz line of the same gain on every channel added (26.4 dB).
+
+    Zapline-plus's own cleaning leaves 8.6 dB, and the line's amplitude falls by exactly the boxcar's
+    gain at 60 Hz for a period of 3.33 samples, -23.4 dB: what stays is what the boxcar's fractional
+    last tap passed into the smoothed part, which no component touches (a 50 Hz period is 4 samples
+    there, and the boxcar passes none of a 50 Hz line). Its excess is still above ``extra_pass_db``
+    (14.7 dB by Zapline-plus's measure), so the floor's extra pass fits and cleans 60 Hz once more: the
+    amplitude falls by about the boxcar's gain again, -48.2 dB in all, and the excess ends at 1.3 dB
+    (2.0 by Zapline-plus's measure). Pinned as it is today."""
     loaded = loaded_fixture()
     eeg = loaded.eeg
     time = np.arange(eeg["pnts"]) / eeg["srate"]
@@ -427,29 +432,86 @@ def test_the_residual_at_200_hz_is_the_fractional_boxcars():
         _, work, _ = after_drift(loaded)
         before = work["data"].copy()
         line_before = qc.line_noise_excess(work)[60]
+        one, _ = zapline_plus(copy.deepcopy(work), None, minfreq=47.0, maxfreq=63.0)
         stored = linenoise.fit(work)
         after = linenoise.apply(work, stored)["data"]
         line_after = qc.line_noise_excess({**work, "data": after})[60]
+    amplitude = line_amplitude(before, 200.0, 60.0)
     assert line_before == pytest.approx(26.39, abs=0.05)
-    assert line_after == pytest.approx(8.59, abs=0.05)
-    (entry,) = stored["frequencies"]
-    periods = [chunk["smoothingPeriod"] for chunk in entry["chunks"]]
-    gains = [20 * np.log10(boxcar_gain(200.0, 60.0, period)) for period in periods]
+    # Zapline-plus's own cleaning, one stage: the boxcar's share stays
+    assert qc.line_noise_excess(one)[60] == pytest.approx(8.59, abs=0.05)
+    first, second = stored["stages"]
+    assert (first["pass"], second["pass"]) == (1, 2)
+    assert first["frequencyHz"] == second["frequencyHz"] == 60.009765625
+    gains = [
+        20 * np.log10(boxcar_gain(200.0, 60.0, chunk["smoothingPeriod"]))
+        for stage in (first, second)
+        for chunk in stage["chunks"]
+    ]
     assert all(g == pytest.approx(-23.4, abs=0.1) for g in gains)
-    kept = 20 * np.log10(line_amplitude(after, 200.0, 60.0) / line_amplitude(before, 200.0, 60.0))
-    assert kept == pytest.approx(float(np.mean(gains)), abs=0.3)
+    kept_once = 20 * np.log10(line_amplitude(one["data"], 200.0, 60.0) / amplitude)
+    assert kept_once == pytest.approx(-23.4, abs=0.3)
+    # the floor, with its extra pass: about the boxcar's gain twice
+    assert stored["extraPassDb"] == 3.0
+    assert stored["excessDbBeforeExtraPass"] == [pytest.approx(14.73, abs=0.05)]
+    assert stored["excessDbFinal"] == [pytest.approx(1.98, abs=0.05)]
+    kept = 20 * np.log10(line_amplitude(after, 200.0, 60.0) / amplitude)
+    assert kept == pytest.approx(-48.2, abs=0.3)
+    assert line_after == pytest.approx(1.30, abs=0.05)
     assert boxcar_gain(200.0, 50.0, 4.0) < 1e-12
 
 
-def test_harmonics_with_their_own_topographies_at_eight_channels_keep_the_fundamental(tmp_path):
+def test_a_line_left_after_the_extra_pass_is_a_recorded_value(tmp_path):
+    """60 Hz at 128 Hz (a period of 2.13 samples, the boxcar passing the line at -20.4 dB), one gain on
+    every channel: after the extra pass 4.0 dB are left, above ``extra_pass_db``. The floor cannot
+    measure 60 Hz there (its neighborhood passes Nyquist), so the line would be silent but for
+    Zapline-plus's own measure, which the floor records: in ``_qc.json`` (``lineNoise.zapline``), in the
+    step's measurements and as the recipe metric ``lineNoiseResidualDb``."""
+    from floor_replay_support import _line_at_128_hz
+
+    (recording,) = io.discover(_line_at_128_hz(tmp_path / "dataset"))
+    result = floored(io.load(recording))
+    assert result.line_before[60] is None
+    line = result.metrics["lineNoise"]["zapline"]
+    assert line["extraPassDb"] == 3.0
+    assert line["frequenciesHz"] == [60.0]
+    assert line["excessDbBeforeExtraPass"] == [pytest.approx(22.06, abs=0.05)]
+    assert line["excessDbFinal"] == [pytest.approx(4.0, abs=0.05)]
+    quality = step_of(result.plan, "line_noise").quality
+    assert quality["stagePasses"] == [1, 2]
+    assert quality["excessDbFinal"] == line["excessDbFinal"]
+    from nemar_process.nemar_floor import outputs
+
+    assert outputs.metric_values(result)["lineNoiseResidualDb"] == pytest.approx(4.0, abs=0.05)
+
+
+def test_no_line_left_after_cleaning_is_a_residual_of_its_own_and_none_cleaned_is_null(
+    fixture_result,
+):
+    """The fixture's line ends at 2.5 dB by Zapline-plus's measure, under the threshold, so no extra
+    pass ran; a recording with nothing cleaned has no residual (null), never zero."""
+    from nemar_process.nemar_floor import outputs
+
+    line = fixture_result.metrics["lineNoise"]["zapline"]
+    assert line["excessDbBeforeExtraPass"] == line["excessDbFinal"]
+    assert line["excessDbFinal"][0] < 3.0
+    assert [s["pass"] for s in fixture_result.filters["lineNoise"]["zapline"]["stages"]] == [1]
+    assert outputs.metric_values(fixture_result)["lineNoiseResidualDb"] == round(
+        line["excessDbFinal"][0], 3
+    )
+
+
+def test_harmonics_with_their_own_topographies_at_eight_channels(tmp_path):
     """Eight channels at 500 Hz with a 60 Hz line and its 120 and 180 Hz harmonics. When the three
     share one spatial pattern, one component per chunk takes all three out. When each has its own,
-    Zapline-plus may remove at most round(8 / 5) = 2 components a chunk: today both go to the
-    harmonics and the fundamental stays (24.4 dB before, 25.3 after). Pinned as it is today."""
+    Zapline-plus may remove at most round(8 / 5) = 2 components a chunk: its own cleaning gives both to
+    the harmonics and leaves the fundamental (24.4 dB before, 25.3 after); the floor's extra pass, run
+    because 60 Hz is still above 3 dB, removes one more component at 60 Hz and the fundamental falls
+    to 1.0 dB. Pinned as it is today."""
     rate, samples = 500.0, 500 * 70
     time = np.arange(samples) / rate
 
-    def removed_by_the_floor(directory, shared):
+    def cleaned(directory, shared):
         data = 10.0 * correlated_channels(np.random.default_rng(90), 8, samples)
         for number, (frequency, amplitude) in enumerate(((60, 20.0), (120, 16.0), (180, 12.0))):
             seed = 100 if shared else 100 + number
@@ -460,12 +522,13 @@ def test_harmonics_with_their_own_topographies_at_eight_channels_keep_the_fundam
         with determinism.pinned_threads():
             recipe, work, _ = after_drift(io.load(recording))
             before = qc.line_noise_excess(work, (60, 120, 180))
+            alone, _ = zapline_plus(copy.deepcopy(work), None, minfreq=47.0, maxfreq=63.0)
             work, found, stored = pipeline.fit_and_apply(recipe, work)
             after = qc.line_noise_excess(work, (60, 120, 180))
-        removed = [[c["componentsRemoved"] for c in e["chunks"]] for e in stored["frequencies"]]
-        return before, after, found, removed
+        removed = [[c["componentsRemoved"] for c in e["chunks"]] for e in stored["stages"]]
+        return before, qc.line_noise_excess(alone, (60, 120, 180)), after, found, removed
 
-    before, after, found, removed = removed_by_the_floor(tmp_path / "shared", True)
+    before, _, after, found, removed = cleaned(tmp_path / "shared", True)
     assert len(found) == 1
     assert removed == [[1]]
     for frequency in (60, 120, 180):
@@ -475,11 +538,12 @@ def test_harmonics_with_their_own_topographies_at_eight_channels_keep_the_fundam
         assert was > 19.0
         assert now < 1.5
 
-    before, after, found, removed = removed_by_the_floor(tmp_path / "distinct", False)
+    before, alone, after, found, removed = cleaned(tmp_path / "distinct", False)
     assert len(found) == 1
-    assert removed == [[2]]
+    assert removed == [[2], [1]]
     assert before[60] == pytest.approx(24.4, abs=0.1)
-    assert after[60] == pytest.approx(25.3, abs=0.1)
+    assert alone[60] == pytest.approx(25.3, abs=0.1)
+    assert after[60] == pytest.approx(1.0, abs=0.1)
     for frequency in (120, 180):
         now = after[frequency]
         assert now is not None

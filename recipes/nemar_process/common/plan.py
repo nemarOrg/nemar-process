@@ -106,6 +106,7 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "segmentLength": "float",
         "minChunkLength": "float",
         "prominenceQuantile": "float",
+        "extra_pass_db": "float",
         "apply": "str",
         "projector_encoding": "str",
         "rules": {"min_duration_s": "float"},
