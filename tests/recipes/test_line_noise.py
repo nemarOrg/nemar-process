@@ -117,7 +117,10 @@ def test_the_measurement_step_carries_before_after_and_whether_it_was_remeasured
     ],
 )
 def test_each_line_on_the_fixture_drops_by_at_least_ten_decibels(frequencies):
-    """Each added line falls by at least 10 dB at the fixture's 200 Hz."""
+    """Each added line falls by at least 10 dB. What is left of a 60 Hz line at the fixture's 200 Hz is
+    the boxcar's: a 60 Hz period is 3.33 samples, and the boxcar's fractional last tap passes about
+    -23.4 dB of the line into the smoothed part, which no component touches; a 50 Hz period is 4
+    samples and leaves nothing there (``test_the_residual_at_200_hz_is_the_fractional_boxcars``)."""
     result = floored(contaminated(frequencies))
     for frequency in frequencies:
         assert result.line_before[int(frequency)] > 20.0
@@ -386,3 +389,98 @@ def test_two_fits_store_the_same_bytes():
         first = linenoise.fit(copy.deepcopy(work))
         second = linenoise.fit(copy.deepcopy(work))
     assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+
+
+# ---- what ZapLine leaves, pinned as it is today -------------------------------------------------------
+
+
+def boxcar_gain(rate: float, frequency: float, period: float) -> float:
+    """The gain at ``frequency`` of ZapLine's boxcar of ``period`` samples: taps ``[1, ..., 1,
+    period - floor(period)] / period`` (``zapline_plus_apply``'s docstring). Zero at the line and its
+    harmonics only when the period is a whole number of samples."""
+    whole = int(np.floor(period))
+    taps = np.r_[np.ones(whole), period - whole] / period
+    phase = np.exp(-2j * np.pi * frequency / rate * np.arange(taps.size))
+    return float(abs(np.sum(taps * phase)))
+
+
+def line_amplitude(data, rate, frequency):
+    """Each channel's amplitude of a sinusoid at ``frequency``, by least squares, averaged."""
+    time = np.arange(data.shape[1]) / rate
+    basis = np.vstack([np.sin(2 * np.pi * frequency * time), np.cos(2 * np.pi * frequency * time)])
+    coefficients, *_ = np.linalg.lstsq(basis.T, np.asarray(data).T, rcond=None)
+    return float(np.hypot(*coefficients).mean())
+
+
+def test_the_residual_at_200_hz_is_the_fractional_boxcars():
+    """The fixture (200 Hz) with a 60 Hz line of the same gain on every channel added: Zapline-plus
+    leaves 8.6 dB of excess, and the line's amplitude falls by exactly the boxcar's gain at 60 Hz for
+    a period of 3.33 samples, -23.4 dB. The line is not left because its gain is equal on every channel
+    (one spatial component holds it): ZapLine removes it from the residual, and what stays is the part
+    the boxcar's fractional last tap passed into the smoothed part. A 50 Hz period is 4 samples there,
+    and the boxcar passes none of a 50 Hz line. Pinned as it is today."""
+    loaded = loaded_fixture()
+    eeg = loaded.eeg
+    time = np.arange(eeg["pnts"]) / eeg["srate"]
+    eeg["data"] = eeg["data"] + 20.0 * np.sin(2 * np.pi * 60.0 * time)
+    with determinism.pinned_threads():
+        _, work, _ = after_drift(loaded)
+        before = work["data"].copy()
+        line_before = qc.line_noise_excess(work)[60]
+        stored = linenoise.fit(work)
+        after = linenoise.apply(work, stored)["data"]
+        line_after = qc.line_noise_excess({**work, "data": after})[60]
+    assert line_before == pytest.approx(26.39, abs=0.05)
+    assert line_after == pytest.approx(8.59, abs=0.05)
+    (entry,) = stored["frequencies"]
+    periods = [chunk["smoothingPeriod"] for chunk in entry["chunks"]]
+    gains = [20 * np.log10(boxcar_gain(200.0, 60.0, period)) for period in periods]
+    assert all(g == pytest.approx(-23.4, abs=0.1) for g in gains)
+    kept = 20 * np.log10(line_amplitude(after, 200.0, 60.0) / line_amplitude(before, 200.0, 60.0))
+    assert kept == pytest.approx(float(np.mean(gains)), abs=0.3)
+    assert boxcar_gain(200.0, 50.0, 4.0) < 1e-12
+
+
+def test_harmonics_with_their_own_topographies_at_eight_channels_keep_the_fundamental(tmp_path):
+    """Eight channels at 500 Hz with a 60 Hz line and its 120 and 180 Hz harmonics. When the three
+    share one spatial pattern, one component per chunk takes all three out. When each has its own,
+    Zapline-plus may remove at most round(8 / 5) = 2 components a chunk: today both go to the
+    harmonics and the fundamental stays (24.4 dB before, 25.3 after). Pinned as it is today."""
+    rate, samples = 500.0, 500 * 70
+    time = np.arange(samples) / rate
+
+    def removed_by_the_floor(directory, shared):
+        data = 10.0 * correlated_channels(np.random.default_rng(90), 8, samples)
+        for number, (frequency, amplitude) in enumerate(((60, 20.0), (120, 16.0), (180, 12.0))):
+            seed = 100 if shared else 100 + number
+            pattern = np.random.default_rng(seed).uniform(0.2, 1.5, (8, 1))
+            data = data + pattern * amplitude * np.sin(2 * np.pi * frequency * time + 0.7 * number)
+        write_set(directory / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data, srate=rate)
+        (recording,) = io.discover(directory)
+        with determinism.pinned_threads():
+            recipe, work, _ = after_drift(io.load(recording))
+            before = qc.line_noise_excess(work, (60, 120, 180))
+            work, found, stored = pipeline.fit_and_apply(recipe, work)
+            after = qc.line_noise_excess(work, (60, 120, 180))
+        removed = [[c["componentsRemoved"] for c in e["chunks"]] for e in stored["frequencies"]]
+        return before, after, found, removed
+
+    before, after, found, removed = removed_by_the_floor(tmp_path / "shared", True)
+    assert len(found) == 1
+    assert removed == [[1]]
+    for frequency in (60, 120, 180):
+        was, now = before[frequency], after[frequency]
+        assert was is not None
+        assert now is not None
+        assert was > 19.0
+        assert now < 1.5
+
+    before, after, found, removed = removed_by_the_floor(tmp_path / "distinct", False)
+    assert len(found) == 1
+    assert removed == [[2]]
+    assert before[60] == pytest.approx(24.4, abs=0.1)
+    assert after[60] == pytest.approx(25.3, abs=0.1)
+    for frequency in (120, 180):
+        now = after[frequency]
+        assert now is not None
+        assert now < 1.5
