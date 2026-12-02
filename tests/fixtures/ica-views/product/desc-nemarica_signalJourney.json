@@ -73,7 +73,7 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:8bae4a2446f6806dc8e67230ce6198dd924eba3b44c782a58bcf79767d0886eb": 1
+        "sha256:2e9d3a8b459201dd8f199651064fd7c3f290e8bb9b6b72be6fd437b7918ab092": 1
       },
       "process": {
         "build": "source",
@@ -97,9 +97,11 @@
           21,
           282.0,
           200.0,
-          "sha256:8bae4a2446f6806dc8e67230ce6198dd924eba3b44c782a58bcf79767d0886eb",
+          "sha256:2e9d3a8b459201dd8f199651064fd7c3f290e8bb9b6b72be6fd437b7918ab092",
           "pamica-torch",
           20,
+          56400,
+          141.0,
           5,
           "max_iter",
           "false",
@@ -114,7 +116,7 @@
           55.0,
           0.023719,
           null,
-          "fb6e22eae1a2a49a4f60b1d37cf4c217fa152c9b83664661ce68b45d45cdfacc"
+          "8921a1a9abab3c49c9c4136cf8cdfcdb2b8af7edea93e7a0353bbd8cd7703a18"
         ]
       ],
       "recordings_table": {
@@ -132,6 +134,8 @@
           "plan_hash",
           "engine",
           "rank",
+          "frames",
+          "frames_per_squared_rank",
           "iterations",
           "stop_reason",
           "did_converge",
@@ -151,20 +155,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "9079b1a8a53400f08875ff54743bb0cea324d64c49d411e7c84478a96abc6162",
-        "size": 673
+        "sha256": "7c380fe0561dc514d14c21a4f588d7bf70e3f15c6abbf1615615562f67c7ea42",
+        "size": 719
       },
       "report": {
         "discovered_count": 1,
         "engine_version": "nemar-ica@1.0.0-b3/eegprep==0.5.0+1d7ffa65f3cdf0224d124584651582c7ad4185d0/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-02T01:55:52Z",
+        "finished_utc": "2026-12-02T02:23:54Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-02T01:55:48Z",
+        "started_utc": "2026-12-02T02:23:50Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -175,7 +179,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-02T01:55:52Z",
+    "executionDate": "2026-12-02T02:23:54Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b3"

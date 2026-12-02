@@ -174,8 +174,9 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "max_threads": "int",
         "amica_binary": "str",
         # what decided the decomposition's channels and is not an argument: the types of the input's
-        # rows, as their digest (``decomposition_input.channel_types``)
-        "rules": {"channel_types_sha256": "str"},
+        # rows, as their digest (``decomposition_input.channel_types``); and the least frames per squared
+        # rank a recording must have to be decomposed (``eligibility``)
+        "rules": {"channel_types_sha256": "str", "min_frames_per_squared_rank": "float"},
         # AMICA's sample rejection: pAMICA's names (`maxrej`) or the binary's (`numrej`)
         "do_reject": "bool",
         "rejsig": "float",

@@ -266,6 +266,9 @@ def facts(
         "asr": fit.asr,
         "good_channels": list(fit.good_channels),
         "n_good_channels": len(fit.good_channels),
+        # the frames the fit was given, its rank, their ratio and the least ratio decomposed
+        # (``pipeline.eligibility``)
+        "data_sufficiency": copy.deepcopy(fit.sufficiency),
         "iclabel": fit.iclabel,
         "input_profile": profile,
         "decomposition_input": copy.deepcopy(fit.decomposition_input),
@@ -1047,6 +1050,8 @@ def table_row(
         "plan_hash": result.plan.hash(),
         "engine": block["engine"],
         "rank": block["rank"],
+        "frames": block["data_sufficiency"]["frames"],
+        "frames_per_squared_rank": block["data_sufficiency"]["frames_per_squared_rank"],
         "iterations": block["iterations"],
         "stop_reason": block["stop_reason"],
         "did_converge": None

@@ -150,6 +150,16 @@ USE_GRAD_NORM = True
 MIN_GRAD_NORM = 1e-7
 RANK_CAP = 64
 MIN_RANK = 2
+# Enough data to decompose (the owner's ruling of 2026-12-01, after Onton and Makeig): the frames the
+# decomposition is given, every sample of the recording (ASR repairs and nothing is cut, AMICA's
+# rejection is off), over the square of its rank, must be at least this, ideally 30. Below it a
+# recording is skipped (`ica_ineligible`, `insufficient_data`), and its frames, rank and ratio are
+# written in its row; such recordings are to be pooled across a dataset later, by a design of its own.
+MIN_FRAMES_PER_SQUARED_RANK = 20.0
+# The floor's reasons for skipping its line-noise step that leave line noise in a recording the gate
+# above could still let through (a few channels, under 8 s): such a recording is skipped too
+# (`ica_ineligible`, `line_noise_not_removed`), so no data with its line left reaches the decomposition.
+LINE_NOISE_SKIPS_REFUSED = ("too_short",)
 DEFAULT_MAX_ITER = 4000
 
 ICLABEL_FUNCTION = "eegprep.pop_iclabel"
@@ -317,6 +327,11 @@ MIDSEGMENT_CAPTION = (
     "Two seconds of the recording inside the floor's good samples nearest its middle, as the serving "
     "copy holds it, with the floor's bad channels and segments marked."
 )
+
+
+def frames_per_squared_rank(frames: int, rank: int) -> float:
+    """How much data the decomposition gets for its size: its frames over the square of its rank."""
+    return frames / float(rank * rank)
 
 
 def rank_of(n_good: int) -> int:

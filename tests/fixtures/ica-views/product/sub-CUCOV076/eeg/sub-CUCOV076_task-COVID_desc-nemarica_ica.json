@@ -350,6 +350,12 @@
     "unit": "uV"
   },
   "browser_transform_reason": null,
+  "data_sufficiency": {
+    "frames": 56400,
+    "frames_per_squared_rank": 141.0,
+    "min_frames_per_squared_rank": 20.0,
+    "rank": 20
+  },
   "decomposition_input": {
     "channel_types": [
       [

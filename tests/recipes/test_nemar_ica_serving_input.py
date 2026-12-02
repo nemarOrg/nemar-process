@@ -577,7 +577,10 @@ def test_a_known_non_eeg_row_is_never_decomposed_whatever_the_other_rows_state(r
 def test_the_types_digest_is_hashed_in_the_plan(runs):
     record = runs[TYPED].product.record
     digest = block_of(runs[TYPED])["decomposition_input"]["channel_types_sha256"]
-    assert step_of(record, "ica")["parameters"]["rules"] == {"channel_types_sha256": digest}
+    assert step_of(record, "ica")["parameters"]["rules"] == {
+        "channel_types_sha256": digest,
+        "min_frames_per_squared_rank": 20.0,
+    }
     assert digest != block_of(runs[STORE])["decomposition_input"]["channel_types_sha256"]
     stored = record["extensions"]["nemar"]["plan_hash"]
     changed = copy.deepcopy(plans.resolved_plan(record))
