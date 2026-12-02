@@ -542,8 +542,10 @@ def test_nemar_ica_passes_its_precondition_on_a_located_store_and_records_iclabe
 
 @pytest.fixture(scope="module")
 def ica_refused_run(located, tmp_path_factory):
-    """nemar-ica on the stores whose positions the reader refuses, and one that declares none: each
-    ends ``iclabel_no_locations`` before the fit and writes no record of its own."""
+    """nemar-ica on the stores whose positions the reader refuses, and one that declares none: the
+    three refused end ``iclabel_no_locations`` before the fit, the one that declares none (2 s, under
+    the data gate) ends ``insufficient_data`` at ``ica_eligibility`` before that check, and none writes
+    a record of its own."""
     out = tmp_path_factory.mktemp("ica-refused")
     extra = ["--ica-max-iter", "5", *recordings(BAD_UNITS, BAD_SYSTEM, NO_MATCH, STANDARD)]
     code, line = run(located, "nemar-ica", out, *extra)
