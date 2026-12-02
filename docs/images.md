@@ -14,7 +14,7 @@ The ICLabel weights check belongs to a later phase.
 
 | Package | Pin | Where it is decided |
 |---|---|---|
-| eegprep with the `mne`, `pybids`, `picard`, `torch`, `pamica` and `iclabel` extras | the head of sccn/eegprep#1061 (branch `feature/zapline-plus`), `1d7ffa65f3cdf0224d124584651582c7ad4185d0`, which is `develop` after the commit of sccn/eegprep#832 plus the Zapline-plus port (see [upstream.md](upstream.md); release gate: re-pinned to the `develop` merge commit of #1061 before the coordinated release; its version still reads `0.5.0`, so every record names the commit too: [recipes.md](recipes.md)) | `pyproject.toml`, group `runtime`; the next move is to the eegprep release that contains it |
+| eegprep with the `mne`, `pybids`, `picard`, `torch`, `pamica` and `iclabel` extras | the head of sccn/eegprep#1061 (branch `feature/zapline-plus`), `369d025e50a1e2b74222ed90e2918eb6b2c2402d`, which is `develop` after the commit of sccn/eegprep#832 plus the Zapline-plus port (see [upstream.md](upstream.md); release gate: re-pinned to the `develop` merge commit of #1061 before the coordinated release; its version still reads `0.5.0`, so every record names the commit too: [recipes.md](recipes.md)) | `pyproject.toml`, group `runtime`; the next move is to the eegprep release that contains it |
 | MNE-Python | `1.13.2` | the same |
 | pamica | `0.4.0` | the same |
 | NumPy, SciPy | as resolved | `uv.lock` |

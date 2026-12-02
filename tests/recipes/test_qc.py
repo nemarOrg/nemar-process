@@ -441,6 +441,8 @@ def test_the_zapline_plus_defaults_the_floor_records_come_from_where_it_reads_th
         "minChunkLength": 30.0,
         "prominenceQuantile": 0.95,
         "saveSpectra": False,
+        # an EEGPrep extension (sccn/eegprep#1061): one more pass where a line is left above it
+        "extra_pass_db": None,
     }
 
 

@@ -61,7 +61,7 @@ runtime = [
     # contains them, by the card that pins that release.
     # The `pamica` extra asks for the `pamica==0.4.0` pinned below; the `iclabel` extra is
     # onnxruntime, which ICLabel's packaged network runs on (without it `pop_iclabel` raises).
-    "eegprep[mne,pybids,picard,torch,pamica,iclabel] @ git+https://github.com/sccn/eegprep@1d7ffa65f3cdf0224d124584651582c7ad4185d0",
+    "eegprep[mne,pybids,picard,torch,pamica,iclabel] @ git+https://github.com/sccn/eegprep@369d025e50a1e2b74222ed90e2918eb6b2c2402d",
     "mne==1.13.2",
     "pamica==0.4.0",
     # The runtime ICLabel's packaged network runs on (the `iclabel` extra asks for `>=1.20`): its

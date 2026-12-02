@@ -683,7 +683,7 @@ wheels = [
 [[package]]
 name = "eegprep"
 version = "0.5.0"
-source = { git = "https://github.com/sccn/eegprep?rev=1d7ffa65f3cdf0224d124584651582c7ad4185d0#1d7ffa65f3cdf0224d124584651582c7ad4185d0" }
+source = { git = "https://github.com/sccn/eegprep?rev=369d025e50a1e2b74222ed90e2918eb6b2c2402d#369d025e50a1e2b74222ed90e2918eb6b2c2402d" }
 dependencies = [
     { name = "colorama" },
     { name = "eeglabio" },
@@ -1524,7 +1524,7 @@ dev = [
     { name = "ty", specifier = ">=0.0.89" },
 ]
 runtime = [
-    { name = "eegprep", extras = ["mne", "pybids", "picard", "torch", "pamica", "iclabel"], git = "https://github.com/sccn/eegprep?rev=1d7ffa65f3cdf0224d124584651582c7ad4185d0" },
+    { name = "eegprep", extras = ["mne", "pybids", "picard", "torch", "pamica", "iclabel"], git = "https://github.com/sccn/eegprep?rev=369d025e50a1e2b74222ed90e2918eb6b2c2402d" },
     { name = "eegprep-lean", extras = ["zarr"], git = "https://github.com/sccn/eegprep?subdirectory=packages%2Feegprep-lean&rev=2736f99265f278ea9b9184a8b639a2e384f7859b" },
     { name = "mne", specifier = "==1.13.2" },
     { name = "numpy" },
