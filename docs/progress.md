@@ -40,7 +40,7 @@ From `STEP_ORDER` and `PRE_CHECKS` in `recipes/nemar_process/nemar_floor/steps.p
 | Step | Checkpoint |
 |---|---|
 | `load`, `signal_channels` | `import` |
-| `flatline`, `drift`, `line_noise_measure`, `line_noise_50`, `line_noise_60`, `qc_amplitude`, `bad_channels`, `bad_windows` | `preprocess` |
+| `flatline`, `drift`, `line_noise_measure`, `line_noise`, `qc_amplitude`, `bad_channels`, `bad_windows` | `preprocess` |
 | `qc` | `quality` |
 
 ### `nemar-ica`
