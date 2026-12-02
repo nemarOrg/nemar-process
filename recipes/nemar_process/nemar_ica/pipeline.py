@@ -127,6 +127,8 @@ def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, An
     ``steps.MIN_FRAMES_PER_SQUARED_RANK`` (``insufficient_data``), and, for a recording that has enough,
     when the floor left its line noise in (its line-noise step skipped for a reason of
     ``steps.LINE_NOISE_SKIPS_REFUSED``: ``line_noise_not_removed``). Nothing is wrong with any of them.
+    A recording the floor skipped for another reason (``frequency_not_measurable``, under 112 Hz) is
+    decomposed, and what it was judged on names that reason (``line_noise_skipped``).
     """
     rank = steps.rank_of(n_good)
     facts: dict[str, int | float] = {"n_good_channels": n_good, "rank": rank, "frames": frames}
@@ -136,16 +138,20 @@ def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, An
     facts["frames_per_squared_rank"] = ratio
     if steps.frames_per_squared_rank(frames, rank) < steps.MIN_FRAMES_PER_SQUARED_RANK:
         raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", INSUFFICIENT_DATA, facts)
-    if any(
-        skip["step_id"] == "line_noise" and skip["reason"] in steps.LINE_NOISE_SKIPS_REFUSED
-        for skip in plan.skipped
-    ):
+    line_skip = next(
+        (skip["reason"] for skip in plan.skipped if skip["step_id"] == "line_noise"), None
+    )
+    if line_skip in steps.LINE_NOISE_SKIPS_REFUSED:
         raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", LINE_NOISE_NOT_REMOVED, facts)
     return rank, {
         "frames": frames,
         "rank": rank,
         "frames_per_squared_rank": ratio,
         "min_frames_per_squared_rank": steps.MIN_FRAMES_PER_SQUARED_RANK,
+        # why the floor did not remove line noise, when it did not (the owner's ruling of 2026-12-01:
+        # a recording under 112 Hz, `frequency_not_measurable`, is decomposed, its line normally
+        # removed by the acquisition's anti-aliasing filter); null when the floor removed it
+        "line_noise_skipped": line_skip,
     }
 
 

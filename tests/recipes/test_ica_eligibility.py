@@ -13,10 +13,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from nemar_process import cli as command
-from nemar_process.common import determinism, io, table
+from nemar_process.common import determinism, device, io, table
 from nemar_process.common import plan as plans
 from nemar_process.common.errors import RecordingError
 from nemar_process.nemar_ica import RECIPE, outputs, pipeline, steps
+from nemar_process.nemar_ica.options import Settings
 from recipe_support import correlated_channels, loaded_fixture, write_set
 from test_nemar_ica import TINY, run_context
 
@@ -69,6 +70,7 @@ def test_a_recording_needs_twenty_frames_per_squared_rank(n_good, frames, passes
             "rank": rank,
             "frames_per_squared_rank": round(frames / rank**2, 4),
             "min_frames_per_squared_rank": 20.0,
+            "line_noise_skipped": None,
         }
         return
     detail, facts = refusal(plan_with(), n_good, frames)
@@ -108,8 +110,10 @@ def test_a_recording_whose_line_the_floor_left_in_is_refused_even_with_enough_da
     ``insufficient_data`` first. Only the line-noise step's ``too_short`` refuses."""
     made = plan_with(skip)
     if detail is None:
-        rank, _ = pipeline.eligibility(made, 8, frames)
+        rank, sufficiency = pipeline.eligibility(made, 8, frames)
         assert rank == 7
+        line = skip[1] if skip[0] == "line_noise" else None
+        assert sufficiency["line_noise_skipped"] == line
         return
     got, facts = refusal(made, 8, frames)
     assert got == detail
@@ -212,3 +216,35 @@ def test_facts_that_are_not_columns_or_not_numbers_stay_out_of_the_row():
     assert "not_a_column" not in row
     assert row["detail"] is None
     assert "frames_per_squared_rank" not in row
+
+
+def test_a_recording_too_slow_for_the_line_is_decomposed_and_says_its_line_was_not_removed(
+    tmp_path,
+):
+    """The owner's ruling of 2026-12-01: a recording under 112 Hz, where the floor skips Zapline-plus as
+    ``frequency_not_measurable``, is decomposed (its line is normally taken out by the acquisition's
+    anti-aliasing filter), and its record says the floor did not remove line noise, and why."""
+    from eegprep import pop_resample
+    from recipe_support import DATASET
+    from test_nemar_ica import cut_fixture
+
+    loaded = cut_fixture()
+    loaded.eeg = pop_resample(loaded.eeg, 100)
+    loaded.eeg["data"] = np.asarray(loaded.eeg["data"], dtype=np.float64)
+    (recording,) = io.discover(DATASET)
+    context = run_context(**TINY)
+    with determinism.pinned_threads(), command.quiet():
+        fit = pipeline.process(
+            loaded, Settings.from_options(context.options), device.resolve("cpu")
+        )
+    skipped = {s["step_id"]: s["reason"] for s in fit.floor_result.plan.skipped}
+    assert skipped["line_noise"] == "frequency_not_measurable"
+    assert fit.sufficiency["line_noise_skipped"] == "frequency_not_measurable"
+    assert fit.sufficiency["frames_per_squared_rank"] >= steps.MIN_FRAMES_PER_SQUARED_RANK
+    assert fit.rank == len(np.atleast_2d(fit.eeg["icaweights"]))
+    with determinism.pinned_threads(), command.quiet():
+        product = outputs.write_product(
+            recording, context, tmp_path, fit, loaded.inputs, profile=steps.INPUT_PROFILES["bids"]
+        )
+    block = product.record["extensions"]["nemar"]["ica"]
+    assert block["data_sufficiency"]["line_noise_skipped"] == "frequency_not_measurable"

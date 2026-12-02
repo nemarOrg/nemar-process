@@ -353,6 +353,7 @@
   "data_sufficiency": {
     "frames": 56400,
     "frames_per_squared_rank": 141.0,
+    "line_noise_skipped": null,
     "min_frames_per_squared_rank": 20.0,
     "rank": 20
   },
