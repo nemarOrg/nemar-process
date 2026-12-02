@@ -2,7 +2,7 @@
 (nemarOrg/nemar-process#79).
 
 The decomposition gets the same preprocessing on both inputs (the floor's own chain: ``clean_drifts``,
-the line-noise band-stop and RANSAC at 0.8 with ``max_broken_time`` 0.4, then ASR with the owner's cutoff of 30
+Zapline-plus line-noise removal and RANSAC at 0.8 with ``max_broken_time`` 0.4, then ASR with the owner's cutoff of 30
 repairing, the share of samples it repairs measured, the average reference), and pAMICA runs with
 AMICA's convergence stops on and its sample rejection off (its schedule recorded). On the serving copy the product adds the browser's
 matrix, ``_servingunmixing.tsv``: the unmixing with the average reference over the kept channels and
@@ -21,7 +21,7 @@ only the two external hosts):
   store's (a microvolt store and a millivolt store);
 * the record: ``decomposition_input`` (the steps that shaped the input, the store and its digest, the
   channels, the unit, the reference) and ``browser_transform``;
-* the chain on the serving copy: ASR runs with its state, the line-noise band-stop runs, no step is
+* the chain on the serving copy: ASR runs with its state, Zapline-plus removes the line, no step is
   skipped for the input; the plan hash follows the ASR cutoff and the rejection switch;
 * the rejection schedule and the convergence stops reach pAMICA's backend, which rejects nothing;
 * ASR repairs and nothing is cut; the share of samples it repairs (``asrBurstFraction``) follows
@@ -95,7 +95,8 @@ BURST = (int(30 * z.RATE), int(30.6 * z.RATE))  # 0.6 s of a large 7 Hz burst on
 
 def counts_of(seed: int) -> np.ndarray:
     """Eight correlated channels in counts, in ``ORDER``, with ``FLAT`` constant, a 50 Hz line on
-    every channel, strong enough for the floor's band-stop, and a burst ASR's cutoff of 30 finds."""
+    every channel, which the floor's Zapline-plus detects and removes, and a burst ASR's cutoff of 30
+    finds."""
     counts = z._signal(seed) * 4
     time = np.arange(z.N_SAMPLES) / z.RATE
     counts = counts + np.round(600 * np.sin(2 * np.pi * 50 * time)).astype(int)
