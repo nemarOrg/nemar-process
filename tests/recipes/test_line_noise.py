@@ -334,6 +334,112 @@ def test_a_chunk_that_removes_nothing_stores_no_factors_and_leaves_its_samples()
     assert np.ptp(shift, axis=1) == pytest.approx([0.0, 0.0], abs=1e-12)
 
 
+def staged(stages, frequencies=(50.0, 60.0), extra=3.0, before=None, final=None):
+    """Filters over 3 channels and 400 samples with the stages given as ``(frequency, pass)``, each one
+    chunk that removed nothing, and one excess value per frequency unless given."""
+    count = len(frequencies)
+    return {
+        "function": steps.ZAPLINE_FUNCTION,
+        "apply": steps.ZAPLINE_APPLY_FUNCTION,
+        "projectorEncoding": steps.ZAPLINE_PROJECTOR_ENCODING,
+        "nChannels": 3,
+        "nSamples": 400,
+        "spectrumWindowS": 1.0,
+        "noiseFrequenciesHz": list(frequencies),
+        "extraPassDb": extra,
+        "excessDbBeforeExtraPass": [4.0] * count if before is None else before,
+        "excessDbFinal": [2.0] * count if final is None else final,
+        "stages": [
+            {
+                "frequencyHz": frequency,
+                "pass": passed,
+                **dict.fromkeys(linenoise.ANALYTICS),
+                "chunks": [
+                    {
+                        "start": 0,
+                        "stop": 400,
+                        "noisePeakHz": frequency,
+                        "smoothingPeriod": 5.0,
+                        "componentsRemoved": 0,
+                        "foundNoise": True,
+                        "factorComponents": 0,
+                        "unmixing": None,
+                        "mixing": None,
+                    }
+                ],
+            }
+            for frequency, passed in stages
+        ],
+    }
+
+
+def test_stages_in_their_order_are_read():
+    stages = linenoise.filters_of(staged([(50.0, 1), (60.0, 1), (50.0, 2), (60.0, 2)]))
+    assert len(stages) == 4
+    assert len(linenoise.filters_of(staged([(50.0, 1), (60.0, 1), (60.0, 2)]))) == 3
+    assert linenoise.filters_of(staged([], frequencies=())) == []
+
+
+@pytest.mark.parametrize(
+    ("stored", "match"),
+    [
+        pytest.param(
+            staged([(50.0, 1), (60.0, 2), (60.0, 1)]),
+            "cleaned ones",
+            id="a pass-2 stage before a pass-1 stage",
+        ),
+        pytest.param(
+            staged([(50.0, 1), (60.0, 1), (60.0, 2), (60.0, 2)]),
+            "extra pass",
+            id="the same frequency extra-passed twice",
+        ),
+        pytest.param(
+            staged([(50.0, 1), (60.0, 1), (55.0, 2)]),
+            "extra pass",
+            id="an extra pass on a frequency never cleaned",
+        ),
+        pytest.param(
+            staged([(50.0, 1), (60.0, 1), (60.0, 2), (50.0, 2)]),
+            "extra pass",
+            id="extra passes out of the frequencies' order",
+        ),
+        pytest.param(
+            staged([(50.0, 1), (60.0, 1), (60.0, 2)], extra=None),
+            "threshold",
+            id="extraPassDb null with a pass-2 stage",
+        ),
+        pytest.param(
+            staged([(50.0, 1), (60.0, 1)], final=[2.0]),
+            "one value per frequency",
+            id="an excess list of the wrong length",
+        ),
+        pytest.param(
+            staged([(50.0, 1), (60.0, 1)], before=[4.0, float("nan")]),
+            "number or null",
+            id="an excess that is not a number",
+        ),
+        pytest.param(
+            staged([(50.0, True), (60.0, 1)]),
+            "pass is 1 or 2",
+            id="pass given as True",
+        ),
+        pytest.param(
+            staged([(50.0, 1), (60.0, 3)]),
+            "pass is 1 or 2",
+            id="a third pass",
+        ),
+        pytest.param(
+            staged([(50.0, 1), (50.0, 1)], frequencies=(50.0, 50.0)),
+            "cleaned ones",
+            id="a frequency cleaned twice in its own pass",
+        ),
+    ],
+)
+def test_stages_out_of_their_order_or_count_are_refused(stored, match):
+    with pytest.raises(ValueError, match=match):
+        linenoise.filters_of(stored)
+
+
 @pytest.mark.parametrize(
     "encoding",
     ["float64le_rowmajor_base64", "rank_factors_float64le_base64", "", None, 7],
