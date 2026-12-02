@@ -303,8 +303,9 @@ def _hold_stages(stored: Mapping[str, Any], listed: list[Mapping[str, Any]]) -> 
 
 
 def apply(work: dict[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
-    """The working copy with the stored filters applied by ``zapline_plus_apply``, frequency by
-    frequency in the order cleaned; unchanged when Zapline-plus found no noise frequency. ValueError
+    """The working copy with the stored filters applied by ``zapline_plus_apply``, stage by stage in
+    the order stored (each frequency's own pass, then the extra passes); unchanged when Zapline-plus
+    found no noise frequency. ValueError
     when the stored filters are not of their format or not for this copy's channels and samples."""
     stages = filters_of(stored)
     data = np.asarray(work["data"])

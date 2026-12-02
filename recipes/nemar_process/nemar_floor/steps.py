@@ -110,9 +110,10 @@ ZAPLINE_APPLY_FUNCTION = "eegprep.zapline_plus_apply"
 # visual flicker response) is a narrow-band peak that detection over that range removes as noise;
 # not ``'line'``, which cleans only the stronger of 50 and 60 Hz. The harmonics are not searched: ZapLine
 # removes them with their fundamental when four things hold (docs/recipes.md, "The line-noise step"):
-# they share the fundamental's spatial pattern (each pattern takes its own components, at most
-# round(C/5) a chunk), the line period is a whole number of samples (else the boxcar leaves part of
-# every harmonic in the smoothed part, which no component touches), and the fundamental is detected.
+# they share the fundamental's spatial pattern (each pattern takes components of its own); their
+# patterns fit under the cap of round(C/5) components a chunk; the line period is a whole number of
+# samples (else the boxcar leaves part of every harmonic in the smoothed part, which no component
+# touches); and the fundamental is detected.
 ZAPLINE_NOISEFREQS = None
 # ``extra_pass_db`` (an EEGPrep extension of sccn/eegprep#1061, the owner's ruling of 2026-12-01): after
 # the plugin's own cleaning, a noise frequency whose excess over its surroundings is still above 3 dB is
