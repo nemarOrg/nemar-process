@@ -59,6 +59,10 @@ from nemar_process.common.io import Loaded
 from nemar_process.nemar_floor import decisions, linenoise, outputs, pipeline, steps
 from nemar_process.nemar_floor.pipeline import Branch, FloorResult
 
+# What ``_filters.json`` lacks when it has no ``lineNoise.zapline`` key at all (a key holding null is a
+# recording whose line-noise step was skipped).
+MISSING = object()
+
 
 class ReplayMismatch(Exception):
     """What the replay found differs from the stored decisions: ``step`` is where, ``detail`` what
@@ -132,7 +136,7 @@ def replay(
     """The floor's result on ``loaded`` rebuilt from its decisions. Consumes ``loaded.eeg``.
 
     The steps are ``pipeline.process``'s own functions (``open_recording``, ``flatline``, ``drift``,
-    ``line_noise``, ``bad_channels``, ``judged``, ``windows_step``, ``qc_step``, ``filters_of``), each
+    ``apply_stored``, ``bad_channels``, ``judged``, ``windows_step``, ``qc_step``, ``filters_of``), each
     given what the floor decided in place of what it measured. ``recipe_id`` and ``recipe_version``
     are ``process``'s and name the plan (a recipe that starts from the floor names it as its own); its
     floor part, named as the decisions' recipe, must hash to the decisions' plan hash
@@ -175,11 +179,16 @@ def replay(
 
     # 6 Zapline-plus: the floor's rule says whether it ran; the filters it stored are applied, never fitted
     skip = pipeline.line_noise_skip(line_before, opened.duration)
-    stored_zapline = line_stored["zapline"]
+    stored_zapline = line_stored.get("zapline", MISSING)
+    if stored_zapline is MISSING:
+        raise ReplayMismatch("line_noise", "filters")
+    stored: dict[str, Any] | None = None
+    removed_hz: list[float] = []
     if skip is not None:
         kept_skip = stored_skips.get("line_noise")
         if kept_skip is None or kept_skip["reason"] != skip or stored_zapline is not None:
             raise ReplayMismatch("line_noise", "skip")
+        pipeline.line_noise_skipped(recipe, skip)
     else:
         if stored_zapline is None or "line_noise" not in stored_steps:
             raise ReplayMismatch("line_noise", "filters")
@@ -192,7 +201,7 @@ def replay(
             int(work["pnts"]),
         ):
             raise ReplayMismatch("line_noise", "filters")
-    work, removed_hz, stored = pipeline.line_noise(recipe, work, skip, stored_zapline)
+        work, removed_hz, stored = pipeline.apply_stored(recipe, work, stored_zapline)
     line_after = _line_excess(line_stored["afterDb"])
     pipeline.measured(measure, line_before, line_after, removed_hz)
 

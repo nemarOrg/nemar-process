@@ -117,7 +117,7 @@ def test_the_measurement_step_carries_before_after_and_whether_it_was_remeasured
     ],
 )
 def test_each_line_on_the_fixture_drops_by_at_least_ten_decibels(frequencies):
-    """The fixture is at 200 Hz: a 60 Hz period is 3.3 samples, where ZapLine's boxcar is coarsest."""
+    """Each added line falls by at least 10 dB at the fixture's 200 Hz."""
     result = floored(contaminated(frequencies))
     for frequency in frequencies:
         assert result.line_before[int(frequency)] > 20.0
@@ -134,8 +134,8 @@ def test_the_harmonics_go_with_the_fundamental_without_being_searched(tmp_path):
     with determinism.pinned_threads():
         recipe, work, duration = after_drift(harmonic_set(tmp_path))
         before = qc.line_noise_excess(work, harmonics)
-        skip = pipeline.line_noise_skip(qc.line_noise_excess(work), duration)
-        work, removed, stored = pipeline.line_noise(recipe, work, skip)
+        assert pipeline.line_noise_skip(qc.line_noise_excess(work), duration) is None
+        work, removed, stored = pipeline.fit_and_apply(recipe, work)
         after = qc.line_noise_excess(work, harmonics)
     # 70 s give an 8 s spectrum window (an eighth of the recording): a bin of about 0.12 Hz
     assert stored is not None
@@ -157,7 +157,7 @@ def test_no_line_noise_is_a_step_that_ran_and_changed_nothing(tmp_path):
         recipe, work, duration = after_drift(harmonic_set(tmp_path, with_line=False))
         data = work["data"].copy()
         skip = pipeline.line_noise_skip(qc.line_noise_excess(work), duration)
-        work, removed, stored = pipeline.line_noise(recipe, work, skip)
+        work, removed, stored = pipeline.fit_and_apply(recipe, work)
     assert skip is None
     assert removed == []
     assert stored is not None
@@ -230,8 +230,9 @@ def test_the_step_description_names_zapline_plus_and_no_notch(noisy):
 
 
 def test_the_floor_applies_the_stored_filters_which_are_zapline_pluss_own(fixture_result):
-    """The floor's samples are the stored projectors applied by ``zapline_plus_apply``: the projectors
-    Zapline-plus fitted, bit for bit, so the samples are the ones it returned while fitting."""
+    """The floor's samples are the stored factors applied by ``zapline_plus_apply``: the factors
+    Zapline-plus fitted, bit for bit, applied as the fit applies them, so on this host the samples are
+    the ones it returned while fitting."""
     with determinism.pinned_threads():
         _, work, _ = after_drift(loaded_fixture())
         data = work["data"].copy()
@@ -244,28 +245,30 @@ def test_the_floor_applies_the_stored_filters_which_are_zapline_pluss_own(fixtur
     decoded = [chunk for stage in linenoise.filters_of(stored) for chunk in stage]
     fitted_chunks = [chunk for stage in report["filters"] for chunk in stage]
     for mine, theirs in zip(decoded, fitted_chunks, strict=True):
-        assert mine["projector"].tobytes() == theirs["projector"].tobytes()
+        assert mine["unmixing"].tobytes() == theirs["unmixing"].tobytes()
+        assert mine["mixing"].tobytes() == theirs["mixing"].tobytes()
         assert mine["smoothing_period"] == theirs["smoothing_period"]
         assert (mine["start"], mine["stop"]) == (theirs["start"], theirs["stop"])
 
 
-def test_each_projector_is_the_channels_by_channels_matrix(fixture_result):
+def test_each_chunk_stores_two_factors_of_at_most_its_components(fixture_result):
     stored = fixture_result.filters["lineNoise"]["zapline"]
+    assert stored["projectorEncoding"] == "lowrank_factors_float64le_base64"
     channels = stored["nChannels"]
     for entry in stored["frequencies"]:
         for chunk in entry["chunks"]:
-            assert 0 < chunk["componentsRemoved"] <= round(channels / 5)
-            matrix = linenoise.decoded(chunk["projector"], channels, channels)
-            assert matrix.shape == (channels, channels)
-            assert len(chunk["projector"]) == 4 * ((8 * channels * channels + 2) // 3)
+            removed, rank = chunk["componentsRemoved"], chunk["factorComponents"]
+            assert 0 < removed <= round(channels / 5)
+            assert 0 < rank <= removed
+            assert linenoise.decoded(chunk["unmixing"], rank, channels).shape == (rank, channels)
+            assert linenoise.decoded(chunk["mixing"], channels, rank).shape == (channels, rank)
+            assert len(chunk["unmixing"]) == 4 * ((8 * rank * channels + 2) // 3)
 
 
-def test_a_chunk_that_removes_nothing_stores_no_projector_and_leaves_its_samples():
-    """``fixedNremove`` 0 is not the floor's, but a stored chunk with no component is read as
-    Zapline-plus reports one: no projector, its samples unchanged."""
-    projector = np.zeros((3, 3))
-    projector[0, 0] = 0.5
-    stored = {
+def stored_by_hand(unmixing, mixing):
+    """Filters over 3 channels and 400 samples: a first chunk that removes nothing and a second that
+    removes one component with the factors given."""
+    return {
         "function": steps.ZAPLINE_FUNCTION,
         "apply": steps.ZAPLINE_APPLY_FUNCTION,
         "projectorEncoding": steps.ZAPLINE_PROJECTOR_ENCODING,
@@ -285,7 +288,9 @@ def test_a_chunk_that_removes_nothing_stores_no_projector_and_leaves_its_samples
                         "smoothingPeriod": 5.0,
                         "componentsRemoved": 0,
                         "foundNoise": False,
-                        "projector": None,
+                        "factorComponents": 0,
+                        "unmixing": None,
+                        "mixing": None,
                     },
                     {
                         "start": 200,
@@ -294,19 +299,43 @@ def test_a_chunk_that_removes_nothing_stores_no_projector_and_leaves_its_samples
                         "smoothingPeriod": 5.0,
                         "componentsRemoved": 1,
                         "foundNoise": True,
-                        "projector": linenoise.encoded(projector),
+                        "factorComponents": 1,
+                        "unmixing": linenoise.encoded(unmixing),
+                        "mixing": linenoise.encoded(mixing),
                     },
                 ],
             }
         ],
     }
+
+
+def test_a_chunk_that_removes_nothing_stores_no_factors_and_leaves_its_samples():
+    """A stored chunk with no component is read as Zapline-plus reports one: no factors, its samples
+    unchanged; a chunk with factors is applied through them."""
+    unmixing, mixing = np.array([[0.5, 0.0, 0.0]]), np.array([[1.0], [0.0], [0.0]])
+    stored = stored_by_hand(unmixing, mixing)
     (stage,) = linenoise.filters_of(stored)
-    assert stage[0]["projector"].shape == (0, 0)
-    assert stage[1]["projector"].tobytes() == projector.tobytes()
+    assert (stage[0]["unmixing"], stage[0]["mixing"]) == (None, None)
+    assert stage[1]["unmixing"].tobytes() == unmixing.tobytes()
+    assert stage[1]["mixing"].tobytes() == mixing.tobytes()
     data = np.random.default_rng(5).standard_normal((3, 400))
     applied = linenoise.apply({"data": data.copy()}, stored)["data"]
     assert applied[:, :200].tobytes() == data[:, :200].tobytes()
-    assert not np.array_equal(applied[:, 200:], data[:, 200:])
+    assert not np.array_equal(applied[0, 200:], data[0, 200:])
+    # a channel the factors do not reach only loses its residual's mean (ZapLine centers the residual)
+    shift = applied[1:, 200:] - data[1:, 200:]
+    assert np.ptp(shift, axis=1) == pytest.approx([0.0, 0.0], abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "encoding",
+    ["float64le_rowmajor_base64", "rank_factors_float64le_base64", "", None, 7],
+)
+def test_an_encoding_this_layer_does_not_read_is_refused(encoding):
+    stored = stored_by_hand(np.array([[0.5, 0.0, 0.0]]), np.array([[1.0], [0.0], [0.0]]))
+    stored["projectorEncoding"] = encoding
+    with pytest.raises(ValueError, match="encoding"):
+        linenoise.filters_of(stored)
 
 
 @pytest.mark.parametrize(
@@ -316,11 +345,20 @@ def test_a_chunk_that_removes_nothing_stores_no_projector_and_leaves_its_samples
         pytest.param(lambda s: s["frequencies"][0]["chunks"][0].update(stop=1), id="a gap"),
         pytest.param(lambda s: s["frequencies"][0]["chunks"].pop(), id="a chunk missing"),
         pytest.param(
-            lambda s: s["frequencies"][0]["chunks"][0].update(projector="AAAA"), id="a projector"
+            lambda s: s["frequencies"][0]["chunks"][0].update(unmixing="AAAA"), id="a factor"
         ),
         pytest.param(
             lambda s: s["frequencies"][0]["chunks"][0].update(componentsRemoved=0),
-            id="a projector where nothing was removed",
+            id="factors where nothing was removed",
+        ),
+        pytest.param(
+            lambda s: s["frequencies"][0]["chunks"][0].update(
+                factorComponents=s["frequencies"][0]["chunks"][0]["componentsRemoved"] + 1
+            ),
+            id="more factor components than removed",
+        ),
+        pytest.param(
+            lambda s: s["frequencies"][0]["chunks"][0].update(projector=None), id="an extra key"
         ),
         pytest.param(lambda s: s.update(noiseFrequenciesHz=[50.0]), id="the frequencies"),
         pytest.param(lambda s: s.update(apply="eegprep.pop_eegfiltnew"), id="another apply"),

@@ -267,27 +267,31 @@ def line_noise_skip(line_before: dict[int, float | None], duration: float) -> st
     return None
 
 
-def line_noise(
-    recipe: plans.Plan,
-    work: dict[str, Any],
-    skip: str | None,
-    stored: Mapping[str, Any] | None = None,
-) -> tuple[dict[str, Any], list[float], dict[str, Any] | None]:
-    """Step 6: Zapline-plus, or the reason it was skipped. The copy with the stored filters applied,
-    the noise frequencies it cleaned, in order, and the stored filters (``linenoise.py``), None when the
-    step was skipped.
+def line_noise_skipped(recipe: plans.Plan, reason: str) -> None:
+    """Step 6 skipped: the rule's reason (``line_noise_skip``) is recorded; nothing is fitted or
+    applied and ``_filters.json`` stores no filters."""
+    recipe.add_skip("line_noise", steps.ZAPLINE_FUNCTION, reason)
 
-    The floor passes no ``stored``: Zapline-plus is fitted here and its filters encoded. ``replay``
-    passes the filters the floor stored, and nothing is fitted. Either way the copy is changed only by
-    ``linenoise.apply`` of those filters, so the two give the same bytes (gate I1). No line noise is a
-    step that ran: no frequency, no chunk, the samples unchanged.
-    """
-    if skip is not None:
-        recipe.add_skip("line_noise", steps.ZAPLINE_FUNCTION, skip)
-        return work, [], None
+
+def fit_and_apply(
+    recipe: plans.Plan, work: dict[str, Any]
+) -> tuple[dict[str, Any], list[float], dict[str, Any]]:
+    """Step 6 as the floor runs it: Zapline-plus fitted on the copy (``linenoise.fit``), then its
+    filters applied as stored (``apply_stored``). Only the floor calls this; ``replay`` never fits."""
     with guarded("line_noise"):
-        if stored is None:
-            stored = linenoise.fit(work)
+        stored = linenoise.fit(work)
+    return apply_stored(recipe, work, stored)
+
+
+def apply_stored(
+    recipe: plans.Plan, work: dict[str, Any], stored: Mapping[str, Any]
+) -> tuple[dict[str, Any], list[float], dict[str, Any]]:
+    """Step 6 from stored filters: the copy with ``stored`` applied by ``linenoise.apply``
+    (``eegprep.zapline_plus_apply``), the noise frequencies it cleaned, in order, and the stored
+    filters. ``stored`` is required, so nothing here can fit again: the floor passes what it just
+    fitted, ``replay`` what the floor stored, and the two give the same bytes (gate I1). No line noise
+    is a step that ran: no frequency, no chunk, the samples unchanged."""
+    with guarded("line_noise"):
         work = linenoise.apply(work, stored)
         recipe.add_step(
             "line_noise",
@@ -499,7 +503,12 @@ def process(
         line_before = qc.line_noise_excess(work)
         measure = measure_step(recipe)
     skip = line_noise_skip(line_before, opened.duration)
-    work, removed_hz, stored = line_noise(recipe, work, skip)
+    stored: dict[str, Any] | None = None
+    removed_hz: list[float] = []
+    if skip is not None:
+        line_noise_skipped(recipe, skip)
+    else:
+        work, removed_hz, stored = fit_and_apply(recipe, work)
     with guarded("line_noise_measure"):
         line_after = qc.line_noise_excess(work) if removed_hz else dict(line_before)
         measured(measure, line_before, line_after, removed_hz)

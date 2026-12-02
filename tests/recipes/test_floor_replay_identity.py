@@ -226,9 +226,9 @@ def test_filters_where_the_rule_says_skip_are_refused(fixture_run):
         pytest.param(lambda z: z.update(nChannels=z["nChannels"] + 1), id="other channels"),
         pytest.param(
             lambda z: z["frequencies"][0]["chunks"][1].update(
-                projector=z["frequencies"][0]["chunks"][0]["projector"][:-8]
+                mixing=z["frequencies"][0]["chunks"][1]["mixing"][:-12]
             ),
-            id="a projector of another shape",
+            id="a factor of another shape",
         ),
         pytest.param(lambda z: z["frequencies"][0]["chunks"].pop(0), id="a chunk missing"),
         pytest.param(lambda z: z.update(projectorEncoding="full"), id="another encoding"),
@@ -238,6 +238,14 @@ def test_stored_filters_that_cannot_be_applied_to_the_recording_are_refused(fixt
     """Refused before anything is applied, as a mismatch and never as a failure of the step."""
     document = _changed(fixture_run)
     change(_zapline(document))
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("line_noise", "filters")
+
+
+def test_filters_json_without_the_zapline_key_is_refused(fixture_run):
+    """A ``lineNoise`` with no ``zapline`` key at all is neither a skip (null) nor filters: refused."""
+    document = _changed(fixture_run)
+    del document["filters"]["lineNoise"]["zapline"]
     refused = _refused(fixture_run, resigned(document))
     assert (refused.step, refused.detail) == ("line_noise", "filters")
 
