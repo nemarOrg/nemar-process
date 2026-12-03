@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,20 @@ PER_CHUNK = 180
 SLACK = 0.97
 # the dataset file around its documents: format, recipe, dataset, engine, image, input and table
 HEADER_MAX = 600
+# What docs/recipes.md states the fixture measured, and how far a fresh measurement may stray from it
+# (the floats' digits may differ across machines; a change of the document's content strays further)
+DOCS = ROOT / "docs" / "recipes.md"
+STATED = re.compile(
+    r"the document is ([0-9,]+) bytes against an envelope of ([0-9,]+), and its dataset file ([0-9,]+)"
+)
+STATED_TOLERANCE = 0.01
+
+
+def stated() -> tuple[int, int, int]:
+    """The fixture's document, envelope and dataset file sizes as the docs state them."""
+    (found,) = STATED.findall(DOCS.read_text(encoding="utf-8"))
+    document, bound, whole = (int(value.replace(",", "")) for value in found)
+    return document, bound, whole
 
 
 def factor_text(n_channels: int, k: int) -> int:
@@ -83,7 +98,9 @@ def test_the_fixtures_document_is_within_the_envelope(fixture_result, tmp_path):
     ]
     assert (zapline["nChannels"], ks) == (21, [4, 2, 4, 4])
     size = document_bytes(write(fixture_result, tmp_path), tmp_path)
-    assert 18_000 <= size <= envelope(len(fixture_result.all_names), ks), size
+    document, bound, _ = stated()
+    assert size <= envelope(len(fixture_result.all_names), ks) == bound, size
+    assert abs(size - document) <= STATED_TOLERANCE * document, (size, document)
 
 
 @pytest.mark.parametrize(
@@ -122,6 +139,11 @@ def test_the_dataset_file_is_its_documents_and_a_short_header(fixture_result, tm
     files.write_text(path, decisions.dataset_text(found))
     document = document_bytes(product, tmp_path / "product")
     assert 0 < path.stat().st_size - document <= HEADER_MAX
+    whole = stated()[2]
+    assert abs(path.stat().st_size - whole) <= STATED_TOLERANCE * whole, (
+        path.stat().st_size,
+        whole,
+    )
 
 
 @pytest.mark.parametrize(
