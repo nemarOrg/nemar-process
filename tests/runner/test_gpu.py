@@ -228,7 +228,7 @@ def test_the_reason_words_are_the_launchers_and_in_the_cards_order():
 
 REAL_GPUS = (
     "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n"
-    "1, GPU-0e4ce7ae-f3ea-4e5c-8c1d-2f6a4a3a0b11, 49152, 18432, 87\n"
+    "1, GPU-00000000-0000-0000-0000-000000000002, 49152, 18432, 87\n"
 )
 
 
@@ -261,7 +261,7 @@ def test_the_gpu_query_output_is_read_as_nvidia_smi_prints_it():
         "01, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n",  # the launcher reads no such index
         "1000, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n",
         "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n"
-        "0, GPU-0e4ce7ae-f3ea-4e5c-8c1d-2f6a4a3a0b11, 24576, 312, 0\n",  # index twice
+        "0, GPU-00000000-0000-0000-0000-000000000002, 24576, 312, 0\n",  # index twice
         "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n"
         "1, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n",  # identifier twice
         "Failed to initialize NVML: Driver/library version mismatch\n",
