@@ -18,7 +18,9 @@ by the same eegprep calls in the same order (docs/recipes.md, "The floor's decis
 7. the channels the table calls bad removed as eegprep's ``clean_channels`` and
    ``clean_channels_nolocs`` remove the channels they flag (``remove_channels``), RANSAC and the
    no-locations criterion are not run;
-8. the bad windows, the line-noise excess and the metrics read from the decisions, not measured.
+8. the bad windows, the line-noise excess and the metrics read from the decisions, not measured; the
+   mask grid the decisions state (length, rate and profile) must be the replayed copy's
+   (``outputs.mask_grid``), whether or not the window step ran.
 
 Whatever is recomputed is held to what the decisions state, and at the end every step's function,
 parameters and measurements, the skipped steps, the rules and the plan hash are held to them too: a
@@ -271,6 +273,10 @@ def replay(
         line_before=line_before,
         line_after=line_after,
     )
+    # the grid the floor read, whole (its length, rate and profile), on every recording
+    grid = document["mask_grid"]
+    if not _same(outputs.mask_grid(result, grid["profile"]), grid):
+        raise ReplayMismatch("bad_windows", "mask_grid")
     # The excess is stored to three decimals, so the larger of the two can tie where the floor's did
     # not: on such a tie the row's line frequency decides, and only stored values that do not tie and
     # still name another frequency than the row are refused. The result then names the row's

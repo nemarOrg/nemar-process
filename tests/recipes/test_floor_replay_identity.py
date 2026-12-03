@@ -373,3 +373,39 @@ def test_a_recording_the_floor_did_not_succeed_on_ends_as_the_floor_ended_it(
         replay.replay(fixture_run.load(), document)
     assert type(caught.value) is ended
     assert (caught.value.status, caught.value.code, caught.value.step) == (status, code, step)
+
+
+# ---- the mask grid is held whole, on every recording ---------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def short_run(tmp_path_factory):
+    """The short smoke set: a flat channel, the bad-channel and window steps skipped."""
+    case = next(case for case in CASES if case.name == "short_smoke")
+    return run(case, tmp_path_factory.mktemp("short-refusals"))
+
+
+def test_a_mask_grid_whose_rate_is_not_the_copys_is_refused(fixture_run):
+    """The profile is the input's (``outputs.grid_profile``), not the copy's: verify holds it to the
+    profiles, and replay holds the grid's length and rate to the copy."""
+    document = _changed(fixture_run)
+    document["mask_grid"]["rate"] += 1.0
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("bad_windows", "mask_grid")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda g: g.update(n_samples=g["n_samples"] + 1), id="another length"),
+        pytest.param(lambda g: g.update(rate=g["rate"] * 2), id="another rate"),
+    ],
+)
+def test_a_short_recordings_mask_grid_is_held_too(short_run, change):
+    """The window step was skipped, so no window reads the grid: it is held all the same."""
+    document = copy.deepcopy(short_run.document)
+    assert document["bad_windows"] is None
+    change(document["mask_grid"])
+    with pytest.raises(replay.ReplayMismatch) as caught:
+        replay.replay(short_run.load(), document)
+    assert (caught.value.step, caught.value.detail) == ("bad_windows", "mask_grid")
