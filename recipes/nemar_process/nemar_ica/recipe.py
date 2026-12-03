@@ -31,6 +31,7 @@ from nemar_process.nemar_floor import zarr_recipe
 from nemar_process.nemar_ica import (
     engines,
     floor_source,
+    gate,
     options,
     outputs,
     parallel,
@@ -262,6 +263,8 @@ BIDS_RECIPE = Recipe(
     options=(INPUT_OPTION, *options.OPTIONS, *options.SERVING_INDEX_OPTIONS),
     preflight=preflight,
     dataset_extras=dataset_extras,
+    dataset_documents=(gate.DOCUMENT,),
+    data_gate=gate.summary,
     checkpoints=steps.CHECKPOINTS,
     bind_options=options.binder("bids"),
     width=parallel.width,
