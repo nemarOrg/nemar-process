@@ -1139,8 +1139,9 @@ On the public dataset of 240 recordings behind `steps.ASR_GAIN_LIMIT`, every cha
 
 ## Known limits
 
-- eegprep-lean's `to_eeg` at the pin does not carry the channel types a store's group states (sccn/eegprep#668; the open fix, sccn/eegprep#669, still admits a known electrocardiogram lead when another row has no type, so the pin stays).
-  Until it is fixed and pinned, every read of the Zarr input (nemar-floor's and nemar-ica's) reads the group's metadata once more and types each row of `chanlocs` with the `channel_type` the store states for that row (`zarr_input.apply_types`): a row that states no type stays untyped, and no row's type comes from another row, so an electrocardiogram the store types is never a signal channel, judged by the floor or decomposed.
+- eegprep-lean's `to_eeg` at the pin does not carry the channel types a store's group states (sccn/eegprep#668).
+  The fix, sccn/eegprep#669, is merged upstream (`468e7842`, 2026-11-24) and types each row as the store states it, a row with no type staying untyped, but the lean pin, `2736f992`, predates it; moving the pin changes the Zarr products, so it is a separate decision (nemarOrg/nemar-process#147).
+  Until the pin moves past it, every read of the Zarr input (nemar-floor's and nemar-ica's) reads the group's metadata once more and types each row of `chanlocs` with the `channel_type` the store states for that row (`zarr_input.apply_types`): a row that states no type stays untyped, and no row's type comes from another row, so an electrocardiogram the store types is never a signal channel, judged by the floor or decomposed.
   This changes the floor's decisions on a store with typed non-EEG rows: on the EEG fixture's own serving copy the electrocardiogram is no longer a signal channel, T5 is no longer flagged, and the good channels and samples rise from 86.4% and 46.3% to 90.5% and 49.4%, now the dataset directory's own channel set.
 - A recording in which every channel has a flat portion fails (`all_channels_flat`, step `flatline`), and the cost is that a pause every channel shares fails the whole recording.
   eegprep's `clean_flatlines` removes nothing in that case and says so only through a log warning, so there is no mask to read and any figure for the recording would call every channel good.

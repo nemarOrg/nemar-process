@@ -1127,9 +1127,9 @@ class ZarrSource:
         recording names its store (``Loaded.serving``, a ``ServingStore``).
 
         Each row of ``chanlocs`` takes the ``channel_type`` the store states for that row, row by row
-        (the group's metadata is read once more; an interim measure until eegprep-lean's ``to_eeg``
-        types the channels, sccn/eegprep#669): a row with no stated type stays untyped, and no row's
-        type is ever taken from another row. A row whose label is not the window's is
+        (the group's metadata is read once more; an interim measure until eegprep-lean's pin moves
+        past the merged sccn/eegprep#669, nemarOrg/nemar-process#147): a row with no stated type stays
+        untyped, and no row's type is ever taken from another row. A row whose label is not the window's is
         ``convert_failed`` (``channel_types_mismatch``).
         """
         from eegprep import eeg_checkset
