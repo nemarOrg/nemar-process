@@ -8,11 +8,25 @@
         "skipped": 0,
         "succeeded": 1
       },
+      "data_gate": {
+        "document": "desc-nemarica_datagate.json",
+        "insufficient_data": 0,
+        "line_noise_not_removed": 0,
+        "outcome": null
+      },
       "dataset": {
         "id": "on007823",
         "source_commit": "5555555555555555555555555555555555555555",
         "version": "v1.0.0"
       },
+      "dataset_files": [
+        {
+          "location": "desc-nemarica_datagate.json",
+          "role": "datagate.json",
+          "sha256": "cef02f6f1a6d604bc2bf5c3a90eb00d8ce83e6fa3c4f0f1d08c3037762bec0df",
+          "size": 232
+        }
+      ],
       "devices": {
         "cpu": 1
       },
@@ -162,13 +176,13 @@
         "discovered_count": 1,
         "engine_version": "nemar-ica@1.0.0-b3/eegprep==0.5.0+172b4d483ba64782a42a27fcc928162a39708db7/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-03T05:28:04Z",
+        "finished_utc": "2026-12-03T07:14:36Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-03T05:28:00Z",
+        "started_utc": "2026-12-03T07:14:32Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -179,7 +193,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-03T05:28:04Z",
+    "executionDate": "2026-12-03T07:14:36Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b3"
