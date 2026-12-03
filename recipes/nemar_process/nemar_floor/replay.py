@@ -136,11 +136,11 @@ def replay(
     """The floor's result on ``loaded`` rebuilt from its decisions. Consumes ``loaded.eeg``.
 
     The steps are ``pipeline.process``'s own functions (``open_recording``, ``flatline``, ``drift``,
-    ``apply_stored``, ``bad_channels``, ``judged``, ``windows_step``, ``qc_step``, ``filters_of``), each
-    given what the floor decided in place of what it measured. ``recipe_id`` and ``recipe_version``
-    are ``process``'s and name the plan (a recipe that starts from the floor names it as its own); its
-    floor part, named as the decisions' recipe, must hash to the decisions' plan hash
-    (``Plan.hash_as``).
+    ``apply_stored``, ``bad_channels``, ``judged``, ``windows_skip``, ``windows_step``, ``qc_step``,
+    ``filters_of``), each given what the floor decided in place of what it measured. ``recipe_id``
+    and ``recipe_version`` are ``process``'s and name the plan (a recipe that starts from the floor
+    names it as its own); its floor part, named as the decisions' recipe, must hash to the decisions'
+    plan hash (``Plan.hash_as``).
     """
     decisions.verify(document)
     row = document["row"]
@@ -158,7 +158,7 @@ def replay(
 
     # 1 load and 2 signal channels, as the floor runs them
     opened = pipeline.open_recording(recipe, loaded)
-    if [row["name"] for row in document["channels"]] != opened.all_names:
+    if [channel["name"] for channel in document["channels"]] != opened.all_names:
         raise ReplayMismatch("load", "channel_names")
     srate, signal_names = opened.srate, opened.signal_names
     table = _table_masks(document, opened.indices)
@@ -232,8 +232,7 @@ def replay(
     # 8 bad windows: the stored mask, on the grid the floor read
     sample_mask: np.ndarray | None = None
     windows = document["bad_windows"]
-    if opened.duration < steps.SHORT_RECORDING_S:
-        recipe.add_skip("bad_windows", steps.WINDOWS_FUNCTION, "too_short")
+    if pipeline.windows_skip(recipe, opened.duration):
         if windows is not None:
             raise ReplayMismatch("bad_windows", "sample_mask")
     else:
