@@ -1,11 +1,12 @@
-"""nemar-ica decomposes a recording only when it has enough data for its size, and its line removed.
+"""nemar-ica decomposes a recording only when it has enough data for its size.
 
 The gate (the owner's ruling of 2026-12-01, after Onton and Makeig): the frames the decomposition is
 given over the square of its rank, K, at least ``steps.MIN_FRAMES_PER_SQUARED_RANK`` (20). Below it a
 recording is skipped ``ica_ineligible`` at ``ica_eligibility`` with the detail ``insufficient_data``, and
 its row holds its good channels, rank, frames and K. A recording that has enough but whose line noise
-the floor did not remove (its line-noise step skipped as too short, under 8 s) is skipped with the
-detail ``line_noise_not_removed``: a few channels at a high rate can pass the gate in under 8 s.
+the floor did not remove (its line-noise step skipped as too short, under 8 s) is decomposed, with the
+warning ``line_noise_beyond_floor`` in its record (the owner's ruling of 2026-12-02: a warning, not a
+gate).
 """
 
 from __future__ import annotations
@@ -43,7 +44,8 @@ def refusal(made, n_good, frames):
 
 def test_the_gate_and_the_refused_skips_are_the_ones_the_tests_are_built_around():
     assert steps.MIN_FRAMES_PER_SQUARED_RANK == 20.0
-    assert steps.LINE_NOISE_SKIPS_REFUSED == ("too_short",)
+    assert steps.LINE_NOISE_BEYOND_FLOOR_SKIPS == ("too_short",)
+    assert steps.LINE_NOISE_BEYOND_FLOOR == "line_noise_beyond_floor"
     assert steps.MIN_RANK == 2
     assert steps.RANK_CAP == 64
     assert steps.frames_per_squared_rank(500, 5) == 20.0
@@ -92,9 +94,7 @@ def test_a_rank_under_two_is_refused_first_with_its_frames():
 @pytest.mark.parametrize(
     ("skip", "frames", "detail"),
     [
-        pytest.param(
-            ("line_noise", "too_short"), 1500, "line_noise_not_removed", id="too short, K 30.6"
-        ),
+        pytest.param(("line_noise", "too_short"), 1500, None, id="too short, K 30.6"),
         pytest.param(
             ("line_noise", "too_short"), 979, "insufficient_data", id="too short, K 19.98"
         ),
@@ -102,12 +102,12 @@ def test_a_rank_under_two_is_refused_first_with_its_frames():
         pytest.param(("bad_windows", "too_short"), 1500, None, id="another step's skip"),
     ],
 )
-def test_a_recording_whose_line_the_floor_left_in_is_refused_even_with_enough_data(
+def test_a_recording_whose_line_the_floor_left_in_passes_the_gate_on_its_rank_and_k(
     skip, frames, detail
 ):
-    """Eight good channels (rank 7) at 250 Hz for 6 s is 1,500 frames, K 30.6: enough data, but the
-    floor skipped Zapline-plus under 8 s, so its line is in it. Under the gate it is
-    ``insufficient_data`` first. Only the line-noise step's ``too_short`` refuses."""
+    """Eight good channels (rank 7) at 250 Hz for 6 s is 1,500 frames, K 30.6: enough data, though the
+    floor skipped Zapline-plus under 8 s, so its line is in it; the gate lets it through and says why
+    the floor did not remove its line. Under the gate's K it is ``insufficient_data``, as any other."""
     made = plan_with(skip)
     if detail is None:
         rank, sufficiency = pipeline.eligibility(made, 8, frames)
@@ -123,7 +123,7 @@ def test_a_recording_whose_line_the_floor_left_in_is_refused_even_with_enough_da
 def test_a_too_short_recording_can_pass_the_gate_only_with_few_channels_or_a_high_rate():
     """Under 8 s the frames are under 8 times the rate, so the gate lets a recording through only when
     its rank squared is under 0.4 times the rate: rank 9 at 250 Hz, 14 at 500, 19 at 1,000, 28 at
-    2,048; a recording of more channels than that is refused as ``insufficient_data`` anyway."""
+    2,048 (decomposed, with the warning); a recording of more channels is ``insufficient_data``."""
     for rate, largest in ((250, 9), (500, 14), (1000, 19), (2048, 28)):
         frames = 8 * rate - 1
         assert steps.frames_per_squared_rank(frames, largest) >= steps.MIN_FRAMES_PER_SQUARED_RANK
@@ -145,31 +145,67 @@ def short_fixture(seconds: float):
     return loaded
 
 
-@pytest.mark.parametrize(
-    ("seconds", "detail", "frames"),
-    [
-        pytest.param(4.0, "insufficient_data", 800, id="4 s at 200 Hz: K 16.3"),
-        pytest.param(6.0, "line_noise_not_removed", 1200, id="6 s at 200 Hz: K 24.5, line left in"),
-    ],
-)
-def test_the_recipe_refuses_a_real_short_recording_before_asr(tmp_path, seconds, detail, frames):
+def test_the_recipe_refuses_a_real_short_recording_before_asr(tmp_path):
+    """4 s at 200 Hz, rank 7: 800 frames, K 16.3."""
     from recipe_support import DATASET
 
     (recording,) = io.discover(DATASET)
     with pytest.raises(RecordingError) as caught, determinism.pinned_threads():
         outputs.produce(
-            recording, run_context(**TINY), tmp_path, short_fixture(seconds), profile="archive"
+            recording, run_context(**TINY), tmp_path, short_fixture(4.0), profile="archive"
         )
     error = caught.value
     assert (error.status, error.code, error.step, error.detail) == (
         "skipped",
         "ica_ineligible",
         "ica_eligibility",
-        detail,
+        "insufficient_data",
     )
-    assert error.facts["frames"] == frames
+    assert error.facts["frames"] == 800
     assert error.facts["rank"] == 7
     assert not list(tmp_path.rglob("*"))
+
+
+def beyond_floor_warning(record: dict, frames: int, rank: int) -> dict:
+    """The record of a recording whose line the floor left in: decomposed at its rank and frames, with
+    one warning, read from the same skip the gate was judged on."""
+    block = record["extensions"]["nemar"]["ica"]
+    assert block["data_sufficiency"]["line_noise_skipped"] == "too_short"
+    assert (block["data_sufficiency"]["frames"], block["data_sufficiency"]["rank"]) == (
+        frames,
+        rank,
+    )
+    assert block["data_sufficiency"]["frames_per_squared_rank"] >= 20
+    (warning,) = block["warnings"]
+    assert warning["warning"] == "line_noise_beyond_floor"
+    assert (warning["floor_skip"], warning["zapline_min_duration_s"]) == ("too_short", 8.0)
+    assert set(warning["residual_excess_db"]) == {"50", "60"}
+    return warning
+
+
+def test_a_real_short_recording_whose_line_was_left_in_is_decomposed_with_a_warning(tmp_path):
+    """6 s at 200 Hz, rank 7: 1,200 frames, K 24.5; the floor skipped Zapline-plus (under 8 s), so the
+    recording is decomposed on the floor's data as it is (no notch), and its record warns of the line,
+    with the excess the floor measured and left. Its quality metrics are the floor's own."""
+    from nemar_process.nemar_floor import steps as floor_steps
+    from recipe_support import DATASET
+
+    (recording,) = io.discover(DATASET)
+    with determinism.pinned_threads(), command.quiet():
+        product = outputs.produce(
+            recording, run_context(**TINY), tmp_path, short_fixture(6.0), profile="archive"
+        )
+    warning = beyond_floor_warning(product.record, 1200, 7)
+    measured = next(
+        step for step in product.record["processingSteps"] if step["stepId"] == "line_noise_measure"
+    )
+    assert warning["residual_excess_db"] == measured["qualityMetrics"]["afterDb"]
+    assert warning["zapline_min_duration_s"] == floor_steps.ZAPLINE_MIN_DURATION_S
+    # no notch: the only line-noise step of the plan is the floor's Zapline-plus, skipped
+    functions = [step["software"]["functionCall"] for step in product.record["processingSteps"]]
+    assert not [name for name in functions if "notch" in name.lower()]
+    assert product.row["status"] == "succeeded"
+    assert product.row["rank"] == 7
 
 
 def test_the_row_of_a_refused_recording_holds_its_frames_rank_and_k(tmp_path):
@@ -248,25 +284,26 @@ def test_a_recording_too_slow_for_the_line_is_decomposed_and_says_its_line_was_n
         )
     block = product.record["extensions"]["nemar"]["ica"]
     assert block["data_sufficiency"]["line_noise_skipped"] == "frequency_not_measurable"
+    # under 112 Hz is not beyond the floor: no warning
+    assert block["warnings"] == []
 
 
 @pytest.mark.parametrize(
     ("seconds", "detail", "frames"),
     [
         pytest.param(4.0, "insufficient_data", 800, id="stored floor, 4 s at 200 Hz: K 16.3"),
-        pytest.param(
-            6.0, "line_noise_not_removed", 1200, id="stored floor, 6 s at 200 Hz: line left in"
-        ),
+        pytest.param(6.0, None, 1200, id="stored floor, 6 s at 200 Hz: line left in, decomposed"),
     ],
 )
-def test_the_stored_floor_reaches_the_same_refusal_as_the_floor_run_here(
+def test_the_stored_floor_reaches_the_same_end_as_the_floor_run_here(
     tmp_path, seconds, detail, frames
 ):
     """``--floor-decisions``: the floor runs on the short recording and writes its product, the
     dataset decisions file is built from that product as the command builds it, and nemar-ica replays
-    the floor from that file. The replay carries the floor's skips (``line_noise`` ``too_short`` at
-    6 s), so the gate refuses the recording at ``ica_eligibility`` with the same detail and facts as
-    when the floor runs in the job, and writes nothing."""
+    the floor from that file. The replay carries the floor's skips (``line_noise`` ``too_short``), so
+    at 4 s the gate refuses the recording at ``ica_eligibility`` with the same detail and facts as when
+    the floor runs in the job, and writes nothing; at 6 s it is decomposed with the same warning, read
+    from the replayed skip and the replayed measurement."""
     from nemar_process.common import files
     from nemar_process.nemar_floor import decisions
     from nemar_process.nemar_floor import outputs as floor_outputs
@@ -301,6 +338,27 @@ def test_the_stored_floor_reaches_the_same_refusal_as_the_floor_run_here(
     assert stored.word is None
 
     out = tmp_path / "ica"
+    if detail is None:
+        with determinism.pinned_threads(), command.quiet():
+            replayed = outputs.produce(
+                recording,
+                run_context(**TINY),
+                out,
+                short_fixture(seconds),
+                profile="archive",
+                stored=stored,
+            )
+            here = outputs.produce(
+                recording,
+                run_context(**TINY),
+                tmp_path / "here",
+                short_fixture(seconds),
+                profile="archive",
+            )
+        assert replayed.record["extensions"]["nemar"]["ica"]["floor"]["source"] == "stored"
+        warning = beyond_floor_warning(replayed.record, frames, 7)
+        assert warning == beyond_floor_warning(here.record, frames, 7)
+        return
     with pytest.raises(RecordingError) as caught, determinism.pinned_threads():
         outputs.produce(
             recording,

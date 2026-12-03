@@ -53,7 +53,6 @@ from nemar_process.common.errors import (
     ICA_INELIGIBLE,
     INSUFFICIENT_DATA,
     INTERNAL_ERROR,
-    LINE_NOISE_NOT_REMOVED,
     RANK_TOO_LOW,
     STEP_FAILED,
     RecordingError,
@@ -62,7 +61,9 @@ from nemar_process.common.errors import (
 )
 from nemar_process.common.io import Loaded
 from nemar_process.common.params import signature_defaults
+from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor import pipeline as floor
+from nemar_process.nemar_floor import steps as floor_steps
 from nemar_process.nemar_ica import engines, floor_source, steps, tally
 from nemar_process.nemar_ica.options import Settings
 
@@ -116,6 +117,8 @@ class Decomposition:
     window: dict[str, Any] | None = None
     # how much data the fit was given for its size (``eligibility``)
     sufficiency: dict[str, Any] = field(default_factory=dict)
+    # what the record warns of (``line_noise_warning``); empty when nothing
+    warnings: list[dict[str, Any]] = field(default_factory=list)
 
 
 def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, Any]]:
@@ -123,12 +126,10 @@ def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, An
 
     Skipped (``ica_ineligible`` at ``ica_eligibility``), with the good channels, the rank, the frames and
     their ratio as the row's facts, when the rank is under ``steps.MIN_RANK`` (``rank_too_low``: one
-    component or none is not a decomposition), when the frames over the square of the rank are under
-    ``steps.MIN_FRAMES_PER_SQUARED_RANK`` (``insufficient_data``), and, for a recording that has enough,
-    when the floor left its line noise in (its line-noise step skipped for a reason of
-    ``steps.LINE_NOISE_SKIPS_REFUSED``: ``line_noise_not_removed``). Nothing is wrong with any of them.
-    A recording the floor skipped for another reason (``frequency_not_measurable``, under 112 Hz) is
-    decomposed, and what it was judged on names that reason (``line_noise_skipped``).
+    component or none is not a decomposition) or when the frames over the square of the rank are under
+    ``steps.MIN_FRAMES_PER_SQUARED_RANK`` (``insufficient_data``). Nothing is wrong with either. Whether
+    the floor removed line noise is not a gate (the owner's ruling of 2026-12-02): what it was judged on
+    names why the floor did not (``line_noise_skipped``), and ``line_noise_warning`` reads that.
     """
     rank = steps.rank_of(n_good)
     facts: dict[str, int | float] = {"n_good_channels": n_good, "rank": rank, "frames": frames}
@@ -141,8 +142,6 @@ def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, An
     line_skip = next(
         (skip["reason"] for skip in plan.skipped if skip["step_id"] == "line_noise"), None
     )
-    if line_skip in steps.LINE_NOISE_SKIPS_REFUSED:
-        raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", LINE_NOISE_NOT_REMOVED, facts)
     return rank, {
         "frames": frames,
         "rank": rank,
@@ -152,6 +151,30 @@ def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, An
         # a recording under 112 Hz, `frequency_not_measurable`, is decomposed, its line normally
         # removed by the acquisition's anti-aliasing filter); null when the floor removed it
         "line_noise_skipped": line_skip,
+    }
+
+
+def line_noise_warning(
+    sufficiency: Mapping[str, Any], result: floor.FloorResult
+) -> dict[str, Any] | None:
+    """The warning ``line_noise_beyond_floor`` when the floor left the recording's line in for a reason
+    of ``steps.LINE_NOISE_BEYOND_FLOOR_SKIPS`` (Zapline-plus does not run under 8 s), read from what the
+    gate was judged on (``eligibility``'s ``line_noise_skipped``, the floor plan's skip), with the line
+    noise the floor measured and left: the excess at 50 and 60 Hz in dB (the floor's
+    ``line_noise_measure``, unchanged after a skipped step) and the line frequency it names. None
+    otherwise."""
+    skipped = sufficiency.get("line_noise_skipped")
+    if skipped not in steps.LINE_NOISE_BEYOND_FLOOR_SKIPS:
+        return None
+    return {
+        "warning": steps.LINE_NOISE_BEYOND_FLOOR,
+        "floor_skip": skipped,
+        "zapline_min_duration_s": floor_steps.ZAPLINE_MIN_DURATION_S,
+        "line_hz": floor_outputs.line_frequency(result),
+        "residual_excess_db": {
+            str(f): None if v is None else rounded(v, 3)
+            for f, v in sorted(result.line_after.items())
+        },
     }
 
 
@@ -841,4 +864,5 @@ def process(
             good_sample_mask(result, bursts), result.srate_hz, steps.MIDSEGMENT_DURATION_S
         ),
         sufficiency=sufficiency,
+        warnings=[w for w in (line_noise_warning(sufficiency, result),) if w is not None],
     )
