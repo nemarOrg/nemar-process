@@ -373,3 +373,196 @@ def test_a_recording_the_floor_did_not_succeed_on_ends_as_the_floor_ended_it(
         replay.replay(fixture_run.load(), document)
     assert type(caught.value) is ended
     assert (caught.value.status, caught.value.code, caught.value.step) == (status, code, step)
+
+
+# ---- the mask grid is held whole, on every recording ---------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def short_run(tmp_path_factory):
+    """The short smoke set: a flat channel, the bad-channel and window steps skipped."""
+    case = next(case for case in CASES if case.name == "short_smoke")
+    return run(case, tmp_path_factory.mktemp("short-refusals"))
+
+
+def test_a_mask_grid_whose_rate_is_not_the_copys_is_refused(fixture_run):
+    """The profile is the input's (``outputs.grid_profile``), not the copy's: verify holds it to the
+    profiles, and replay holds the grid's length and rate to the copy."""
+    document = _changed(fixture_run)
+    document["mask_grid"]["rate"] += 1.0
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("bad_windows", "mask_grid")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda g: g.update(n_samples=g["n_samples"] + 1), id="another length"),
+        pytest.param(lambda g: g.update(rate=g["rate"] * 2), id="another rate"),
+    ],
+)
+def test_a_short_recordings_mask_grid_is_held_too(short_run, change):
+    """The window step was skipped, so no window reads the grid: it is held all the same."""
+    document = copy.deepcopy(short_run.document)
+    assert document["bad_windows"] is None
+    change(document["mask_grid"])
+    with pytest.raises(replay.ReplayMismatch) as caught:
+        replay.replay(short_run.load(), document)
+    assert (caught.value.step, caught.value.detail) == ("bad_windows", "mask_grid")
+
+
+# ---- every other mismatch replay can name ------------------------------------------------------
+
+
+def _short_refused(short_run, document) -> replay.ReplayMismatch:
+    with pytest.raises(replay.ReplayMismatch) as caught:
+        replay.replay(short_run.load(), document)
+    return caught.value
+
+
+def test_a_channel_name_that_is_not_the_recordings_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    document["channels"][0]["name"] = "XX"
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("load", "channel_names")
+
+
+def test_a_stored_branch_that_is_not_the_guards_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    step = next(s for s in document["steps"] if s["step_id"] == "bad_channels")
+    assert step["quality"]["branch"] == "ransac"
+    step["quality"]["branch"] = "nolocs"
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("bad_channels", "branch")
+
+
+def test_a_bad_channel_where_the_step_was_skipped_is_refused(short_run):
+    """No branch ran on the short set, so the table may call no channel bad but the flat ones."""
+    document = copy.deepcopy(short_run.document)
+    row = next(r for r in document["channels"] if r["nemar_reason"] == "not_assessed")
+    row.update(status="bad", nemar_reason="ransac_correlation_or_noise")
+    refused = _short_refused(short_run, resigned(document))
+    assert (refused.step, refused.detail) == ("bad_channels", "bad_channels")
+
+
+def test_a_flat_channel_the_table_calls_good_is_refused(short_run):
+    """Flatline removes it as before, so the channels the replay keeps are not the table's."""
+    document = copy.deepcopy(short_run.document)
+    row = next(r for r in document["channels"] if r["nemar_reason"] == "flatline")
+    assert row["status"] == "bad"
+    row["status"] = "good"
+    refused = _short_refused(short_run, resigned(document))
+    assert (refused.step, refused.detail) == ("bad_channels", "bad_channels")
+
+
+def test_a_channel_judged_on_noise_alone_the_table_does_not_say_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    row = next(r for r in document["channels"] if r["nemar_reason"] == "noise_only")
+    row["nemar_reason"] = None
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("bad_channels", "noise_only")
+
+
+def test_a_channel_the_table_calls_not_assessed_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    row = next(r for r in document["channels"] if r["status"] == "good" and not r["nemar_reason"])
+    row["nemar_reason"] = "not_assessed"
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("bad_channels", "not_assessed")
+
+
+def test_bad_windows_on_a_recording_too_short_for_them_are_refused(fixture_run, short_run):
+    document = copy.deepcopy(short_run.document)
+    mask = next(e for e in fixture_run.document["files"] if e["role"] == "samplemask.tsv")
+    document["files"].append(dict(mask))
+    document["bad_windows"] = []
+    refused = _short_refused(short_run, resigned(document))
+    assert (refused.step, refused.detail) == ("bad_windows", "sample_mask")
+
+
+def test_no_bad_windows_where_the_step_ran_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    document["bad_windows"] = None
+    document["files"] = [e for e in document["files"] if e["role"] != "samplemask.tsv"]
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("bad_windows", "sample_mask")
+
+
+def test_bad_windows_on_another_grid_length_are_refused(fixture_run):
+    document = _changed(fixture_run)
+    document["mask_grid"]["n_samples"] += 1
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("bad_windows", "sample_mask")
+
+
+def test_steps_in_another_order_are_refused(fixture_run):
+    document = _changed(fixture_run)
+    document["steps"][-1], document["steps"][-2] = document["steps"][-2], document["steps"][-1]
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("plan", "steps")
+
+
+def test_a_skip_the_replay_did_not_make_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    document["skipped_steps"].append(
+        {"step_id": "bad_windows", "function": steps.WINDOWS_FUNCTION, "reason": "too_short"}
+    )
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("plan", "skipped_steps")
+
+
+def test_rules_the_replay_did_not_apply_are_refused(fixture_run):
+    document = _changed(fixture_run)
+    document["rules"].append("a_rule_no_step_applies")
+    refused = _refused(fixture_run, document)
+    assert (refused.step, refused.detail) == ("plan", "rules")
+
+
+def test_the_window_rule_is_a_predicate_and_its_skip_is_recorded_apart():
+    from nemar_process.common import plan as plans
+    from nemar_process.nemar_floor import pipeline
+
+    assert pipeline.windows_skip(steps.SHORT_RECORDING_S - 0.5) == "too_short"
+    assert pipeline.windows_skip(steps.SHORT_RECORDING_S) is None
+    recipe = plans.Plan("r", "1")
+    pipeline.windows_skipped(recipe, "too_short")
+    assert recipe.skipped == [
+        {"step_id": "bad_windows", "function": steps.WINDOWS_FUNCTION, "reason": "too_short"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(
+            lambda d: d["filters"]["lineNoise"]["beforeDb"].update({"50": "x"}), id="excess text"
+        ),
+        pytest.param(lambda d: d["metrics"].update(channels={"x": 1}), id="metrics channels"),
+    ],
+)
+def test_measurements_that_are_not_numbers_end_the_recording_with_a_word(fixture_run, change):
+    """Through nemar-ica's stored floor: a resigned document whose measurements are not numbers is
+    refused as the document's (``record_mismatch``), never raised from inside the replay."""
+    import hashlib
+
+    from nemar_process.common.errors import FLOOR_REFUSED
+    from nemar_process.nemar_ica import floor_source
+
+    document = _changed(fixture_run)
+    change(document)
+    texts = {role: text.encode("utf-8") for role, text in decisions.rendered(document).items()}
+    document["files"] = [
+        {
+            **entry,
+            "size": len(texts[entry["role"]]),
+            "sha256": hashlib.sha256(texts[entry["role"]]).hexdigest(),
+        }
+        for entry in document["files"]
+    ]
+    with pytest.raises(RecordingError) as caught:
+        floor_source.replayed(fixture_run.load(), document)
+    assert (caught.value.code, caught.value.step, caught.value.detail) == (
+        FLOOR_REFUSED,
+        floor_source.STEP,
+        floor_source.RECORD_MISMATCH,
+    )

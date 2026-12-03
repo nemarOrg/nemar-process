@@ -18,7 +18,9 @@ by the same eegprep calls in the same order (docs/recipes.md, "The floor's decis
 7. the channels the table calls bad removed as eegprep's ``clean_channels`` and
    ``clean_channels_nolocs`` remove the channels they flag (``remove_channels``), RANSAC and the
    no-locations criterion are not run;
-8. the bad windows, the line-noise excess and the metrics read from the decisions, not measured.
+8. the bad windows, the line-noise excess and the metrics read from the decisions, not measured; the
+   mask grid the decisions state must be the replayed copy's (``outputs.mask_grid`` with the stored
+   profile, which is the input's: its length and rate), whether or not the window step ran.
 
 Whatever is recomputed is held to what the decisions state, and at the end every step's function,
 parameters and measurements, the skipped steps, the rules and the plan hash are held to them too: a
@@ -136,11 +138,12 @@ def replay(
     """The floor's result on ``loaded`` rebuilt from its decisions. Consumes ``loaded.eeg``.
 
     The steps are ``pipeline.process``'s own functions (``open_recording``, ``flatline``, ``drift``,
-    ``apply_stored``, ``bad_channels``, ``judged``, ``windows_step``, ``qc_step``, ``filters_of``), each
-    given what the floor decided in place of what it measured. ``recipe_id`` and ``recipe_version``
-    are ``process``'s and name the plan (a recipe that starts from the floor names it as its own); its
-    floor part, named as the decisions' recipe, must hash to the decisions' plan hash
-    (``Plan.hash_as``).
+    ``measure_step``, ``line_noise_skip``, ``line_noise_skipped``, ``apply_stored``, ``measured``,
+    ``bad_channels``, ``judged``, ``windows_skip``, ``windows_skipped``, ``windows_step``,
+    ``qc_step``, ``filters_of``), each given what the floor decided in place of what it measured. ``recipe_id``
+    and ``recipe_version`` are ``process``'s and name the plan (a recipe that starts from the floor
+    names it as its own); its floor part, named as the decisions' recipe, must hash to the decisions'
+    plan hash (``Plan.hash_as``).
     """
     decisions.verify(document)
     row = document["row"]
@@ -158,7 +161,7 @@ def replay(
 
     # 1 load and 2 signal channels, as the floor runs them
     opened = pipeline.open_recording(recipe, loaded)
-    if [row["name"] for row in document["channels"]] != opened.all_names:
+    if [channel["name"] for channel in document["channels"]] != opened.all_names:
         raise ReplayMismatch("load", "channel_names")
     srate, signal_names = opened.srate, opened.signal_names
     table = _table_masks(document, opened.indices)
@@ -232,8 +235,9 @@ def replay(
     # 8 bad windows: the stored mask, on the grid the floor read
     sample_mask: np.ndarray | None = None
     windows = document["bad_windows"]
-    if opened.duration < steps.SHORT_RECORDING_S:
-        recipe.add_skip("bad_windows", steps.WINDOWS_FUNCTION, "too_short")
+    window_skip = pipeline.windows_skip(opened.duration)
+    if window_skip is not None:
+        pipeline.windows_skipped(recipe, window_skip)
         if windows is not None:
             raise ReplayMismatch("bad_windows", "sample_mask")
     else:
@@ -272,6 +276,11 @@ def replay(
         line_before=line_before,
         line_after=line_after,
     )
+    # the grid the floor read, whole, on every recording: the profile is the input's, so it is the
+    # stored one, and the length and rate must be the copy's
+    grid = document["mask_grid"]
+    if not _same(outputs.mask_grid(result, grid["profile"]), grid):
+        raise ReplayMismatch("bad_windows", "mask_grid")
     # The excess is stored to three decimals, so the larger of the two can tie where the floor's did
     # not: on such a tie the row's line frequency decides, and only stored values that do not tie and
     # still name another frequency than the row are refused. The result then names the row's

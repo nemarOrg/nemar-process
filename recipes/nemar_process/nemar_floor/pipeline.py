@@ -403,6 +403,19 @@ def judged(
     return kept_final, noise_only, not_assessed
 
 
+def windows_skip(duration: float) -> str | None:
+    """Whether step 8 is skipped, and why: ``too_short`` below ``steps.SHORT_RECORDING_S``; None when
+    the window step runs. ``process`` and ``replay`` both decide it here."""
+    if duration < steps.SHORT_RECORDING_S:
+        return "too_short"
+    return None
+
+
+def windows_skipped(recipe: plans.Plan, reason: str) -> None:
+    """Step 8 skipped: the rule's reason (``windows_skip``) is recorded; no mask is computed."""
+    recipe.add_skip("bad_windows", steps.WINDOWS_FUNCTION, reason)
+
+
 def windows_step(recipe: plans.Plan, sample_mask: np.ndarray) -> None:
     """Step 8's record: the bad windows of the sample mask."""
     counts = qc.sample_counts(sample_mask)
@@ -527,8 +540,9 @@ def process(
 
     # 8 bad windows: keep the sample mask, discard the cleaned copy
     sample_mask: np.ndarray | None = None
-    if opened.duration < steps.SHORT_RECORDING_S:
-        recipe.add_skip("bad_windows", steps.WINDOWS_FUNCTION, "too_short")
+    window_skip = windows_skip(opened.duration)
+    if window_skip is not None:
+        windows_skipped(recipe, window_skip)
     else:
         with guarded("bad_windows"):
             discarded, mask = clean_windows(work, **steps.WINDOWS_CALL)

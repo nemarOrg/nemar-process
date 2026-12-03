@@ -459,7 +459,7 @@ def test_cuda_visible_devices_is_passed_for_a_gpu_job_when_it_is_plain(rig):
 
 
 @pytest.mark.parametrize(
-    "value", ["GPU-1a2b3c4d-0000-1111-2222-333344445555", "MIG-GPU-1a2b/1/0", "0"]
+    "value", ["GPU-00000000-0000-0000-0000-000000000003", "MIG-GPU-00000000/1/0", "0"]
 )
 def test_cuda_visible_devices_accepts_ids_and_uuids(rig, value):
     from nemar_launch import run as run_module

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -121,14 +122,26 @@ def _row(row: Mapping[str, Any]) -> dict[str, Any]:
     except AttributeError as error:
         raise DecisionsError("row_format") from error
     status, code, step, detail = (kept[key] for key in ("status", "code", "step", "detail"))
+    # every value is type-checked before a set lookup: an unhashable value is a row that is not one
+    if not isinstance(status, str):
+        raise DecisionsError("row_format")
     if status == SUCCEEDED:
         if (code, step, detail) != (None, None, None):
             raise DecisionsError("row_format")
         line_hz = kept["line_hz"]
-        if line_hz is not None and line_hz not in qc.LINE_FREQUENCIES:
+        if line_hz is not None and not (
+            isinstance(line_hz, int)
+            and not isinstance(line_hz, bool)
+            and line_hz in qc.LINE_FREQUENCIES
+        ):
             raise DecisionsError("row_format")
         return kept
-    if status not in ("failed", "skipped") or code not in CODES or kept["line_hz"] is not None:
+    if (
+        status not in ("failed", "skipped")
+        or not isinstance(code, str)
+        or code not in CODES
+        or kept["line_hz"] is not None
+    ):
         raise DecisionsError("row_format")
     if step is not None and not (isinstance(step, str) and STEP_RE.fullmatch(step)):
         raise DecisionsError("row_format")
@@ -152,16 +165,22 @@ def _inline_texts(record: Mapping[str, Any]) -> dict[str, bytes]:
 
 def _carried(directory: Path, entry: Mapping[str, Any], inline: Mapping[str, bytes]) -> bytes:
     """The decisions of one output as the record carries them, with the file held to them: the
-    record must carry the file's text (``inline_missing``), and the file must exist (``file_missing``)
-    and be those bytes, the size and SHA-256 the record states (``file_digest``)."""
+    record must carry the file's text (``inline_missing``), the file must lie inside the product
+    (``file_location``), exist (``file_missing``) and be those bytes, the size and SHA-256 the record
+    states (``file_digest``)."""
     carried = inline.get(entry["location"])
     if carried is None:
         raise DecisionsError("inline_missing")
+    path = directory / entry["location"]
+    # resolve() follows symbolic links, deliberately: a link that leads out of the product is
+    # refused like a location that does
+    if not path.resolve().is_relative_to(directory.resolve()):
+        raise DecisionsError("file_location")
     try:
-        data = (directory / entry["location"]).read_bytes()
-    except FileNotFoundError as error:
+        data = path.read_bytes()
+    except OSError as error:  # absent, a directory, or unreadable: no file to hold to the record
         raise DecisionsError("file_missing") from error
-    if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+    if len(data) != entry.get("size") or hashlib.sha256(data).hexdigest() != entry.get("sha256"):
         raise DecisionsError("file_digest")
     return carried
 
@@ -216,10 +235,30 @@ def _bad_windows(rows: list[dict[str, str | None]], n_samples: int) -> list[list
             start, stop = int(row["start_sample"] or ""), int(row["stop_sample"] or "")
         except ValueError as error:
             raise DecisionsError("bad_windows") from error
-        if not 0 <= start < stop <= n_samples or (windows and start <= windows[-1][1]):
-            raise DecisionsError("bad_windows")
         windows.append([start, stop])
+    _hold_windows(windows, n_samples)
     return windows
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _hold_windows(windows: Any, n_samples: int) -> None:
+    """Bad windows as the floor writes them, on a grid of ``n_samples``: ``[start, stop)`` pairs of
+    whole numbers inside the grid, in time order, never touching or overlapping (``bad_windows``)."""
+    if not isinstance(windows, list):
+        raise DecisionsError("bad_windows")
+    previous_stop: int | None = None
+    for window in windows:
+        if not (isinstance(window, list) and len(window) == 2 and all(map(_whole, window))):
+            raise DecisionsError("bad_windows")
+        start, stop = window
+        if not 0 <= start < stop <= n_samples or (
+            previous_stop is not None and start <= previous_stop
+        ):
+            raise DecisionsError("bad_windows")
+        previous_stop = stop
 
 
 def from_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -230,7 +269,7 @@ def from_row(row: Mapping[str, Any]) -> dict[str, Any]:
     document: dict[str, Any] = dict.fromkeys(KEYS)
     document.update(
         format=FORMAT,
-        recording={"path": row["path"], "datatype": row.get("datatype")},
+        recording={"path": row.get("path"), "datatype": row.get("datatype")},
         row=kept,
     )
     verify(document)
@@ -254,9 +293,69 @@ def from_product(directory: Path, record_path: str, row: Mapping[str, Any]) -> d
         raise DecisionsError("record_missing") from error
     try:
         record = json.loads(record_bytes.decode("utf-8"))
-        return _from_record(directory, record_path, record, row, kept)
-    except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as error:
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise DecisionsError("record_format") from error
+    return _from_record(directory, record_path, record, row, kept)
+
+
+# The fields of a record ``_from_record`` reads, and the ones the record's own checks read
+# (``plan.verify``, ``records.inline_problems``, ``records.content_sha256``).
+RECORD_NEMAR_MAPPINGS = ("recipe", "recording", "mask_grid", "dataset")
+RECORD_NEMAR_LISTS = ("outputs", "inputs", "rules", "skipped_steps")
+RECORD_STEP_KEYS = ("stepId", "name", "description", "parameters", "qualityMetrics")
+
+
+def _record_nemar(record: Any) -> dict[str, Any]:
+    """The record's ``extensions.nemar``, once every field read from the record is there in the shape
+    it is read as; otherwise the record is not one (``record_format``). Checked before anything is
+    read, so a fault in the checks the record is then held to is never reported as its format."""
+    extensions = record.get("extensions") if isinstance(record, dict) else None
+    nemar = extensions.get("nemar") if isinstance(extensions, dict) else None
+    if not isinstance(nemar, dict) or "plan_hash" not in nemar:
+        raise DecisionsError("record_format")
+    info, steps = record.get("pipelineInfo"), record.get("processingSteps")
+    if not (isinstance(info, dict) and "name" in info and "version" in info):
+        raise DecisionsError("record_format")
+    if not isinstance(steps, list) or not all(_record_step(step) for step in steps):
+        raise DecisionsError("record_format")
+    if not all(isinstance(nemar.get(key), dict) for key in RECORD_NEMAR_MAPPINGS):
+        raise DecisionsError("record_format")
+    if not all(isinstance(nemar.get(key), list) for key in RECORD_NEMAR_LISTS):
+        raise DecisionsError("record_format")
+    if not all(
+        isinstance(skip, dict) and all(isinstance(skip.get(key), str) for key in SKIP_KEYS)
+        for skip in nemar["skipped_steps"]
+    ):
+        raise DecisionsError("record_format")
+    if not isinstance(nemar.get("report", {}), dict):
+        raise DecisionsError("record_format")
+    if not all(
+        isinstance(entry, dict)
+        and isinstance(entry.get("role"), str)
+        and isinstance(entry.get("location"), str)
+        for entry in nemar["outputs"]
+    ):
+        raise DecisionsError("record_format")
+    if not (
+        "id" in nemar["recipe"]
+        and "version" in nemar["recipe"]
+        and "path" in nemar["recording"]
+        and _whole(nemar["mask_grid"].get("n_samples"))
+    ):
+        raise DecisionsError("record_format")
+    return nemar
+
+
+def _record_step(step: Any) -> bool:
+    """A step of ``processingSteps`` with the fields read from it, its targets each a mapping."""
+    if not isinstance(step, dict) or not all(key in step for key in RECORD_STEP_KEYS):
+        return False
+    if not all(isinstance(step[key], dict) for key in ("parameters", "qualityMetrics")):
+        return False
+    targets = step.get("outputTargets")
+    return isinstance(targets, list) and all(
+        isinstance(target, dict) and "targetType" in target for target in targets
+    )
 
 
 def _from_record(
@@ -266,16 +365,7 @@ def _from_record(
     row: Mapping[str, Any],
     kept: dict[str, Any],
 ) -> dict[str, Any]:
-    # the fields every check below reads; one that is absent is a record that is not one
-    extensions = record.get("extensions") if isinstance(record, dict) else None
-    nemar = extensions.get("nemar") if isinstance(extensions, dict) else None
-    if not isinstance(nemar, dict) or not isinstance(record.get("processingSteps"), list):
-        raise DecisionsError("record_format")
-    if any(
-        key not in nemar
-        for key in ("plan_hash", "recipe", "recording", "outputs", "mask_grid", "inputs")
-    ):
-        raise DecisionsError("record_format")
+    nemar = _record_nemar(record)
     if plan.verify(record):
         raise DecisionsError("plan_hash")
     content_sha256 = records.content_sha256(record)
@@ -353,13 +443,21 @@ def rendered(document: Mapping[str, Any]) -> dict[str, str]:
 
 
 def verify(document: Mapping[str, Any]) -> None:
-    """Hold a document to itself: its keys and format, and for a succeeded recording each file
-    rendered again from its content against the size and SHA-256 it lists. Refused with
-    ``DecisionsError``."""
+    """Hold a document to itself: its keys and format, the recording it names, its row, and for a
+    succeeded recording each file rendered again from its content against the size and SHA-256 it
+    lists (``content_digest``), its bad windows on its mask grid (``bad_windows``), and the shapes
+    replay reads (``format``). Refused with ``DecisionsError``."""
     if not isinstance(document, Mapping) or tuple(sorted(document)) != tuple(sorted(KEYS)):
         raise DecisionsError("format")
     if document["format"] != FORMAT:
         raise DecisionsError("format")
+    recording = document["recording"]
+    if not (
+        isinstance(recording, Mapping)
+        and _text(recording.get("path"))
+        and (recording.get("datatype") is None or isinstance(recording.get("datatype"), str))
+    ):
+        raise DecisionsError("recording_format")
     row = document["row"]
     if not isinstance(row, Mapping) or tuple(sorted(row)) != tuple(sorted(ROW_KEYS)):
         raise DecisionsError("row_format")
@@ -377,9 +475,101 @@ def verify(document: Mapping[str, Any]) -> None:
         raise DecisionsError("content_digest")
     for role, text in texts.items():
         data = text.encode("utf-8")
-        entry = listed[role]
-        if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        try:
+            size, sha256 = listed[role]["size"], listed[role]["sha256"]
+        except (KeyError, TypeError) as error:
+            raise DecisionsError("format") from error
+        if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
             raise DecisionsError("content_digest")
+    _hold_shapes(document)
+    if document["bad_windows"] is not None:
+        _hold_windows(document["bad_windows"], document["mask_grid"]["n_samples"])
+
+
+# What replay reads of a succeeded recording's steps and skipped steps, by key.
+STEP_KEYS = ("description", "function", "parameters", "quality", "step_id")
+SKIP_KEYS = ("function", "reason", "step_id")
+GRID_KEYS = ("n_samples", "profile", "rate")
+
+
+def _hold_shapes(document: Mapping[str, Any]) -> None:
+    """The parts of a succeeded recording's document that no file digest covers, or that replay
+    reads by key, in the shape the floor writes them (``format``): the mask grid, the steps, the
+    skipped steps, the rules, the inputs, the channel table (exactly its columns, each text or
+    null), the filters' drift and line-noise blocks (each excess null or a finite number) and the
+    metrics' good channels and samples."""
+    grid = document["mask_grid"]
+    if not (
+        isinstance(grid, Mapping)
+        and tuple(sorted(grid)) == GRID_KEYS
+        and _whole(grid["n_samples"])
+        and grid["n_samples"] > 0
+        and isinstance(grid["rate"], float)
+        and grid["profile"] in outputs.PROFILES
+    ):
+        raise DecisionsError("format")
+    steps = document["steps"]
+    if not isinstance(steps, list) or not all(
+        isinstance(step, Mapping)
+        and tuple(sorted(step)) == STEP_KEYS
+        and all(_text(step[key]) for key in ("step_id", "function"))
+        and isinstance(step["description"], str)
+        and all(isinstance(step[key], Mapping) for key in ("parameters", "quality"))
+        for step in steps
+    ):
+        raise DecisionsError("format")
+    skipped = document["skipped_steps"]
+    if not isinstance(skipped, list) or not all(
+        isinstance(skip, Mapping)
+        and tuple(sorted(skip)) == SKIP_KEYS
+        and all(_text(skip[key]) for key in SKIP_KEYS)
+        for skip in skipped
+    ):
+        raise DecisionsError("format")
+    rules, inputs = document["rules"], document["inputs"]
+    if not isinstance(rules, list) or not all(_text(rule) for rule in rules):
+        raise DecisionsError("format")
+    if not isinstance(inputs, list) or not all(isinstance(entry, Mapping) for entry in inputs):
+        raise DecisionsError("format")
+    rows = document["channels"]
+    if not isinstance(rows, list) or not all(
+        isinstance(row, Mapping)
+        and tuple(sorted(row)) == tuple(sorted(outputs.CHANNEL_COLUMNS))
+        and all(value is None or isinstance(value, str) for value in row.values())
+        for row in rows
+    ):
+        raise DecisionsError("format")
+    line_noise = document["filters"].get("lineNoise")
+    if "drift" not in document["filters"] or not isinstance(line_noise, Mapping):
+        raise DecisionsError("format")
+    for key in ("beforeDb", "afterDb"):
+        stated = line_noise.get(key)
+        if not isinstance(stated, Mapping) or not all(
+            str(frequency) in stated and _measure(stated[str(frequency)])
+            for frequency in qc.LINE_FREQUENCIES
+        ):
+            raise DecisionsError("format")
+    metrics = document["metrics"]
+    channels, samples = metrics.get("channels"), metrics.get("samples", MISSING_METRIC)
+    if not (
+        isinstance(channels, Mapping) and _measure(channels.get("percentGood", MISSING_METRIC))
+    ):
+        raise DecisionsError("format")
+    if samples is not None and not (
+        isinstance(samples, Mapping) and _measure(samples.get("percentGood", MISSING_METRIC))
+    ):
+        raise DecisionsError("format")
+
+
+# What a metric that is not there reads as (``_measure`` refuses it).
+MISSING_METRIC = object()
+
+
+def _measure(value: Any) -> bool:
+    """A measurement as the floor records it (``determinism.rounded``): null, or a finite number."""
+    if value is None:
+        return True
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def text(document: Mapping[str, Any]) -> str:
