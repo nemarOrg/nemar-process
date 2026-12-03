@@ -1,31 +1,31 @@
-"""What nemar-ica's data gate ruled out, for the agent that plans what to do with it (nemar-process#145).
+"""What nemar-ica's data gate ruled out and what it warned of, for the step that plans what to do next
+(nemarOrg/nemar-process#145).
 
-The gate (``pipeline.eligibility``, the pre-check ``ica_eligibility``) skips a recording that has too
-few frames for its rank (``insufficient_data``: K = frames / rank² under
-``steps.MIN_FRAMES_PER_SQUARED_RANK``) or whose line noise the floor left in (``line_noise_not_removed``).
-Neither is a failure: running the recording again gives the same answer. A recording with too few
-frames may still be decomposed by concatenating several floor-cleaned recordings (#145); one whose line
-was left in may not, because concatenating does not remove its line.
+The gate (``pipeline.eligibility``, the pre-check ``ica_eligibility``) skips a recording whose rank is
+under ``steps.MIN_RANK`` (``rank_too_low``) or that has too few frames for its rank
+(``insufficient_data``: K = frames / rank² under ``steps.MIN_FRAMES_PER_SQUARED_RANK``). Neither is a
+failure: running the recording again gives the same answer. Only ``insufficient_data`` may be helped
+by concatenating several floor-cleaned recordings (#145); more frames do not raise a rank.
 
-``outcome`` is the run's end when the gate ruled out everything it could try (no recording succeeded,
-and every recording not skipped for its format was gated):
+``outcome`` is ``ica_data_gated`` (exit 17) when no recording succeeded and the gate ruled out every
+recording not skipped for its format. Any other mix (a recording that failed, or was skipped for
+another reason, beside gated ones) keeps its exit (4 when none succeeded), and so does a run with one
+success (0).
 
-* ``ica_needs_concatenation`` (exit 17) when at least one of them is ``insufficient_data``: the
-  dataset is for the concatenation agent, which reads the gate document;
-* ``ica_line_noise_not_removed`` (exit 18) when every one is ``line_noise_not_removed``: concatenation
-  does not help, so the dataset is not for that agent.
-
-Any other mix (a recording that failed, or was skipped for another reason, beside gated ones) keeps
-its exit (4 when none succeeded), and so does a run with one success (0).
+A recording whose line noise the floor left in (Zapline-plus does not run under 8 s) is not gated (the
+owner's ruling of 2026-12-02): it is decomposed and its record warns ``line_noise_beyond_floor``
+(``pipeline.line_noise_warning``), which this document and the dataset record count.
 
 ``render`` writes ``desc-nemarica_datagate.json`` at the root of the product on every run (a
-``DatasetDocument``, rebuilt by ``aggregate`` from the merged rows): canonical JSON, format word
-``nemar.ica-data-gate.v1``, read from the recordings table's rows and the run's stored floor, never by
-running anything again. ``summary`` is what the dataset record says of it (``extensions.nemar.data_gate``).
+``DatasetDocument``, rebuilt by ``aggregate`` from the merged product): canonical JSON, format word
+``nemar.ica-data-gate.v1``, read from the recordings table's rows, the recordings' records and the run's
+stored floor, never by running anything again. ``summary`` is what the dataset record says of it
+(``extensions.nemar.data_gate``).
 """
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -36,7 +36,7 @@ from nemar_process.common.determinism import canonical_json
 from nemar_process.common.errors import (
     ICA_INELIGIBLE,
     INSUFFICIENT_DATA,
-    LINE_NOISE_NOT_REMOVED,
+    RANK_TOO_LOW,
     UNSUPPORTED_FORMAT,
 )
 from nemar_process.common.recipe import DatasetDocument, Recipe, RunContext
@@ -44,10 +44,13 @@ from nemar_process.nemar_ica import floor_source, options, steps
 
 FORMAT = "nemar.ica-data-gate.v1"
 SUFFIX = "datagate"
-GATED_DETAILS = (INSUFFICIENT_DATA, LINE_NOISE_NOT_REMOVED)
-NEEDS_CONCATENATION = "ica_needs_concatenation"
-LINE_NOISE_LEFT = "ica_line_noise_not_removed"
-OUTCOMES = (NEEDS_CONCATENATION, LINE_NOISE_LEFT)
+LABEL = naming.label(steps.RECIPE_ID)
+GATED_DETAILS = (INSUFFICIENT_DATA, RANK_TOO_LOW)
+# the one detail concatenating recordings can help: more frames raise K, never a rank
+CONCATENATION_HELPS = (INSUFFICIENT_DATA,)
+DATA_GATED = "ica_data_gated"
+OUTCOMES = (DATA_GATED,)
+WARNINGS = (steps.LINE_NOISE_BEYOND_FLOOR,)
 # Onton and Makeig's ideal, beside the gate's minimum (the owner's ruling of 2026-12-01)
 IDEAL_FRAMES_PER_SQUARED_RANK = 30.0
 
@@ -61,16 +64,26 @@ def outcome(rows: Sequence[Mapping[str, Any]]) -> str | None:
     tried = [row for row in rows if row.get("code") != UNSUPPORTED_FORMAT]
     if not tried or any(row.get("status") == "succeeded" for row in rows):
         return None
-    if not all(gated(row) for row in tried):
-        return None
-    if any(row["detail"] == INSUFFICIENT_DATA for row in tried):
-        return NEEDS_CONCATENATION
-    return LINE_NOISE_LEFT
+    return DATA_GATED if all(gated(row) for row in tried) else None
 
 
 def frames_needed(frames: int, rank: int) -> int:
     """The frames a recording of this rank lacks to reach the gate's K, zero when it has them."""
     return max(0, math.ceil(steps.MIN_FRAMES_PER_SQUARED_RANK * rank * rank) - frames)
+
+
+def warnings_of(out: Path, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The warnings of every succeeded recording's record (``extensions.nemar.ica.warnings``), each with
+    the recording's path, in the table's order."""
+    found = []
+    for row in rows:
+        if row.get("status") != "succeeded":
+            continue
+        location = naming.product_path(row["path"], LABEL, "signalJourney", "json")
+        record = json.loads((out / location).read_text(encoding="utf-8"))
+        for warning in record["extensions"]["nemar"]["ica"].get("warnings", []):
+            found.append({"path": row["path"], **warning})
+    return found
 
 
 def _floor_of(stored: floor_source.StoredFloor | None, path: str) -> dict[str, Any] | None:
@@ -100,10 +113,10 @@ def _floor_facts(context: RunContext) -> dict[str, Any] | None:
 
 
 def _pooled(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The ``insufficient_data`` recordings concatenated: their frames, their ranks and the K the
-    whole would reach at the smallest and the largest of them (a concatenation's common rank is at
-    most the smallest, when it keeps the channels good in all)."""
-    pool = [entry for entry in entries if entry["detail"] == INSUFFICIENT_DATA]
+    """The recordings concatenation can help (``insufficient_data``) taken together: their frames, their
+    ranks and the K the whole would reach at the smallest and the largest of them (a concatenation's
+    common rank is at most the smallest, when it keeps the channels good in all)."""
+    pool = [entry for entry in entries if entry["concatenation_helps"]]
     if not pool:
         return None
     frames = sum(entry["frames"] for entry in pool)
@@ -123,34 +136,56 @@ def _pooled(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
     }
 
 
-def document(rows: Sequence[Mapping[str, Any]], context: RunContext) -> dict[str, Any]:
-    """The gate document of a run's rows, in the table's order."""
+def _counts(found: Sequence[Mapping[str, Any]], key: str, words: Sequence[str]) -> dict[str, int]:
+    counts = dict.fromkeys(words, 0)
+    for item in found:
+        counts[item[key]] += 1
+    return counts
+
+
+def _candidate(ended: str | None, details: Sequence[Any]) -> bool:
+    """Whether the dataset is for the concatenation step: it ended gated, and at least one of its
+    recordings has a detail concatenation can help."""
+    return ended is not None and any(detail in CONCATENATION_HELPS for detail in details)
+
+
+def document(rows: Sequence[Mapping[str, Any]], context: RunContext, out: Path) -> dict[str, Any]:
+    """The gate document of a run's product, in the table's order."""
     stored = context.options.get(options.FLOOR_DECISIONS.name)
     entries = []
     for row in rows:
         if not gated(row):
             continue
         frames, rank = int(row["frames"]), int(row["rank"])
+        helps = row["detail"] in CONCATENATION_HELPS
         entries.append(
             {
                 "path": row["path"],
                 "detail": row["detail"],
+                "concatenation_helps": helps,
                 "n_good_channels": row["n_good_channels"],
                 "frames": frames,
                 "rank": rank,
-                "frames_per_squared_rank": row["frames_per_squared_rank"],
-                "frames_needed": frames_needed(frames, rank),
+                "frames_per_squared_rank": row.get("frames_per_squared_rank"),
+                "frames_needed": frames_needed(frames, rank) if helps else None,
                 "floor": _floor_of(stored, row["path"]),
             }
         )
+    ended = outcome(rows)
+    warned = warnings_of(out, rows)
     return {
         "format": FORMAT,
-        "outcome": outcome(rows),
+        "outcome": ended,
+        "concatenation_candidate": _candidate(ended, [e["detail"] for e in entries]),
+        "min_rank": steps.MIN_RANK,
         "min_frames_per_squared_rank": steps.MIN_FRAMES_PER_SQUARED_RANK,
         "ideal_frames_per_squared_rank": IDEAL_FRAMES_PER_SQUARED_RANK,
         "floor": _floor_facts(context),
+        "counts": _counts(entries, "detail", GATED_DETAILS),
         "recordings": entries,
         "pooled": _pooled(entries),
+        "warning_counts": _counts(warned, "warning", WARNINGS),
+        "warnings": warned,
     }
 
 
@@ -161,19 +196,21 @@ def render(
     context: RunContext,
     table_info: Mapping[str, Any],
 ) -> str:
-    return canonical_json(document(rows, context)) + "\n"
+    return canonical_json(document(rows, context, out)) + "\n"
 
 
-def summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """What the dataset record says of the gate (``extensions.nemar.data_gate``)."""
-    counts = dict.fromkeys(GATED_DETAILS, 0)
-    for row in rows:
-        if gated(row):
-            counts[row["detail"]] += 1
+def summary(rows: Sequence[Mapping[str, Any]], out: Path) -> dict[str, Any]:
+    """What the dataset record says of the gate (``extensions.nemar.data_gate``): the outcome, whether
+    the dataset is for the concatenation step, the counts of each gated detail and of each warning, and
+    the document's name."""
+    details = [row["detail"] for row in rows if gated(row)]
+    ended = outcome(rows)
     return {
-        "outcome": outcome(rows),
-        **counts,
-        "document": naming.dataset_path(naming.label(steps.RECIPE_ID), SUFFIX, "json"),
+        "outcome": ended,
+        "concatenation_candidate": _candidate(ended, details),
+        **_counts([{"detail": d} for d in details], "detail", GATED_DETAILS),
+        "warnings": _counts(warnings_of(out, rows), "warning", WARNINGS),
+        "document": naming.dataset_path(LABEL, SUFFIX, "json"),
     }
 
 

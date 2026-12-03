@@ -43,7 +43,7 @@ numbers 10 to 16 are not used here):
     3  no_recordings: no EEG recording was found (the dataset record is still written)
     4  no_recording_succeeded: recordings were found, at least one was not skipped for its format
        (it failed, or was skipped for another reason), and none succeeded (the record is written);
-       not when a recipe's data gate ruled out every such recording (17, 18)
+       not when a recipe's data gate ruled out every such recording (17)
     5  output_unusable: ``--out`` cannot be created or written, or already holds product files, or
        the dataset record cannot be written
     6  dataset_unreadable: ``--dataset-dir`` (or an ``--in``) is missing, not a directory, or cannot
@@ -59,10 +59,9 @@ numbers 10 to 16 are not used here):
        decided before anything is created, so nothing is written, and no other engine is used
     9  time_budget_exhausted: ``--time-budget-s`` left recordings out (skipped, ``time_budget``); the
        dataset record is written, and the dataset is not complete
-   17  ica_needs_concatenation: none succeeded, and the recipe's data gate ruled out every recording
-       not skipped for its format, at least one for too little data (nemar-ica's ``insufficient_data``);
-       the record and ``desc-nemarica_datagate.json`` are written (``nemar_ica/gate.py``)
-   18  ica_line_noise_not_removed: the same, every gated recording ``line_noise_not_removed``
+   17  ica_data_gated: none succeeded, and the recipe's data gate ruled out every recording not
+       skipped for its format (nemar-ica's ``insufficient_data`` and ``rank_too_low``); the record and
+       ``desc-nemarica_datagate.json`` are written (``nemar_ica/gate.py``)
 
 Each recording runs inside one failure boundary: its files are written into a private directory
 under ``--out`` and moved into place only when every file and the record exist, so a failed
@@ -158,11 +157,9 @@ EXIT_ENGINE_UNAVAILABLE = 8
 EXIT_TIME_BUDGET = 9
 # A recipe's data gate ruled out every recording it could try (``Recipe.data_gate``): nemar-ica's
 # ``gate.outcome``. Past the launcher's own 10 to 16, which the entry never uses.
-EXIT_ICA_NEEDS_CONCATENATION = 17
-EXIT_ICA_LINE_NOISE_NOT_REMOVED = 18
+EXIT_ICA_DATA_GATED = 17
 GATED_EXITS = {
-    "ica_needs_concatenation": EXIT_ICA_NEEDS_CONCATENATION,
-    "ica_line_noise_not_removed": EXIT_ICA_LINE_NOISE_NOT_REMOVED,
+    "ica_data_gated": EXIT_ICA_DATA_GATED,
 }
 
 # The clock the time budget reads. A module attribute so that a test sets the time by hand.
@@ -544,7 +541,7 @@ def finalize(
     size, digest = files.size_and_sha256(table_path)
     table_info = {"location": table_path.name, "sha256": digest, "size": size}
     extras = recipe.dataset_extras(context)
-    gate = recipe.data_gate(rows)
+    gate = recipe.data_gate(rows, out)
     if gate is not None:
         if gate["outcome"] is not None and gate["outcome"] not in GATED_EXITS:
             raise RuntimeError("a data gate outcome the command has no exit for")
