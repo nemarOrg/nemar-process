@@ -220,10 +220,12 @@ def run_facts(context: RunContext) -> dict[str, Any]:
     torch allocator that counts as contention (``gpu_contention_mib``).
 
     A merge of product directories (``aggregate``) has no options and ran no recording: it states
-    none of them, and each row of the table still says the device its recording ran on.
+    none of them, and each row of the table still says the device its recording ran on; it states
+    the floor only when every input states the same one (``gate.merge_inputs``).
     """
     if "ica_engine" not in context.options:
-        return {}
+        floor = context.merged.get(gate.MERGED_FLOOR)
+        return {} if floor is None else {"floor": floor}
     settings = Settings.from_options(context.options)
     stored = context.options.get(options.FLOOR_DECISIONS.name)
     return {
@@ -265,6 +267,7 @@ BIDS_RECIPE = Recipe(
     dataset_extras=dataset_extras,
     dataset_documents=(gate.DOCUMENT,),
     data_gate=gate.summary,
+    merge_inputs=gate.merge_inputs,
     checkpoints=steps.CHECKPOINTS,
     bind_options=options.binder("bids"),
     width=parallel.width,

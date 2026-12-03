@@ -91,7 +91,7 @@ import time
 import uuid
 import warnings
 from collections.abc import Generator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -528,10 +528,10 @@ def finalize(
 ) -> tuple[dict[str, Any], int, int, str | None]:
     """Build and write the dataset record from the table in ``out``, and its dataQuality document.
 
-    Returns the record, how many of the recordings in the table were skipped for their format, and
-    how many were left out by the time budget, and the outcome of the recipe's data gate (or None),
-    which with the counts in the record tell the exit code apart (``exit_for``). ``built_by`` is the build of the rows when they were made elsewhere
-    (the aggregate); a run states its own. ``resumed`` is how many ``time_budget`` rows a merge
+    Returns the record, how many of the recordings in the table were skipped for their format, how
+    many were left out by the time budget, and the outcome of the recipe's data gate (or None),
+    which with the counts in the record tell the exit code apart (``exit_for``). ``built_by`` is
+    the build of the rows when they were made elsewhere (the aggregate); a run states its own. ``resumed`` is how many ``time_budget`` rows a merge
     with ``--resume`` replaced (zero when it replaced none); it is None, and the record has no such
     field, for a run and for a merge that was not asked to resume.
     """
@@ -541,14 +541,16 @@ def finalize(
     size, digest = files.size_and_sha256(table_path)
     table_info = {"location": table_path.name, "sha256": digest, "size": size}
     extras = recipe.dataset_extras(context)
+    written = write_dataset_documents(recipe, out, rows, context, table_info)
+    if written:
+        extras = {**extras, "dataset_files": written}
+    # after the dataset documents: a recipe's gate summary may read its own (nemar-ica's gate
+    # document), so what the recordings' records say is read once
     gate = recipe.data_gate(rows, out)
     if gate is not None:
         if gate["outcome"] is not None and gate["outcome"] not in GATED_EXITS:
             raise RuntimeError("a data gate outcome the command has no exit for")
         extras = {**extras, "data_gate": gate}
-    written = write_dataset_documents(recipe, out, rows, context, table_info)
-    if written:
-        extras = {**extras, "dataset_files": written}
     record = records.build_dataset_record(
         recipe,
         rows=rows,
@@ -1490,6 +1492,9 @@ class ProductInput:
     engine: dict[str, Any]
     seeds: dict[str, Any]
     files: dict[str, Path]  # relative path -> where it is; neither the table nor the record
+    # the dataset record's ``extensions.nemar`` and where the input is, for ``Recipe.merge_inputs``
+    nemar: dict[str, Any] = field(default_factory=dict)
+    directory: Path | None = None
 
 
 def read_input(directory: Path, recipe: Recipe, table_name: str, record_name: str) -> ProductInput:
@@ -1529,6 +1534,8 @@ def read_input(directory: Path, recipe: Recipe, table_name: str, record_name: st
             engine=engine,
             seeds=dict(nemar["seeds"]),
             files={},
+            nemar=nemar,
+            directory=directory,
         )
         listed = sorted(directory.rglob("*"))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -1659,6 +1666,20 @@ def copy_file(source: Path, target: Path) -> None:
             shutil.copyfileobj(reader, writer)
 
 
+def merged_facts(recipe: Recipe, inputs: Sequence[ProductInput]) -> dict[str, Any]:
+    """What the recipe carries over from the inputs (``Recipe.merge_inputs``); an input it cannot read
+    that from is ``InputUnusable``, with the reason's word."""
+    try:
+        return recipe.merge_inputs(
+            [(item.nemar, item.directory) for item in inputs if item.directory is not None]
+        )
+    except ValueError as error:
+        word = getattr(error, "reason", None) or type(error).__name__
+        raise InputUnusable(
+            "an input's dataset documents cannot be merged ({})".format(word)
+        ) from error
+
+
 def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     recipe = reading(REGISTRY[args.recipe], args, parser)
     if recipe.input != "bids":
@@ -1737,7 +1758,14 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
     staging = out / PARTIAL / "aggregate"
     try:
         with determinism.pinned_threads():
-            context = RunContext(Path("."), identity, engine, seeds, validator)
+            context = RunContext(
+                Path("."),
+                identity,
+                engine,
+                seeds,
+                validator,
+                merged=merged_facts(recipe, inputs),
+            )
             staging.mkdir(parents=True)
             for relative, source in sorted(targets.items()):
                 copy_file(source, staging / relative)

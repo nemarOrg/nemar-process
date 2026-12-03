@@ -288,6 +288,8 @@ class RunContext:
     # What a recipe whose input is not a dataset directory reads from (the Zarr source of
     # `nemar-floor --input zarr`); None for a run that reads a directory.
     source: Any = None
+    # What a merge (``aggregate``) carries over from its inputs, ``Recipe.merge_inputs``; empty for a run.
+    merged: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -381,6 +383,12 @@ def _no_gate(rows: Sequence[Mapping[str, Any]], out: Path) -> dict[str, Any] | N
     return None
 
 
+def _nothing_merged(
+    inputs: Sequence[tuple[Mapping[str, Any], Path]],
+) -> dict[str, Any]:
+    return {}
+
+
 def _no_record_extras(context: RunContext) -> dict[str, Any]:
     return {}
 
@@ -430,6 +438,9 @@ class Recipe:
       ``extensions.nemar.data_gate``, or None (the default) for a recipe without one. Its ``outcome``
       is None, or a word of ``cli.GATED_EXITS`` that ends the run with that exit in place of 4 (the
       run tried nothing the gate let through: nemar-ica's ``gate.outcome``).
+    * ``merge_inputs``: what ``aggregate`` carries over from its inputs into the merge's context
+      (``RunContext.merged``), given each input's dataset record ``extensions.nemar`` and directory;
+      nothing by default (nemar-ica carries its stored floor's lineage when every input agrees).
     * ``checkpoints``: the coarse stages the recipe reports live progress at (ADR 0134 decision 2),
       each with the steps that belong to it (``check_checkpoints``). Empty: the recipe writes no
       progress file and its jobs report job-level states only. A variant carries the same map.
@@ -458,6 +469,9 @@ class Recipe:
     input: Input = "bids"
     dataset_extras: Callable[[RunContext], dict[str, Any]] = _no_record_extras
     data_gate: Callable[[Sequence[Mapping[str, Any]], Path], dict[str, Any] | None] = _no_gate
+    merge_inputs: Callable[[Sequence[tuple[Mapping[str, Any], Path]]], dict[str, Any]] = (
+        _nothing_merged
+    )
     dataset_documents: tuple[DatasetDocument, ...] = ()
     variants: tuple[Recipe, ...] = ()
     checkpoints: Checkpoints = ()

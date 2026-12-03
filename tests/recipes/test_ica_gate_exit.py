@@ -200,7 +200,7 @@ def test_the_stored_floor_names_the_derivative_each_gated_recording_came_from(cl
     for entry in gate["recordings"]:
         document = documents[entry["path"]]
         assert entry["floor"] == {
-            "decisions_file_sha256": sha,
+            "file_sha256": sha,
             "path": entry["path"],
             "record_content_sha256": document["record"]["content_sha256"],
             "plan_hash": document["plan_hash"],
@@ -213,14 +213,173 @@ def test_the_stored_floor_names_the_derivative_each_gated_recording_came_from(cl
 
 @pytest.mark.parametrize("names", [(SHORT,), (SHORT, LINE)], ids=["gated", "line left in"])
 def test_aggregate_rebuilds_the_gate_and_ends_the_same(cli, tmp_path, names):
+    """One input states its floor (here the floor run in the job), so the merge states it too."""
     ds = dataset(tmp_path / "ds", *names)
-    code, gate, _, _ = run(cli, ds, tmp_path / "out")
+    code, gate, record, _ = run(cli, ds, tmp_path / "out")
     merged = tmp_path / "merged"
     again, _, _ = cli("aggregate", "nemar-ica", "--in", tmp_path / "out", "--out", merged)
     assert again == code
+    assert json.loads((merged / GATE).read_text(encoding="utf-8")) == gate
+    nemar = json.loads((merged / RECORD).read_text(encoding="utf-8"))["extensions"]["nemar"]
+    assert nemar["floor"] == record["floor"]
+    assert nemar["data_gate"] == record["data_gate"]
+
+
+def stored_run(cli, ds: Path, out: Path, floor: Path) -> tuple[int, dict, dict, str]:
+    """nemar-ica on ``ds`` from a real nemar-floor run's decisions file."""
+    code, _, _ = cli("run", "nemar-floor", "--dataset-dir", ds, "--out", floor, *IDENTITY)
+    assert code == 0
+    return run(cli, ds, out, "--floor-decisions", floor / "desc-nemarfloor_decisions.json")
+
+
+def test_aggregate_carries_the_stored_floors_lineage_when_every_input_agrees(cli, tmp_path):
+    """Two inputs, each a part of one dataset run from the same stored floor: the merge states that
+    floor and each gated recording's lineage, as each input's gate document gave it."""
+    whole = dataset(tmp_path / "ds", SHORT, RANK)
+    floor = tmp_path / "floor"
+    code, _, _ = cli("run", "nemar-floor", "--dataset-dir", whole, "--out", floor, *IDENTITY)
+    assert code == 0
+    decisions = floor / "desc-nemarfloor_decisions.json"
+    parts = []
+    for number, name in enumerate((SHORT, RANK)):
+        out = tmp_path / "part{}".format(number)
+        code, _, _ = cli(
+            "run",
+            "nemar-ica",
+            "--dataset-dir",
+            whole,
+            "--out",
+            out,
+            *IDENTITY,
+            "--ica-max-iter",
+            "5",
+            "--floor-decisions",
+            decisions,
+            "--recording",
+            name,
+        )
+        assert code == 17
+        parts.append(json.loads((out / GATE).read_text(encoding="utf-8")))
+    merged = tmp_path / "merged"
+    code, _, _ = cli(
+        "aggregate",
+        "nemar-ica",
+        "--in",
+        tmp_path / "part0",
+        "--in",
+        tmp_path / "part1",
+        "--out",
+        merged,
+    )
+    assert code == 17
     rebuilt = json.loads((merged / GATE).read_text(encoding="utf-8"))
-    # a merge ran no recording and states no floor; everything else is the run's
-    assert rebuilt == {**gate, "floor": None}
+    assert rebuilt["floor"] == parts[0]["floor"] == parts[1]["floor"]
+    assert rebuilt["floor"]["source"] == "stored"
+    lineage = {e["path"]: e["floor"] for part in parts for e in part["recordings"]}
+    assert {e["path"]: e["floor"] for e in rebuilt["recordings"]} == lineage
+    assert all(floor is not None for floor in lineage.values())
+    nemar = json.loads((merged / RECORD).read_text(encoding="utf-8"))["extensions"]["nemar"]
+    assert nemar["floor"] == rebuilt["floor"]
+
+
+def test_aggregate_states_no_floor_when_the_inputs_disagree(cli, tmp_path):
+    """One input from the stored floor, one with the floor run in the job: the merge states no floor,
+    and no gated recording's lineage."""
+    ds = dataset(tmp_path / "ds", SHORT, RANK)
+    code, _, _ = cli(
+        "run", "nemar-floor", "--dataset-dir", ds, "--out", tmp_path / "floor", *IDENTITY
+    )
+    assert code == 0
+    decisions = tmp_path / "floor" / "desc-nemarfloor_decisions.json"
+    for out, extra in (("stored", ["--floor-decisions", decisions]), ("in-job", [])):
+        name = SHORT if out == "stored" else RANK
+        code, _, _ = cli(
+            "run",
+            "nemar-ica",
+            "--dataset-dir",
+            ds,
+            "--out",
+            tmp_path / out,
+            *IDENTITY,
+            "--ica-max-iter",
+            "5",
+            "--recording",
+            name,
+            *extra,
+        )
+        assert code == 17
+    merged = tmp_path / "merged"
+    code, _, _ = cli(
+        "aggregate",
+        "nemar-ica",
+        "--in",
+        tmp_path / "stored",
+        "--in",
+        tmp_path / "in-job",
+        "--out",
+        merged,
+    )
+    assert code == 17
+    rebuilt = json.loads((merged / GATE).read_text(encoding="utf-8"))
+    assert rebuilt["floor"] is None
+    assert [e["floor"] for e in rebuilt["recordings"]] == [None, None]
+    nemar = json.loads((merged / RECORD).read_text(encoding="utf-8"))["extensions"]["nemar"]
+    assert "floor" not in nemar
+
+
+@pytest.mark.parametrize(
+    ("spoil", "word"),
+    [
+        (lambda path: path.unlink(), "record_missing"),
+        (lambda path: path.write_text("{}", encoding="utf-8"), "record_unreadable"),
+    ],
+    ids=["missing", "no warnings"],
+)
+def test_a_merge_whose_record_cannot_be_read_names_why(cli, tmp_path, spoil, word):
+    """A decomposed recording's record that is missing, or holds no warnings, refuses the merge with
+    the gate document's word (exit 1), never a bare KeyError or exit 5, and writes nothing."""
+    run(cli, dataset(tmp_path / "ds", SHORT, LINE), tmp_path / "out")
+    (record,) = (tmp_path / "out").rglob("sub-03_task-x_desc-nemarica_signalJourney.json")
+    spoil(record)
+    code, _, err = cli("aggregate", "nemar-ica", "--in", tmp_path / "out", "--out", tmp_path / "m")
+    assert code == 1
+    assert err.strip().splitlines()[-1] == (
+        "internal_error: DatasetDocumentRefused desc-nemarica_datagate.json {}".format(word)
+    )
+    assert not (tmp_path / "m" / GATE).exists()
+
+
+def test_a_gate_outcome_the_command_has_no_exit_for_is_refused(cli, tmp_path):
+    """``finalize`` refuses an outcome that is not in ``GATED_EXITS`` before the record is written."""
+    import dataclasses
+
+    from nemar_process.common import table
+    from nemar_process.nemar_ica import RECIPE
+    from test_nemar_ica import run_context
+
+    out = tmp_path / "out"
+    run(cli, dataset(tmp_path / "ds", SHORT), out)
+    (out / RECORD).unlink()
+    unknown = dataclasses.replace(
+        RECIPE, data_gate=lambda rows, where: {"outcome": "ica_not_an_exit"}
+    )
+    assert table.read_rows(out / "desc-nemarica_recordings.tsv", RECIPE.columns)
+    with pytest.raises(RuntimeError, match="no exit for"):
+        command.finalize(unknown, out, run_context(), {}, "2026-12-02T00:00:00Z")
+    assert not (out / RECORD).exists()
+
+
+def test_a_time_budget_that_cut_a_gated_dataset_ends_9(cli, tmp_path, monkeypatch):
+    """A real run whose budget left the second recording unstarted: exit 9, never 17, and the gate
+    document says no gated end (the budget row is not gated)."""
+    ticks = iter(range(0, 10_000, 10))
+    monkeypatch.setattr(command, "CLOCK", lambda: next(ticks))
+    code, gate, record, word = run(
+        cli, dataset(tmp_path / "ds", SHORT, SHORTER), tmp_path / "out", "--time-budget-s", "25"
+    )
+    assert (code, word) == (9, "time_budget_exhausted")
+    assert gate["outcome"] is record["data_gate"]["outcome"] is None
+    assert [e["path"] for e in gate["recordings"]] == [SHORT]
 
 
 def test_the_time_budget_outranks_a_gated_end_and_one_success_ends_it():

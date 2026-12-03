@@ -20,7 +20,14 @@ owner's ruling of 2026-12-02): it is decomposed and its record warns ``line_nois
 ``DatasetDocument``, rebuilt by ``aggregate`` from the merged product): canonical JSON, format word
 ``nemar.ica-data-gate.v1``, read from the recordings table's rows, the recordings' records and the run's
 stored floor, never by running anything again. ``summary`` is what the dataset record says of it
-(``extensions.nemar.data_gate``).
+(``extensions.nemar.data_gate``), read back from the document the command has just written, so the
+recordings' records are read once. A record that cannot be read is ``GateRecordUnreadable``, which the
+command reports as ``internal_error: DatasetDocumentRefused desc-nemarica_datagate.json <word>``.
+
+A merge (``aggregate``) runs no recording, so its document states the stored floor's lineage only when
+every input states the same floor (``merge_inputs``): the floor the dataset record names, and each gated
+recording's lineage as its input's gate document gives it. When the inputs disagree, or one states no
+floor, the merge states none (``floor`` null) and each recording's ``floor`` is null.
 """
 
 from __future__ import annotations
@@ -72,16 +79,38 @@ def frames_needed(frames: int, rank: int) -> int:
     return max(0, math.ceil(steps.MIN_FRAMES_PER_SQUARED_RANK * rank * rank) - frames)
 
 
+class GateRecordUnreadable(ValueError):
+    """A succeeded recording's record the gate document cannot read its warnings from: ``reason`` is
+    ``record_missing`` or ``record_unreadable`` (not JSON, or no ``extensions.nemar.ica.warnings``
+    list)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 def warnings_of(out: Path, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The warnings of every succeeded recording's record (``extensions.nemar.ica.warnings``), each with
-    the recording's path, in the table's order."""
+    the recording's path, in the table's order; ``GateRecordUnreadable`` when a record is missing or
+    does not hold them."""
     found = []
     for row in rows:
         if row.get("status") != "succeeded":
             continue
         location = naming.product_path(row["path"], LABEL, "signalJourney", "json")
-        record = json.loads((out / location).read_text(encoding="utf-8"))
-        for warning in record["extensions"]["nemar"]["ica"].get("warnings", []):
+        try:
+            text = (out / location).read_text(encoding="utf-8")
+        except FileNotFoundError as error:
+            raise GateRecordUnreadable("record_missing") from error
+        except (OSError, UnicodeDecodeError) as error:
+            raise GateRecordUnreadable("record_unreadable") from error
+        try:
+            warnings = json.loads(text)["extensions"]["nemar"]["ica"]["warnings"]
+            if not isinstance(warnings, list) or not all(isinstance(w, dict) for w in warnings):
+                raise TypeError("warnings")
+        except (ValueError, KeyError, TypeError) as error:
+            raise GateRecordUnreadable("record_unreadable") from error
+        for warning in warnings:
             found.append({"path": row["path"], **warning})
     return found
 
@@ -98,7 +127,7 @@ def _floor_of(stored: floor_source.StoredFloor | None, path: str) -> dict[str, A
     document = stored.found["recordings"][index]
     record = document.get("record") or {}
     return {
-        "decisions_file_sha256": stored.sha256,
+        "file_sha256": stored.sha256,
         "path": path,
         "record_content_sha256": record.get("content_sha256"),
         "plan_hash": document.get("plan_hash"),
@@ -106,10 +135,34 @@ def _floor_of(stored: floor_source.StoredFloor | None, path: str) -> dict[str, A
 
 
 def _floor_facts(context: RunContext) -> dict[str, Any] | None:
-    if "ica_engine" not in context.options:  # a merge: it ran no recording and states no floor
-        return None
+    if "ica_engine" not in context.options:  # a merge: the floor its inputs agree on, or none
+        return context.merged.get(MERGED_FLOOR)
     stored = context.options.get(options.FLOOR_DECISIONS.name)
     return floor_source.in_job_facts() if stored is None else stored.facts()
+
+
+MERGED_FLOOR = "floor"
+MERGED_LINEAGE = "gate_floors"
+
+
+def merge_inputs(inputs: Sequence[tuple[Mapping[str, Any], Path]]) -> dict[str, Any]:
+    """What a merge carries over: the floor every input's dataset record states
+    (``extensions.nemar.floor``), and each gated recording's lineage from its input's gate document,
+    by path; nothing when the inputs disagree on the floor or one states none."""
+    floors = [nemar.get("floor") for nemar, _ in inputs]
+    if not floors or floors[0] is None or any(floor != floors[0] for floor in floors):
+        return {}
+    lineage: dict[str, Any] = {}
+    for _, directory in inputs:
+        location = directory / naming.dataset_path(LABEL, SUFFIX, "json")
+        try:
+            found = json.loads(location.read_text(encoding="utf-8"))
+            entries = found["recordings"]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise GateRecordUnreadable("gate_document_unreadable") from error
+        for entry in entries:
+            lineage[entry["path"]] = entry["floor"]
+    return {MERGED_FLOOR: floors[0], MERGED_LINEAGE: lineage}
 
 
 def _pooled(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
@@ -168,7 +221,11 @@ def document(rows: Sequence[Mapping[str, Any]], context: RunContext, out: Path) 
                 "rank": rank,
                 "frames_per_squared_rank": row.get("frames_per_squared_rank"),
                 "frames_needed": frames_needed(frames, rank) if helps else None,
-                "floor": _floor_of(stored, row["path"]),
+                "floor": (
+                    _floor_of(stored, row["path"])
+                    if "ica_engine" in context.options
+                    else context.merged.get(MERGED_LINEAGE, {}).get(row["path"])
+                ),
             }
         )
     ended = outcome(rows)
@@ -202,15 +259,15 @@ def render(
 def summary(rows: Sequence[Mapping[str, Any]], out: Path) -> dict[str, Any]:
     """What the dataset record says of the gate (``extensions.nemar.data_gate``): the outcome, whether
     the dataset is for the concatenation step, the counts of each gated detail and of each warning, and
-    the document's name."""
-    details = [row["detail"] for row in rows if gated(row)]
-    ended = outcome(rows)
+    the document's name, read from the document the command wrote just before (``render``)."""
+    location = naming.dataset_path(LABEL, SUFFIX, "json")
+    found = json.loads((out / location).read_text(encoding="utf-8"))
     return {
-        "outcome": ended,
-        "concatenation_candidate": _candidate(ended, details),
-        **_counts([{"detail": d} for d in details], "detail", GATED_DETAILS),
-        "warnings": _counts(warnings_of(out, rows), "warning", WARNINGS),
-        "document": naming.dataset_path(LABEL, SUFFIX, "json"),
+        "outcome": found["outcome"],
+        "concatenation_candidate": found["concatenation_candidate"],
+        **found["counts"],
+        "warnings": found["warning_counts"],
+        "document": location,
     }
 
 
