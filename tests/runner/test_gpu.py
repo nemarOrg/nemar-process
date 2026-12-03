@@ -227,14 +227,14 @@ def test_the_reason_words_are_the_launchers_and_in_the_cards_order():
 # ---- reading what nvidia-smi prints -------------------------------------------------------------------
 
 REAL_GPUS = (
-    "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0\n"
+    "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n"
     "1, GPU-0e4ce7ae-f3ea-4e5c-8c1d-2f6a4a3a0b11, 49152, 18432, 87\n"
 )
 
 
 def test_the_gpu_query_output_is_read_as_nvidia_smi_prints_it():
     first, second = gpu.parse_gpus(REAL_GPUS)
-    assert first == gpu.Reading(0, "GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4", 24576, 312, 0)
+    assert first == gpu.Reading(0, "GPU-00000000-0000-0000-0000-000000000001", 24576, 312, 0)
     assert (second.index, second.total_mb, second.used_mb, second.utilization_pct) == (
         1,
         49152,
@@ -248,22 +248,22 @@ def test_the_gpu_query_output_is_read_as_nvidia_smi_prints_it():
     [
         "",  # no GPU at all
         "\n\n",
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312\n",  # four fields
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0, 7\n",
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, [N/A]\n",
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, [Not Supported], 0\n",
-        "0, MIG-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0\n",
+        "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312\n",  # four fields
+        "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0, 7\n",
+        "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, [N/A]\n",
+        "0, GPU-00000000-0000-0000-0000-000000000001, 24576, [Not Supported], 0\n",
+        "0, MIG-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n",
         "0, GPU-short, 24576, 312, 0\n",
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 0, 0, 0\n",  # no memory at all
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 100, 101, 0\n",  # more used than there is
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 101\n",
-        "-1, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0\n",
-        "01, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0\n",  # the launcher reads no such index
-        "1000, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0\n",
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0\n"
+        "0, GPU-00000000-0000-0000-0000-000000000001, 0, 0, 0\n",  # no memory at all
+        "0, GPU-00000000-0000-0000-0000-000000000001, 100, 101, 0\n",  # more used than there is
+        "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 101\n",
+        "-1, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n",
+        "01, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n",  # the launcher reads no such index
+        "1000, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n",
+        "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n"
         "0, GPU-0e4ce7ae-f3ea-4e5c-8c1d-2f6a4a3a0b11, 24576, 312, 0\n",  # index twice
-        "0, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0\n"
-        "1, GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4, 24576, 312, 0\n",  # identifier twice
+        "0, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n"
+        "1, GPU-00000000-0000-0000-0000-000000000001, 24576, 312, 0\n",  # identifier twice
         "Failed to initialize NVML: Driver/library version mismatch\n",
     ],
 )

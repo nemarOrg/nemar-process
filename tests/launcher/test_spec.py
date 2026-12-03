@@ -443,7 +443,7 @@ def test_every_request_and_document_is_closed(name, document, nested):
 # What the launcher writes since L3 (nemarOrg/nemar-process#40): the device block comes from
 # `Device.record`, the same call `__main__` makes, so the schema is held to the producer's own output.
 CUDA_RECORD = Device(
-    "cuda", "gpu_idle", "GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4", 1, 12288
+    "cuda", "gpu_idle", "GPU-00000000-0000-0000-0000-000000000001", 1, 12288
 ).record()
 CPU_RECORD = Device("cpu", "gpu_busy").record()
 
