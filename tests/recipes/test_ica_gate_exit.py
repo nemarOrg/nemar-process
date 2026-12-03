@@ -392,39 +392,73 @@ def test_the_time_budget_outranks_a_gated_end_and_one_success_ends_it():
     assert command.exit_for(one, 0, gated=gated) == (0, "ok")
 
 
-def _without_a_path(document: dict) -> dict:
-    del document["recordings"][0]["path"]
-    return document
+def _entry(**change):
+    """A spoil that changes the first entry of ``recordings``: a value, or ``...`` to delete it."""
+
+    def spoil(document: dict) -> str:
+        entry = document["recordings"][0]
+        for key, value in change.items():
+            if value is ...:
+                del entry[key]
+            else:
+                entry[key] = value
+        return json.dumps(document)
+
+    return spoil
 
 
-def _recordings_not_a_list(document: dict) -> dict:
-    document["recordings"] = {entry["path"]: entry for entry in document["recordings"]}
-    return document
+def _recordings(value):
+    def spoil(document: dict) -> str:
+        document["recordings"] = value(document["recordings"])
+        return json.dumps(document)
+
+    return spoil
 
 
-@pytest.mark.parametrize(
-    "spoil",
-    [None, _without_a_path, _recordings_not_a_list],
-    ids=["deleted", "entry without path", "recordings not a list"],
-)
+SPOILS = {
+    "deleted": None,
+    "not JSON": lambda document: "{",
+    "recordings not a list": _recordings(lambda entries: {e["path"]: e for e in entries}),
+    "recordings an empty object": _recordings(lambda entries: {}),
+    "entry without path": _entry(path=...),
+    "path null": _entry(path=None),
+    "path a number": _entry(path=5),
+    "entry without floor": _entry(floor=...),
+    "floor a string": _entry(floor="x"),
+}
+
+
+@pytest.mark.parametrize("spoil", list(SPOILS.values()), ids=list(SPOILS))
 def test_a_merge_whose_gate_document_cannot_be_read_is_refused_and_writes_nothing(
     cli, tmp_path, spoil
 ):
-    """An input's gate document that is gone, or parses but is not the document (an entry with no
-    ``path``, a ``recordings`` that is not a list), refuses the input when the floor would be carried
-    (exit 6, ``gate_document_unreadable``), never a bare KeyError or TypeError (exit 1), and leaves
-    ``--out`` untouched, as every other refused input does."""
-    code, gate, record, _ = run(cli, dataset(tmp_path / "ds", SHORT), tmp_path / "out")
-    assert code == 17
-    assert record["floor"] is not None  # the floor is carried, so the gate document is read
-    document = tmp_path / "out" / GATE
+    """An input's gate document that is gone, is not JSON, or parses but is not the document (a
+    ``recordings`` that is not a list, an entry with no ``path`` or ``floor``, a ``path`` that is not a
+    string, a ``floor`` that is neither null nor an object) refuses that input, by its number, when the
+    floor would be carried (exit 6, ``gate_document_unreadable``), never a bare KeyError or TypeError
+    (exit 1), and leaves ``--out`` untouched, like the refusals of an input's table, record or build.
+    Two inputs that agree on the floor (run in the job); the second one's document is spoiled."""
+    ds = dataset(tmp_path / "ds", SHORT, SHORTER)
+    parts = []
+    for number, name in enumerate((SHORT, SHORTER)):
+        part = tmp_path / "part{}".format(number)
+        code, gate, record, _ = run(cli, ds, part, "--recording", name)
+        assert code == 17
+        assert record["floor"] is not None  # the floor is carried, so the gate document is read
+        parts.append((part, gate))
+    part, gate = parts[1]
+    document = part / GATE
     if spoil is None:
         document.unlink()
     else:
-        document.write_text(json.dumps(spoil(gate)), encoding="utf-8")
+        document.write_text(spoil(gate), encoding="utf-8")
     out = tmp_path / "m"
-    code, stdout, err = cli("aggregate", "nemar-ica", "--in", tmp_path / "out", "--out", out)
+    code, stdout, err = cli(
+        "aggregate", "nemar-ica", "--in", parts[0][0], "--in", part, "--out", out
+    )
     assert code == 6
-    assert "gate_document_unreadable" in err
+    assert err.strip().splitlines()[-1] == (
+        "input 2's dataset documents cannot be merged (gate_document_unreadable)"
+    )
     assert stdout == ""
     assert not out.exists()
