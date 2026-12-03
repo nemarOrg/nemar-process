@@ -390,3 +390,41 @@ def test_the_time_budget_outranks_a_gated_end_and_one_success_ends_it():
     assert command.exit_for(nothing, 2, gated=gated)[0] == 7
     one = {"discovered": 2, "succeeded": 1, "failed": 0, "skipped": 1}
     assert command.exit_for(one, 0, gated=gated) == (0, "ok")
+
+
+def _without_a_path(document: dict) -> dict:
+    del document["recordings"][0]["path"]
+    return document
+
+
+def _recordings_not_a_list(document: dict) -> dict:
+    document["recordings"] = {entry["path"]: entry for entry in document["recordings"]}
+    return document
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [None, _without_a_path, _recordings_not_a_list],
+    ids=["deleted", "entry without path", "recordings not a list"],
+)
+def test_a_merge_whose_gate_document_cannot_be_read_is_refused_and_writes_nothing(
+    cli, tmp_path, spoil
+):
+    """An input's gate document that is gone, or parses but is not the document (an entry with no
+    ``path``, a ``recordings`` that is not a list), refuses the input when the floor would be carried
+    (exit 6, ``gate_document_unreadable``), never a bare KeyError or TypeError (exit 1), and leaves
+    ``--out`` untouched, as every other refused input does."""
+    code, gate, record, _ = run(cli, dataset(tmp_path / "ds", SHORT), tmp_path / "out")
+    assert code == 17
+    assert record["floor"] is not None  # the floor is carried, so the gate document is read
+    document = tmp_path / "out" / GATE
+    if spoil is None:
+        document.unlink()
+    else:
+        document.write_text(json.dumps(spoil(gate)), encoding="utf-8")
+    out = tmp_path / "m"
+    code, stdout, err = cli("aggregate", "nemar-ica", "--in", tmp_path / "out", "--out", out)
+    assert code == 6
+    assert "gate_document_unreadable" in err
+    assert stdout == ""
+    assert not out.exists()
