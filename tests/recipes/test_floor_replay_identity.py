@@ -516,3 +516,40 @@ def test_rules_the_replay_did_not_apply_are_refused(fixture_run):
     document["rules"].append("a_rule_no_step_applies")
     refused = _refused(fixture_run, document)
     assert (refused.step, refused.detail) == ("plan", "rules")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(
+            lambda d: d["filters"]["lineNoise"]["beforeDb"].update({"50": "x"}), id="excess text"
+        ),
+        pytest.param(lambda d: d["metrics"].update(channels={"x": 1}), id="metrics channels"),
+    ],
+)
+def test_measurements_that_are_not_numbers_end_the_recording_with_a_word(fixture_run, change):
+    """Through nemar-ica's stored floor: a resigned document whose measurements are not numbers is
+    refused as the document's (``record_mismatch``), never raised from inside the replay."""
+    import hashlib
+
+    from nemar_process.common.errors import FLOOR_REFUSED
+    from nemar_process.nemar_ica import floor_source
+
+    document = _changed(fixture_run)
+    change(document)
+    texts = {role: text.encode("utf-8") for role, text in decisions.rendered(document).items()}
+    document["files"] = [
+        {
+            **entry,
+            "size": len(texts[entry["role"]]),
+            "sha256": hashlib.sha256(texts[entry["role"]]).hexdigest(),
+        }
+        for entry in document["files"]
+    ]
+    with pytest.raises(RecordingError) as caught:
+        floor_source.replayed(fixture_run.load(), document)
+    assert (caught.value.code, caught.value.step, caught.value.detail) == (
+        FLOOR_REFUSED,
+        floor_source.STEP,
+        floor_source.RECORD_MISMATCH,
+    )

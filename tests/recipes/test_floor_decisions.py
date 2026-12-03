@@ -673,6 +673,34 @@ def test_a_file_the_record_places_outside_the_product_is_refused(two_runs, tmp_p
             lambda r: r["extensions"]["nemar"]["mask_grid"].update(n_samples="9"),
             id="n_samples text",
         ),
+        pytest.param(
+            lambda r: r["extensions"]["nemar"].update(skipped_steps=[{}]), id="skip empty"
+        ),
+        pytest.param(
+            lambda r: r["extensions"]["nemar"].update(skipped_steps=[5]), id="skip a number"
+        ),
+        pytest.param(
+            lambda r: r["extensions"]["nemar"].update(skipped_steps=["x"]), id="skip text"
+        ),
+        pytest.param(
+            lambda r: r["extensions"]["nemar"].update(
+                skipped_steps=[{"function": "f", "reason": "r"}]
+            ),
+            id="skip without step_id",
+        ),
+        pytest.param(
+            lambda r: r["extensions"]["nemar"].update(
+                skipped_steps=[{"step_id": 1, "function": "f", "reason": "r"}]
+            ),
+            id="skip step_id not text",
+        ),
+        pytest.param(
+            lambda r: r["processingSteps"][0].update(parameters=[1]), id="parameters not a mapping"
+        ),
+        pytest.param(
+            lambda r: r["processingSteps"][0].update(qualityMetrics="x"),
+            id="qualityMetrics not a mapping",
+        ),
     ],
 )
 def test_a_record_whose_fields_are_not_in_their_shape_is_refused_as_its_format(
@@ -685,3 +713,62 @@ def test_a_record_whose_fields_are_not_in_their_shape_is_refused_as_its_format(
     change(record)
     record_path.write_text(json.dumps(record), encoding="utf-8")
     assert _reason(copy, one) == "record_format"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda row: row.update(nemar_reason=["x"]), id="a cell that is a list"),
+        pytest.param(lambda row: row.update(name=7), id="a cell that is a number"),
+        pytest.param(lambda row: row.update(extra="x"), id="a column too many"),
+    ],
+)
+def test_a_channel_row_that_is_not_the_tables_is_refused(two_runs, change):
+    """Rendered as text, a list or a number would give the same digest as its text: held first."""
+    document = json.loads(two_runs[0].document_bytes)
+    change(document["channels"][0])
+    with pytest.raises(decisions.DecisionsError) as caught:
+        resigned(document)
+    assert caught.value.reason == "format"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(
+            lambda d: d["filters"]["lineNoise"]["beforeDb"].update({"50": "x"}), id="text"
+        ),
+        pytest.param(lambda d: d["filters"]["lineNoise"]["afterDb"].update({"60": [1]}), id="list"),
+        pytest.param(
+            lambda d: d["filters"]["lineNoise"]["beforeDb"].update({"60": True}), id="bool"
+        ),
+        pytest.param(lambda d: d.update(metrics={"x": 1}), id="metrics without channels"),
+        pytest.param(lambda d: d["metrics"]["channels"].update(percentGood="x"), id="percent text"),
+        pytest.param(lambda d: d["metrics"]["channels"].pop("percentGood"), id="percent missing"),
+        pytest.param(lambda d: d["metrics"].update(samples=[]), id="samples a list"),
+        pytest.param(lambda d: d["metrics"].pop("samples"), id="samples missing"),
+        pytest.param(lambda d: d["metrics"]["samples"].update(percentGood="1"), id="samples text"),
+    ],
+)
+def test_measurements_replay_reads_that_are_not_numbers_are_refused(two_runs, change):
+    document = json.loads(two_runs[0].document_bytes)
+    change(document)
+    with pytest.raises(decisions.DecisionsError) as caught:
+        resigned(document)
+    assert caught.value.reason == "format"
+
+
+def test_a_file_that_is_a_directory_is_missing(two_runs, tmp_path):
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "qc.json")
+    (copy / location).unlink()
+    (copy / location).mkdir()
+    assert _reason(copy, one) == "file_missing"
+
+
+def test_a_failed_row_without_a_path_is_refused_as_its_recording():
+    row = {key: value for key, value in FAILED_ROW.items() if key != "path"}
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.from_row(row)
+    assert caught.value.reason == "recording_format"
