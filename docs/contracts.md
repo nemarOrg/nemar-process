@@ -49,7 +49,7 @@ An advisory CI job, `nemar-cli-latest` (in `nemar-cli-drift.yml`, which starts o
 
 The pinned commit must stay reachable from a branch or tag of nemar-cli.
 It is a commit of nemar-cli's epic branch for the compute program, which merged into nemar-cli's `dev` (nemarOrg/nemar-cli#2063) without squashing, so the commit is reachable from `dev`.
-When the schema lands on nemar-cli `dev`, bump the pin to the commit of `dev` that holds it, so the pin names a commit on the integration branch.
+The schema on nemar-cli `dev` is byte for byte the copy at the pinned commit, so the pin needs no move until the schema changes; that change moves it to the commit of `dev` that holds the new schema.
 
 ## Bumping the pin
 
