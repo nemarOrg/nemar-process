@@ -1668,15 +1668,21 @@ def copy_file(source: Path, target: Path) -> None:
 
 def merged_facts(recipe: Recipe, inputs: Sequence[ProductInput]) -> dict[str, Any]:
     """What the recipe carries over from the inputs (``Recipe.merge_inputs``); an input it cannot read
-    that from is ``InputUnusable``, with the reason's word."""
+    that from is ``InputUnusable``, with the reason's word and, when the error names one (its
+    ``position`` in what the recipe was given), the input's number."""
+    given = [
+        (number, item.nemar, item.directory)
+        for number, item in enumerate(inputs, start=1)
+        if item.directory is not None
+    ]
     try:
-        return recipe.merge_inputs(
-            [(item.nemar, item.directory) for item in inputs if item.directory is not None]
-        )
+        return recipe.merge_inputs([(nemar, directory) for _, nemar, directory in given])
     except ValueError as error:
         word = getattr(error, "reason", None) or type(error).__name__
+        position = getattr(error, "position", None)
+        which = "an input's" if position is None else "input {}'s".format(given[position][0])
         raise InputUnusable(
-            "an input's dataset documents cannot be merged ({})".format(word)
+            "{} dataset documents cannot be merged ({})".format(which, word)
         ) from error
 
 

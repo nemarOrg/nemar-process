@@ -22,7 +22,9 @@ owner's ruling of 2026-12-02): it is decomposed and its record warns ``line_nois
 stored floor, never by running anything again. ``summary`` is what the dataset record says of it
 (``extensions.nemar.data_gate``), read back from the document the command has just written, so the
 recordings' records are read once. A record that cannot be read is ``GateRecordUnreadable``, which the
-command reports as ``internal_error: DatasetDocumentRefused desc-nemarica_datagate.json <word>``.
+command reports as ``internal_error: DatasetDocumentRefused desc-nemarica_datagate.json <word>``; an
+input's gate document a merge cannot read (``merge_inputs``) is ``GateRecordUnreadable`` with the word
+``gate_document_unreadable`` and the input's position, which ``aggregate`` refuses as unusable (exit 6).
 
 A merge (``aggregate``) runs no recording, so its document states the stored floor's lineage only when
 every input states the same floor (``merge_inputs``): the floor the dataset record names, and each gated
@@ -82,11 +84,14 @@ def frames_needed(frames: int, rank: int) -> int:
 class GateRecordUnreadable(ValueError):
     """A succeeded recording's record the gate document cannot read its warnings from: ``reason`` is
     ``record_missing`` or ``record_unreadable`` (not JSON, or no ``extensions.nemar.ica.warnings``
-    list)."""
+    list). Or, from ``merge_inputs``, an input's gate document a merge cannot read: ``reason`` is
+    ``gate_document_unreadable`` and ``position`` the input's place (from 0) in what the merge was
+    given, which ``aggregate`` refuses as unusable (exit 6)."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, position: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.position = position
 
 
 def warnings_of(out: Path, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -153,7 +158,7 @@ def merge_inputs(inputs: Sequence[tuple[Mapping[str, Any], Path]]) -> dict[str, 
     if not floors or floors[0] is None or any(floor != floors[0] for floor in floors):
         return {}
     lineage: dict[str, Any] = {}
-    for _, directory in inputs:
+    for position, (_, directory) in enumerate(inputs):
         location = directory / naming.dataset_path(LABEL, SUFFIX, "json")
         # the whole document is read inside the refusal: an entry with no ``path`` or ``floor``, a
         # ``path`` that is not a string, a ``floor`` that is neither null nor an object, or a
@@ -168,7 +173,7 @@ def merge_inputs(inputs: Sequence[tuple[Mapping[str, Any], Path]]) -> dict[str, 
             if not all(floor is None or isinstance(floor, dict) for floor in read.values()):
                 raise TypeError("floor")
         except (OSError, ValueError, KeyError, TypeError) as error:
-            raise GateRecordUnreadable("gate_document_unreadable") from error
+            raise GateRecordUnreadable("gate_document_unreadable", position) from error
         lineage.update(read)
     return {MERGED_FLOOR: floors[0], MERGED_LINEAGE: lineage}
 
