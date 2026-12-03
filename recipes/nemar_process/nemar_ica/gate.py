@@ -155,7 +155,8 @@ def merge_inputs(inputs: Sequence[tuple[Mapping[str, Any], Path]]) -> dict[str, 
     lineage: dict[str, Any] = {}
     for _, directory in inputs:
         location = directory / naming.dataset_path(LABEL, SUFFIX, "json")
-        # the whole document is read inside the refusal: an entry with no ``path`` or ``floor``, or a
+        # the whole document is read inside the refusal: an entry with no ``path`` or ``floor``, a
+        # ``path`` that is not a string, a ``floor`` that is neither null nor an object, or a
         # ``recordings`` that is not a list, is as unreadable as a missing file
         try:
             entries = json.loads(location.read_text(encoding="utf-8"))["recordings"]
@@ -164,6 +165,8 @@ def merge_inputs(inputs: Sequence[tuple[Mapping[str, Any], Path]]) -> dict[str, 
             read = {entry["path"]: entry["floor"] for entry in entries}
             if not all(isinstance(path, str) for path in read):
                 raise TypeError("path")
+            if not all(floor is None or isinstance(floor, dict) for floor in read.values()):
+                raise TypeError("floor")
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise GateRecordUnreadable("gate_document_unreadable") from error
         lineage.update(read)
