@@ -595,8 +595,8 @@ It compares the samples byte for byte, every header field, the keep vectors, the
 ## The fixture
 
 `tests/fixtures/eeg/` holds one real recording and its sidecars (see its README for the source, the license and the checksums).
-Observed on the reference machine (macOS arm64): no flat channel, bad channels `O1` and `T6`, 40 bad segments, 49.4043 percent good samples, 90.4762 percent good channels, a drift kernel of 1,005 samples, line noise 0.072 dB at 50 Hz and 7.480 dB at 60 Hz.
-The window step removes about half of the samples at eegprep's defaults on this recording; the floor annotates only, so nothing is lost.
+Observed on the reference machine (macOS arm64) at `nemar-floor` `1.0.0-b3` (the golden files in `tests/recipes/golden/nemar-floor-1.0.0-b3/`, and the metrics of the same run): no flat channel, no bad channel (RANSAC removes none once Zapline-plus has taken out the 60 Hz line), 40 bad segments (32,548 of 56,400 samples), 42.2908 percent good samples, 100 percent good channels (21 of 21), a drift kernel of 1,005 samples, line noise 0.072 dB at 50 Hz and 7.480 dB at 60 Hz before Zapline-plus and 0.128 dB and 0.835 dB after it.
+The window step removes more than half of the samples at eegprep's defaults on this recording; the floor annotates only, so nothing is lost.
 
 ## `nemar-floor --input zarr`: the floor on the Zarr serving copy
 
