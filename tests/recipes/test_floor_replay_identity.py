@@ -518,6 +518,21 @@ def test_rules_the_replay_did_not_apply_are_refused(fixture_run):
     assert (refused.step, refused.detail) == ("plan", "rules")
 
 
+def test_the_window_rule_is_a_predicate_and_its_skip_is_recorded_apart():
+    from nemar_process.common import plan as plans
+    from nemar_process.nemar_floor import pipeline
+
+    assert pipeline.windows_skip(steps.SHORT_RECORDING_S - 0.5) == "too_short"
+    assert pipeline.windows_skip(steps.SHORT_RECORDING_S) is None
+    recipe = plans.Plan("r", "1")
+    pipeline.windows_skip(1.0)
+    assert recipe.skipped == []
+    pipeline.windows_skipped(recipe, "too_short")
+    assert recipe.skipped == [
+        {"step_id": "bad_windows", "function": steps.WINDOWS_FUNCTION, "reason": "too_short"}
+    ]
+
+
 @pytest.mark.parametrize(
     "change",
     [

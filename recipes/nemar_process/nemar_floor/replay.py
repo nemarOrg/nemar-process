@@ -138,8 +138,9 @@ def replay(
     """The floor's result on ``loaded`` rebuilt from its decisions. Consumes ``loaded.eeg``.
 
     The steps are ``pipeline.process``'s own functions (``open_recording``, ``flatline``, ``drift``,
-    ``apply_stored``, ``bad_channels``, ``judged``, ``windows_skip``, ``windows_step``, ``qc_step``,
-    ``filters_of``), each given what the floor decided in place of what it measured. ``recipe_id``
+    ``measure_step``, ``line_noise_skip``, ``line_noise_skipped``, ``apply_stored``, ``measured``,
+    ``bad_channels``, ``judged``, ``windows_skip``, ``windows_skipped``, ``windows_step``,
+    ``qc_step``, ``filters_of``), each given what the floor decided in place of what it measured. ``recipe_id``
     and ``recipe_version`` are ``process``'s and name the plan (a recipe that starts from the floor
     names it as its own); its floor part, named as the decisions' recipe, must hash to the decisions'
     plan hash (``Plan.hash_as``).
@@ -234,7 +235,9 @@ def replay(
     # 8 bad windows: the stored mask, on the grid the floor read
     sample_mask: np.ndarray | None = None
     windows = document["bad_windows"]
-    if pipeline.windows_skip(recipe, opened.duration):
+    window_skip = pipeline.windows_skip(opened.duration)
+    if window_skip is not None:
+        pipeline.windows_skipped(recipe, window_skip)
         if windows is not None:
             raise ReplayMismatch("bad_windows", "sample_mask")
     else:
