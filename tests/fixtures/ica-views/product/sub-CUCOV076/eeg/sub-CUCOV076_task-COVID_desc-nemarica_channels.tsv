@@ -7,14 +7,14 @@ C3	EEG	good	n/a	n/a
 C4	EEG	good	n/a	n/a
 P3	EEG	good	n/a	n/a
 P4	EEG	good	n/a	n/a
-O1	EEG	bad	low correlation with RANSAC estimate or high noise	ransac_correlation_or_noise
+O1	EEG	good	n/a	n/a
 O2	EEG	good	n/a	n/a
 F7	EEG	good	n/a	n/a
 F8	EEG	good	n/a	n/a
 T3	EEG	good	n/a	n/a
 T4	EEG	good	n/a	n/a
 T5	EEG	good	n/a	n/a
-T6	EEG	bad	low correlation with RANSAC estimate or high noise	ransac_correlation_or_noise
+T6	EEG	good	n/a	n/a
 FZ	EEG	good	n/a	n/a
 CZ	EEG	good	n/a	n/a
 PZ	EEG	good	n/a	n/a

@@ -398,19 +398,52 @@ def test_the_import_eegprep_gives_for_the_located_test_has_the_answers_the_guard
     assert qc.located({}) is False
 
 
-def test_the_filter_design_import_the_plan_relies_on_answers_as_pinned():
-    # the second private import of the recipes (plan.py); pinned here with the other one so a new
-    # eegprep that moves or changes them fails by name (sccn/eegprep#536 and #537)
-    from eegprep.plugins.firfilt._filtering import design_eegfiltnew
+def test_the_zapline_plus_defaults_the_floor_records_come_from_where_it_reads_them():
+    """The floor records Zapline-plus's option defaults from the signature of ``run_zapline_plus``, in
+    a module of eegprep's plugin that is not in its exports (``nemar_floor/steps.py``; docs/upstream.md):
+    pinned here with the other private import, so an eegprep that moves the function or changes a
+    default fails by name, before a recorded parameter or the plan hash moves."""
+    import inspect
 
-    coefficients, meta = design_eegfiltnew(250.0, locutoff=49.0, hicutoff=51.0, revfilt=True)
-    assert meta["filtorder"] == 826
-    assert len(coefficients) == 827
-    assert meta["cutoff"] == pytest.approx([49.4994, 50.5006], abs=1e-4)
-    assert meta["df"] == pytest.approx(0.9988, abs=1e-4)
-    _, meta200 = design_eegfiltnew(200.0, locutoff=59.0, hicutoff=61.0, revfilt=True)
-    assert meta200["filtorder"] == 660
-    assert meta200["cutoff"] == [59.5, 60.5]
+    from eegprep.plugins.zapline_plus import clean_data_with_zapline_plus as module
+    from eegprep.plugins.zapline_plus.clean_data_with_zapline_plus import run_zapline_plus
+
+    assert module.__name__ == "eegprep.plugins.zapline_plus.clean_data_with_zapline_plus"
+    assert run_zapline_plus.__module__ == module.__name__
+    defaults = {
+        name: parameter.default
+        for name, parameter in inspect.signature(run_zapline_plus).parameters.items()
+        if parameter.default is not inspect.Parameter.empty
+    }
+    assert defaults == {
+        "noisefreqs": None,
+        "fixedNremove": 1,
+        "minfreq": 17.0,
+        "maxfreq": 99.0,
+        "detectionWinsize": 6.0,
+        "coarseFreqDetectPowerDiff": 4.0,
+        "coarseFreqDetectLowerPowerDiff": 1.76091259055681,
+        "searchIndividualNoise": True,
+        "freqDetectMultFine": 2.0,
+        "maxProportionAboveUpper": 0.005,
+        "maxProportionBelowLower": 0.005,
+        "adaptiveNremove": True,
+        "noiseCompDetectSigma": 3.0,
+        "adaptiveSigma": True,
+        "minsigma": 2.5,
+        "maxsigma": 5.0,
+        "chunkLength": 0,
+        "winSizeCompleteSpectrum": 300,
+        "detailedFreqBoundsUpper": (-0.05, 0.05),
+        "detailedFreqBoundsLower": (-0.4, 0.1),
+        "nkeep": 0,
+        "segmentLength": 1.0,
+        "minChunkLength": 30.0,
+        "prominenceQuantile": 0.95,
+        "saveSpectra": False,
+        # an EEGPrep extension (sccn/eegprep#1061): one more pass where a line is left above it
+        "extra_pass_db": None,
+    }
 
 
 # ---- the assembled body -----------------------------------------------------------------------
@@ -433,6 +466,13 @@ def assembled(**overrides):
         "line_before": {60: None, 50: 1.23456},
         "line_after": {50: 1.0, 60: None},
         "removed_hz": [60, 50],
+        "line_removal": {
+            "noiseFrequenciesHz": [60.01, 50.0],
+            "extraPassDb": 3.0,
+            "excessDbBeforeExtraPass": [7.5, 1.2],
+            "excessDbFinal": [2.1, None],
+            "stages": [],
+        },
         "duration_s": 30.0,
         "srate_hz": 200.0,
     }
@@ -449,6 +489,12 @@ def test_the_floor_metrics_are_the_counts_the_line_noise_and_the_rounded_measure
         "beforeDb": {"50": 1.235, "60": None},
         "afterDb": {"50": 1.0, "60": None},
         "removedHz": [50, 60],
+        "zapline": {
+            "frequenciesHz": [60.01, 50.0],
+            "extraPassDb": 3.0,
+            "excessDbBeforeExtraPass": [7.5, 1.2],
+            "excessDbFinal": [2.1, None],
+        },
     }
     assert metrics["robustAmplitude"] == {
         "unit": "as loaded",
@@ -457,6 +503,10 @@ def test_the_floor_metrics_are_the_counts_the_line_noise_and_the_rounded_measure
     }
     assert metrics["spectrum"]["frequenciesHz"] == list(range(1, 71))
     assert (metrics["durationS"], metrics["samplingRateHz"]) == (30.0, 200.0)
+
+
+def test_a_skipped_line_noise_step_leaves_zaplines_measurements_null():
+    assert assembled(line_removal=None)["lineNoise"]["zapline"] is None
 
 
 def test_a_skipped_window_step_leaves_the_samples_null_and_never_a_hundred_percent():

@@ -101,6 +101,15 @@ def test_the_aggregate_of_two_chunks_is_one_run_of_both(runs, cli):
     assert stripped(out / "desc-nemarfloor_signalJourney.json") == stripped(
         whole / "desc-nemarfloor_signalJourney.json"
     )
+    # the dataset's decisions file is rebuilt from the merged product, never copied from an input,
+    # and is the bytes one run of both writes
+    assert (out / "desc-nemarfloor_decisions.json").read_bytes() == (
+        whole / "desc-nemarfloor_decisions.json"
+    ).read_bytes()
+    for name in ("a", "b"):
+        assert (out / "desc-nemarfloor_decisions.json").read_bytes() != (
+            runs[name] / "desc-nemarfloor_decisions.json"
+        ).read_bytes()
 
 
 def test_every_per_recording_file_is_carried_over_byte_for_byte(runs, cli):
@@ -318,9 +327,13 @@ def test_the_command_line_cannot_give_a_field_that_the_inputs_lack(
     assert not out.exists()
 
 
-def test_the_command_line_can_confirm_a_field_that_the_inputs_have(runs, cli, tmp_path):
-    first = edited(runs["a"], tmp_path / "first", FIELDS["source commit"][2])
-    second = edited(runs["b"], tmp_path / "second", FIELDS["source commit"][2])
+def test_the_command_line_can_confirm_a_field_that_the_inputs_have(multi, cli, tmp_path):
+    # two real runs that carry the commit in every record: an edit of the dataset records alone would
+    # leave the recordings' records on no commit, and the floor's decisions file refuses a recording
+    # whose dataset is not the product's
+    stated = [*IDENTITY, "--source-commit", COMMIT]
+    first = run(cli, multi, tmp_path / "first", CHUNK_A, identity=stated)
+    second = run(cli, multi, tmp_path / "second", CHUNK_B, identity=stated)
     out = tmp_path / "o"
     assert merge(cli, out, first, second, identity=["--source-commit", COMMIT])[0] == 0
     record = json.loads((out / RECORD).read_text(encoding="utf-8"))

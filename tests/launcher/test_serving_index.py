@@ -1,4 +1,4 @@
-"""The serving index the Worker staged (``serving_index`` of ``nemar.launch-spec.v2``, nemar-cli ADR 0141).
+"""The serving index the Worker staged (``serving_index`` of ``nemar.launch-spec.v3``, nemar-cli ADR 0141).
 
 The real launcher, end to end against the stand-in compute routes and the stand-in runtime: it asks the
 serving index route with the job token, downloads the presigned address, checks the size and SHA-256 the
@@ -67,6 +67,11 @@ def test_the_staged_index_is_fetched_with_the_token_checked_and_read_only_at_its
     assert (outputs / "file.state").read_text() == "read-only\n"
     assert (outputs / "dir.state").read_text() == "read-only\n"
     assert "serving index: {} bytes, sha256 verified".format(len(INDEX)) in launch.log
+    # v0.1.5's log order: asking, downloading, verified
+    asking = launch.log.index("serving index: asking")
+    downloading = launch.log.index("serving index: downloading")
+    verified = launch.log.index("serving index: {} bytes".format(len(INDEX)))
+    assert asking < downloading < verified
 
 
 def test_the_directory_is_bound_read_only_after_the_datasets_and_nowhere_else(rig):
@@ -153,9 +158,9 @@ def test_the_token_and_the_address_never_reach_the_launcher_files(rig):
     assert "X-Amz-Signature" not in text
 
 
-def test_the_launcher_reads_version_2_and_refuses_a_member_it_does_not_know(rig):
+def test_the_launcher_reads_version_3_and_refuses_a_member_it_does_not_know(rig):
     schema = spec.load_schema()
-    assert schema["title"] == "nemar.launch-spec.v2"
+    assert schema["title"] == "nemar.launch-spec.v3"
     assert "serving_index_response" in schema["$defs"]
     member = schema["properties"]["serving_index"]
     assert member["properties"]["size"]["maximum"] == 64 * 1024 * 1024

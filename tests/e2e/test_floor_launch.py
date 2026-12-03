@@ -135,6 +135,7 @@ def test_the_job_leaves_the_product_tree_under_work_outputs(floor_launch):
     assert product_names(product) == sorted(
         [
             "desc-nemarfloor_dataquality.json",
+            "desc-nemarfloor_decisions.json",
             "desc-nemarfloor_recordings.tsv",
             "desc-nemarfloor_signalJourney.json",
             base + "badsegments.tsv",
@@ -162,7 +163,8 @@ def test_the_manifest_lists_every_product_file_with_the_sha256_of_the_file_on_di
     listed = {f["path"]: f for f in launch.manifest["files"]}
     on_disk = {name: outputs / name for name in product_names(outputs)}
     assert sorted(listed) == sorted(on_disk)
-    assert len(listed) == 9  # five state files, two records, the table and the QC summary
+    # five state files, two records, the table, the QC summary and the decisions file
+    assert len(listed) == 10
     for name, path in on_disk.items():
         assert listed[name]["sha256"] == sha256(path), name
         assert listed[name]["size"] == path.stat().st_size, name

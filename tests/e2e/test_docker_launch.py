@@ -350,7 +350,7 @@ def test_docker_reads_the_flag_that_names_one_gpu_by_its_identifier(docker_image
             "--rm",
             "--pull=never",
             "--gpus",
-            "device=GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4",
+            "device=GPU-00000000-0000-0000-0000-000000000001",
             docker_image.reference,
             "true",
         ],

@@ -22,7 +22,7 @@ from nemar_launch.codes import DEVICE_REASONS_CPU, Env, Failure
 from nemar_launch.settings import Device, Limits
 from test_runtime_docker import LIMITS, REFERENCE, RUNNER, Engine, parsed_spec, value_after
 
-GPU_ID = "GPU-3a23c669-1f69-c64e-cf85-44e04bf4c3d4"
+GPU_ID = "GPU-00000000-0000-0000-0000-000000000001"
 CUDA = {
     "NEMAR_DEVICE": "cuda",
     "NEMAR_DEVICE_REASON": "gpu_idle",
@@ -102,7 +102,7 @@ MALFORMED = {
     "cuda with no GPU identifier": changed(CUDA, NEMAR_GPU_ID=None),
     "cuda with no GPU index": changed(CUDA, NEMAR_GPU_INDEX=None),
     "cuda with no cap": changed(CUDA, NEMAR_GPU_MEMORY_MB=None),
-    "an identifier too short": changed(CUDA, NEMAR_GPU_ID="GPU-3a23c669"),
+    "an identifier too short": changed(CUDA, NEMAR_GPU_ID="GPU-00000000"),
     "an identifier too long": changed(CUDA, NEMAR_GPU_ID=GPU_ID + "0"),
     "an identifier in lower case letters": changed(CUDA, NEMAR_GPU_ID="gpu" + GPU_ID[3:]),
     "a MIG identifier": changed(CUDA, NEMAR_GPU_ID="MIG-" + GPU_ID[4:]),

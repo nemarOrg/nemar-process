@@ -6,17 +6,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from nemar_process.common import qc
 from nemar_process.common.recipe import (
     INPUT_OPTION,
     Column,
+    DatasetDocument,
     DatasetStep,
     Recipe,
+    RunContext,
     distributions_of,
 )
-from nemar_process.nemar_floor import outputs, steps
+from nemar_process.nemar_floor import decisions, outputs, steps
 
 COLUMNS = (
     Column("path", "text"),
@@ -49,28 +53,56 @@ DISTRIBUTIONS = distributions_of(
 )
 
 
-def steps_with_load(
-    load_function: str,
-    load_parameters: dict[str, Any],
-    embedding: steps.Embedding = steps.FLOOR,
-) -> list[DatasetStep]:
+def decisions_text(
+    recipe: Recipe,
+    directory: Path,
+    rows: Sequence[Mapping[str, Any]],
+    context: RunContext,
+    table_info: Mapping[str, Any],
+) -> str:
+    """The dataset's decisions file (``decisions.for_dataset``) of the product in ``directory``: every
+    row of the table, from the files the run wrote. The same on both inputs."""
+    identity = context.identity
+    return decisions.dataset_text(
+        decisions.for_dataset(
+            directory,
+            recipe.label,
+            rows,
+            recipe={"id": recipe.id, "version": recipe.version},
+            dataset={
+                "id": identity.dataset_id,
+                "version": identity.dataset_version,
+                "source_commit": identity.source_commit,
+            },
+            engine=context.engine,
+            input_kind=recipe.input,
+            table=table_info,
+            image_digest=identity.image_digest,
+        )
+    )
+
+
+# ``desc-nemarfloor_decisions.json``: what a recipe that starts from the floor reads (card P1 of
+# nemarOrg/nemar-process#137; docs/recipes.md, "The floor's decisions and replaying the floor").
+DECISIONS = DatasetDocument(decisions.DATASET_SUFFIX, "json", decisions_text)
+
+
+def steps_with_load(load_function: str, load_parameters: dict[str, Any]) -> list[DatasetStep]:
     """The recipe's steps with their recipe-level parameters: a constant, never read from a recording.
 
     Only the load step differs between the floor on a dataset directory and the floor on a Zarr
     serving copy (``--input zarr``), which passes its own. The bad-channel step is the RANSAC
     branch (the other is ``clean_channels_nolocs``); each recording's record says which ran. A
-    recipe that embeds the floor with another ``embedding`` states its drift step and threshold.
+    recipe that starts from the floor (nemar-ica) states the same steps.
     """
-    drift_function, drift_parameters = steps.drift_step(embedding)
     table = [
         ("load", load_function, load_parameters),
         ("signal_channels", steps.SELECT_FUNCTION, {"channel_types": steps.SIGNAL_CHANNEL_TYPES}),
         ("flatline", steps.FLATLINE_FUNCTION, steps.FLATLINE_CALL),
-        ("drift", drift_function, drift_parameters),
+        ("drift", steps.DRIFT_FUNCTION, steps.DRIFT_CALL),
         ("line_noise_measure", steps.MEASURE_FUNCTION, qc.line_noise_parameters()),
-        ("line_noise_50", steps.BAND_STOP_FUNCTION, steps.band_stop_parameters(50)),
-        ("line_noise_60", steps.BAND_STOP_FUNCTION, steps.band_stop_parameters(60)),
-        ("bad_channels", steps.RANSAC_FUNCTION, steps.ransac_parameters(embedding)),
+        ("line_noise", steps.ZAPLINE_FUNCTION, steps.removal_parameters()),
+        ("bad_channels", steps.RANSAC_FUNCTION, steps.ransac_parameters()),
         ("bad_windows", steps.WINDOWS_FUNCTION, steps.windows_parameters()),
         ("qc", steps.QC_FUNCTION, steps.qc_parameters()),
     ]
@@ -98,4 +130,5 @@ BIDS_RECIPE = Recipe(
     run_recording=outputs.run_recording,
     options=(INPUT_OPTION,),
     checkpoints=steps.CHECKPOINTS,
+    dataset_documents=(DECISIONS,),
 )

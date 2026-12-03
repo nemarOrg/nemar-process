@@ -806,7 +806,7 @@ def test_the_tree_digest_changes_with_any_source_file(tmp_path):
 def test_a_metric_names_exactly_one_producer():
     base = {"value": 1.0, "unit": "%", "description": "d"}
     plugin = {"plugin": {"name": "fx-metrics", "version": "0.1.0"}}
-    recipe = {"recipe": {"name": "nemar-ica", "version": "1.0.0-b2"}}
+    recipe = {"recipe": {"name": "nemar-ica", "version": "1.0.0-b3"}}
     assert contract.quality_metric_errors({**base, **plugin}) == []
     assert contract.quality_metric_errors({**base, **recipe}) == []
     assert contract.quality_metric_errors({**base, **plugin, **recipe}) != []

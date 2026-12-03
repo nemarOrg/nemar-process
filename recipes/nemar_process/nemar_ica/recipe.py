@@ -28,7 +28,17 @@ from nemar_process.common.recipe import (
 from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor import recipe as floor
 from nemar_process.nemar_floor import zarr_recipe
-from nemar_process.nemar_ica import engines, options, outputs, parallel, pipeline, steps, tally
+from nemar_process.nemar_ica import (
+    engines,
+    floor_source,
+    gate,
+    options,
+    outputs,
+    parallel,
+    pipeline,
+    steps,
+    tally,
+)
 from nemar_process.nemar_ica.options import Settings
 
 COLUMNS = (
@@ -45,6 +55,8 @@ COLUMNS = (
     Column("plan_hash", "str"),
     Column("engine", "str"),
     Column("rank", "int"),
+    Column("frames", "int"),
+    Column("frames_per_squared_rank", "float", 4),
     Column("iterations", "int"),
     Column("stop_reason", "str"),
     Column("did_converge", "str"),
@@ -102,13 +114,13 @@ def dataset_steps_with_load(
 ) -> list[DatasetStep]:
     """The recipe's steps with their recipe-level parameters: a constant, never read from a recording.
 
-    The floor's steps (with the input's load step and nemar-ica's high-pass and threshold) and the
-    four of this recipe. The decomposition's
+    The floor's steps (with the input's load step, and the floor's own values) and the four of this
+    recipe. The decomposition's
     settings that a run chooses (the engine, the device, the threads and the iterations) are not
     constants and are stated in the record's ``ica_run``, never here.
     """
     return [
-        *floor.steps_with_load(load_function, load_parameters, pipeline.FLOOR_EMBEDDING),
+        *floor.steps_with_load(load_function, load_parameters),
         DatasetStep(
             "asr", steps.ASR_FUNCTION, pipeline.asr_parameters(), steps.DESCRIPTIONS["asr"]
         ),
@@ -168,6 +180,7 @@ def run_recording(
         loaded,
         profile=steps.INPUT_PROFILES["bids"],
         serving=context.options.get(options.SERVING_INDEX.name),
+        stored=context.options.get(options.FLOOR_DECISIONS.name),
     )
 
 
@@ -188,6 +201,7 @@ def zarr_run_recording(
         loaded,
         profile=steps.INPUT_PROFILES["zarr"],
         nemar_extra=source.recording_extras(recording.path),
+        stored=context.options.get(options.FLOOR_DECISIONS.name),
     )
 
 
@@ -206,12 +220,17 @@ def run_facts(context: RunContext) -> dict[str, Any]:
     torch allocator that counts as contention (``gpu_contention_mib``).
 
     A merge of product directories (``aggregate``) has no options and ran no recording: it states
-    none of them, and each row of the table still says the device its recording ran on.
+    none of them, and each row of the table still says the device its recording ran on; it states
+    the floor only when every input states the same one (``gate.merge_inputs``).
     """
     if "ica_engine" not in context.options:
-        return {}
+        floor = context.merged.get(gate.MERGED_FLOOR)
+        return {} if floor is None else {"floor": floor}
     settings = Settings.from_options(context.options)
+    stored = context.options.get(options.FLOOR_DECISIONS.name)
     return {
+        # where the run's floor came from: the stored floor's file, or the floor run in the job
+        "floor": floor_source.in_job_facts() if stored is None else stored.facts(),
         "devices": tally.devices(),
         "fallbacks": tally.fallbacks(),
         "gpu_contention_mib": device.CONTENTION_MIB,
@@ -246,8 +265,11 @@ BIDS_RECIPE = Recipe(
     options=(INPUT_OPTION, *options.OPTIONS, *options.SERVING_INDEX_OPTIONS),
     preflight=preflight,
     dataset_extras=dataset_extras,
+    dataset_documents=(gate.DOCUMENT,),
+    data_gate=gate.summary,
+    merge_inputs=gate.merge_inputs,
     checkpoints=steps.CHECKPOINTS,
-    bind_options=options.bind,
+    bind_options=options.binder("bids"),
     width=parallel.width,
 )
 """``nemar-ica`` on a dataset directory, with the serving index and the attestation of its commit
@@ -260,8 +282,10 @@ ZARR_RECIPE = replace(
     options=(*options.OPTIONS, *zarr_recipe.OPTIONS),
     input="zarr",
     dataset_extras=zarr_dataset_extras,
+    bind_options=options.binder("zarr"),
 )
 """``nemar-ica --input zarr``: every EEG store of a dataset's Zarr serving copy (EEG resampled to
 250 Hz at most, 16 bit), not the archived recordings, and the records say so. It declares none of the
-serving index's options, so the ``bind_options`` it keeps takes its options as given; its width is
+serving index's options; its ``bind_options`` holds the stored floor (``--floor-decisions``) to the
+Zarr input, and takes the other options as given; its width is
 the same rule on the index's stores (``parallel.py``)."""

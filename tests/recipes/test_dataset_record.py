@@ -36,7 +36,7 @@ def succeeded(i, **changes):
         "n_bad_channels": 2,
         "n_not_assessed": 0,
         "n_bad_segments": 40,
-        "skipped_steps": "line_noise_50:below_threshold,line_noise_60:below_threshold",
+        "skipped_steps": "line_noise:frequency_not_measurable",
         "record_content_sha256": "f" * 64,
     }
     row.update(changes)
@@ -260,13 +260,12 @@ def test_skipped_steps_are_counted_per_step_and_reason_for_succeeded_recordings(
     assert records.skipped_by_step(rows) == {
         "bad_channels": {"too_short": 1},
         "bad_windows": {"too_short": 1},
-        "line_noise_50": {"below_threshold": 2},
-        "line_noise_60": {"below_threshold": 2},
+        "line_noise": {"frequency_not_measurable": 2},
     }
     steps = {s["stepId"]: s for s in mixed[0]["processingSteps"]}
-    assert steps["line_noise_50"]["qualityMetrics"] == {
+    assert steps["line_noise"]["qualityMetrics"] == {
         "recordingsSucceeded": 3,
-        "recordingsWithStepSkipped": {"below_threshold": 2},
+        "recordingsWithStepSkipped": {"frequency_not_measurable": 2},
     }
     assert steps["drift"]["qualityMetrics"]["recordingsWithStepSkipped"] == {}
 
@@ -279,16 +278,16 @@ def test_the_steps_are_a_constant_list_of_the_recipes_steps_not_taken_from_a_rec
         "flatline",
         "drift",
         "line_noise_measure",
-        "line_noise_50",
-        "line_noise_60",
+        "line_noise",
         "bad_channels",
         "bad_windows",
         "qc",
     ]
     assert steps[0]["inputSources"][0]["location"] == "nemar:dataset/on007823@v1.0.0"
     assert steps[3]["parameters"]["transition"] == [0.25, 0.75]
-    assert steps[5]["parameters"]["locutoff"] == 49.0
-    assert steps[6]["parameters"]["hicutoff"] == 61.0
+    assert steps[5]["name"] == "eegprep.zapline_plus"
+    assert (steps[5]["parameters"]["minfreq"], steps[5]["parameters"]["maxfreq"]) == (47.0, 63.0)
+    assert steps[5]["parameters"]["noisefreqs"] is None
     # the same list whatever the rows are
     steps_of_none = [s["stepId"] for s in build([])["processingSteps"]]
     assert steps_of_none == [s["stepId"] for s in steps]

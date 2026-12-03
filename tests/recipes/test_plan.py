@@ -12,7 +12,7 @@ import re
 
 import pytest
 from nemar_process.common import COMMON_VERSION, plan
-from nemar_process.common.determinism import utc_now
+from nemar_process.common.determinism import canonical_json, utc_now
 from recipe_support import PINNED_EEGPREP_TEXT
 
 
@@ -76,15 +76,46 @@ def test_an_integer_parameter_stays_an_integer_and_a_tuple_becomes_a_list():
     step = made.add_step(
         "measure",
         "eegprep.functions.sigprocfunc.spectopo.compute_spectra",
-        {"frequencies_hz": (50.0, 60.0), "threshold_db": 10, "percent": 100.0, "winsize": None},
+        {"frequencies_hz": (50.0, 60.0), "overlap": 0.0, "percent": 100.0, "winsize": None},
         description="Measure line noise",
     )
     assert step.parameters == {
         "frequencies_hz": [50, 60],
-        "threshold_db": 10.0,
+        "overlap": 0,
         "percent": 100,
         "winsize": None,
     }
+
+
+def test_zapline_plus_options_are_typed_as_its_signature_holds_them():
+    """Zapline-plus's integer-valued defaults (``chunkLength`` 0, ``nkeep`` 0) are cast to the table's
+    types, and the two frequency bounds become lists of floats, so the text hashed is stable."""
+    made = plan.Plan("r", "1")
+    step = made.add_step(
+        "line_noise",
+        "eegprep.zapline_plus",
+        {
+            "noisefreqs": None,
+            "chunkLength": 0,
+            "nkeep": 0.0,
+            "minfreq": 47,
+            "detailedFreqBoundsUpper": (-0.05, 0.05),
+            "rules": {"min_duration_s": 8},
+        },
+        description="x",
+    )
+    assert step.parameters == {
+        "noisefreqs": None,
+        "chunkLength": 0.0,
+        "nkeep": 0,
+        "minfreq": 47.0,
+        "detailedFreqBoundsUpper": [-0.05, 0.05],
+        "rules": {"min_duration_s": 8.0},
+    }
+    assert canonical_json(step.parameters) == (
+        '{"chunkLength":0.0,"detailedFreqBoundsUpper":[-0.05,0.05],"minfreq":47.0,'
+        '"nkeep":0,"noisefreqs":null,"rules":{"min_duration_s":8.0}}'
+    )
 
 
 def test_a_parameter_that_is_not_in_the_table_is_refused_so_the_table_stays_complete():
@@ -189,18 +220,6 @@ def test_the_resolved_plan_of_a_record_is_read_from_the_record_alone():
     assert [s["step_id"] for s in resolved["steps"]] == ["flatline", "drift"]
     assert resolved["skipped"] == made.skipped
     assert plan.plan_hash(resolved) == made.hash()
-
-
-def test_the_band_stop_design_eegprep_applied_is_recorded_from_its_own_design():
-    assert plan.recorded_band_stop(200.0, 60) == {
-        "order": 660,
-        "transitionHz": 1.0,
-        "cutoffHz": [59.5, 60.5],
-    }
-    design = plan.recorded_band_stop(250.0, 50)
-    assert design["order"] == 826
-    assert design["transitionHz"] == 0.998789
-    assert design["cutoffHz"] == [49.499395, 50.500605]
 
 
 def test_software_is_eegprep_at_its_version_or_this_layer_at_its_own():

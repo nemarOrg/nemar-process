@@ -28,7 +28,7 @@ SUCCEEDED = {
     "n_bad_channels": 2,
     "n_not_assessed": 0,
     "n_bad_segments": 40,
-    "skipped_steps": "line_noise_50:below_threshold",
+    "skipped_steps": "line_noise:too_short",
     "record_content_sha256": "f" * 64,
 }
 FAILED = {

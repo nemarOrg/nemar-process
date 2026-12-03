@@ -174,17 +174,19 @@ def edf_with_a_wrong_record_count(directory, declared, held, rate=100):
     return target
 
 
-def test_mne_ignores_the_record_count_of_a_header_that_disagrees_with_the_file_size(tmp_path):
-    """The crafted file of the review: one record declared, two held. MNE infers the count from the
-    size of the file, so what it loads is the file's, and so is what the check counts."""
+def test_the_check_counts_the_larger_of_the_declared_and_held_records(tmp_path):
+    """The crafted file of the review: one record declared, two held. eegprep's own EDF reader (since
+    the pin moved past sccn/eegprep's "Read BIDS EDF and BDF without BioSig") loads the records the
+    header declares, where MNE inferred them from the file's size; the check still counts what the file
+    holds, the larger, so the limit stays a bound on what any reader could load."""
     target = edf_with_a_wrong_record_count(tmp_path, declared=1, held=2)
     (recording,) = io.discover(tmp_path)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         loaded = io.load(recording)
-    assert loaded.eeg["data"].shape == (2, 200)  # two records of 100 samples, not one
+    assert loaded.eeg["data"].shape == (2, 100)  # the one record of 100 samples the header declares
     header = headers.read(target, LIMIT)
-    assert header.values == loaded.eeg["data"].size == 2 * 2 * 100
+    assert header.values == 2 * 2 * 100 > loaded.eeg["data"].size
 
 
 def test_a_record_count_that_is_too_small_does_not_get_a_recording_past_the_limit(tmp_path):

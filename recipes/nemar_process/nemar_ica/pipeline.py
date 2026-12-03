@@ -1,14 +1,15 @@
 """``nemar-ica`` on one loaded recording: the floor, ASR, the average reference, the decomposition
 and ICLabel. Every numerical step is an eegprep call, and no file is read or written here.
 
-The chain (docs/recipes.md): the floor's own chain with its parameters (its decisions are this
-record's first steps; the bad channels it found are already removed from its working copy);
+The chain (docs/recipes.md): the floor's own chain with its own parameters, run in the job or, given
+the stored floor's decisions, replayed from them (``floor_source.replayed``: the same steps, what the
+floor measured read from its decisions); its decisions are this record's first steps, and the bad
+channels it found are already removed from its working copy;
 ``clean_asr`` with its state kept and the owner's cutoff of 30, the share of samples it repairs
 measured (``asrBurstFraction``; nothing is cut); ``pop_reref`` to the average;
 ``pop_runica`` with the engine asked for and AMICA's convergence stops (its sample rejection's
-schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy; ``pop_iclabel``. The
-floor runs with nemar-ica's two values in place of its own (``FLOOR_EMBEDDING``: a 0.5 Hz FIR
-high-pass, RANSAC's 0.85). The chain is the same on both inputs, and the record states what the fit
+schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy; ``pop_iclabel``.
+The chain is the same on both inputs, and the record states what the fit
 was given (``decomposition_input``: the steps that shaped it, the channels, the unit and the
 reference, and on the Zarr serving copy the store it was read from). A step that raises ends the
 recording with that step named; a decomposition that comes out degenerate ends it ``ica_degenerate``
@@ -38,7 +39,7 @@ import hashlib
 import json
 import math
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +51,7 @@ from nemar_process.common.determinism import rounded
 from nemar_process.common.errors import (
     ICA_DEGENERATE,
     ICA_INELIGIBLE,
+    INSUFFICIENT_DATA,
     INTERNAL_ERROR,
     RANK_TOO_LOW,
     STEP_FAILED,
@@ -59,21 +61,15 @@ from nemar_process.common.errors import (
 )
 from nemar_process.common.io import Loaded
 from nemar_process.common.params import signature_defaults
+from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor import pipeline as floor
 from nemar_process.nemar_floor import steps as floor_steps
-from nemar_process.nemar_ica import engines, steps, tally
+from nemar_process.nemar_ica import engines, floor_source, steps, tally
 from nemar_process.nemar_ica.options import Settings
 
 if TYPE_CHECKING:
     from nemar_process.common.plan import Plan
     from nemar_process.common.zarr_input import ServingStore
-
-# The floor's values nemar-ica sets in place of the floor's own (steps.py).
-FLOOR_EMBEDDING = floor_steps.Embedding(
-    highpass_hz=steps.HIGHPASS_HZ,
-    corr_threshold=steps.CORR_THRESHOLD,
-    max_broken_time=steps.MAX_BROKEN_TIME,
-)
 
 # The ICLabel network is the packaged file eegprep's classification names as the one that ran
 # (``network``: ``iclabel.onnx``, the full-precision network its native backend runs through onnxruntime,
@@ -119,6 +115,67 @@ class Decomposition:
     positions: dict[str, Any] = field(default_factory=dict)
     sidecar: dict[str, str] = field(default_factory=dict)
     window: dict[str, Any] | None = None
+    # how much data the fit was given for its size (``eligibility``)
+    sufficiency: dict[str, Any] = field(default_factory=dict)
+    # what the record warns of (``line_noise_warning``); empty when nothing
+    warnings: list[dict[str, Any]] = field(default_factory=list)
+
+
+def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, Any]]:
+    """Whether the recording has enough to decompose, before ASR: its rank and what it was judged on.
+
+    Skipped (``ica_ineligible`` at ``ica_eligibility``), with the good channels, the rank, the frames and
+    their ratio as the row's facts, when the rank is under ``steps.MIN_RANK`` (``rank_too_low``: one
+    component or none is not a decomposition) or when the frames over the square of the rank are under
+    ``steps.MIN_FRAMES_PER_SQUARED_RANK`` (``insufficient_data``). Nothing is wrong with either. Whether
+    the floor removed line noise is not a gate (the owner's ruling of 2026-12-02): what it was judged on
+    names why the floor did not (``line_noise_skipped``), and ``line_noise_warning`` reads that.
+    """
+    rank = steps.rank_of(n_good)
+    facts: dict[str, int | float] = {"n_good_channels": n_good, "rank": rank, "frames": frames}
+    if rank < steps.MIN_RANK:
+        raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", RANK_TOO_LOW, facts)
+    ratio = round(steps.frames_per_squared_rank(frames, rank), 4)
+    facts["frames_per_squared_rank"] = ratio
+    if steps.frames_per_squared_rank(frames, rank) < steps.MIN_FRAMES_PER_SQUARED_RANK:
+        raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", INSUFFICIENT_DATA, facts)
+    line_skip = next(
+        (skip["reason"] for skip in plan.skipped if skip["step_id"] == "line_noise"), None
+    )
+    return rank, {
+        "frames": frames,
+        "rank": rank,
+        "frames_per_squared_rank": ratio,
+        "min_frames_per_squared_rank": steps.MIN_FRAMES_PER_SQUARED_RANK,
+        # why the floor did not remove line noise, when it did not (the owner's ruling of 2026-12-01:
+        # a recording under 112 Hz, `frequency_not_measurable`, is decomposed, its line normally
+        # removed by the acquisition's anti-aliasing filter); null when the floor removed it
+        "line_noise_skipped": line_skip,
+    }
+
+
+def line_noise_warning(
+    sufficiency: Mapping[str, Any], result: floor.FloorResult
+) -> dict[str, Any] | None:
+    """The warning ``line_noise_beyond_floor`` when the floor left the recording's line in for a reason
+    of ``steps.LINE_NOISE_BEYOND_FLOOR_SKIPS`` (Zapline-plus does not run under 8 s), read from what the
+    gate was judged on (``eligibility``'s ``line_noise_skipped``, the floor plan's skip), with the line
+    noise the floor measured and left: the excess at 50 and 60 Hz in dB (the floor's
+    ``line_noise_measure``, unchanged after a skipped step) and the line frequency it names. None
+    otherwise."""
+    skipped = sufficiency.get("line_noise_skipped")
+    if skipped not in steps.LINE_NOISE_BEYOND_FLOOR_SKIPS:
+        return None
+    return {
+        "warning": steps.LINE_NOISE_BEYOND_FLOOR,
+        "floor_skip": skipped,
+        "zapline_min_duration_s": floor_steps.ZAPLINE_MIN_DURATION_S,
+        "line_hz": floor_outputs.line_frequency(result),
+        "residual_excess_db": {
+            str(f): None if v is None else rounded(v, 3)
+            for f, v in sorted(result.line_after.items())
+        },
+    }
 
 
 def state_text(document: dict[str, Any]) -> str:
@@ -326,8 +383,8 @@ def decomposition_input(
 
     ``preprocessing`` names, in the order they ran, the steps of the plan that changed the data the fit
     received (the functions of ``steps.PREPROCESSING_FUNCTIONS``: channel selection and removal, the
-    drift high-pass, each line-noise band-stop, ASR, the average reference); their parameters are those
-    steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
+    drift filter, Zapline-plus when it cleaned a noise frequency, ASR, the average reference); their
+    parameters are those steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
     of the recording (on the serving copy, store row order).
 
     On the serving copy the block also names the store (its source path, the channel group read and
@@ -338,7 +395,9 @@ def decomposition_input(
     """
     shaped = []
     for step in plan.steps:
-        if step.function in steps.PREPROCESSING_FUNCTIONS:
+        # Zapline-plus that found no noise frequency ran and left the samples as they were
+        unchanged = step.step_id == "line_noise" and not step.quality.get("noiseFrequenciesHz")
+        if step.function in steps.PREPROCESSING_FUNCTIONS and not unchanged:
             shaped.append({"step": step.step_id, "function": step.function})
     typed = channel_types(result)
     block: dict[str, Any] = {
@@ -632,9 +691,17 @@ def process(
     settings: Settings,
     resolution: device.Resolution,
     path: str | None = None,
+    *,
+    floor_document: Mapping[str, Any] | None = None,
 ) -> Decomposition:
     """Run the recipe on a loaded recording. Consumes ``loaded.eeg``; ``loaded.serving`` names the
     store of a recording of the serving copy (``decomposition_input``).
+
+    ``floor_document`` is the recording's document of the stored floor's decisions
+    (``floor_source.document_for``): the floor is then replayed from it (``floor_source.replayed``),
+    and without one it runs here (``nemar_floor.pipeline.process``), with the floor's own values
+    either way, under this recipe's name. ``floor_plan_hash`` is the floor's part of the plan hashed
+    as ``nemar-floor`` at ``steps.FLOOR_VERSION``: the stored floor's own plan hash.
 
     ``resolution`` is the device the recording starts on (``device.resolve``, then ``tally.begin``).
     With the recording's ``path`` in the run, the run decides right before the fit where it runs
@@ -648,16 +715,16 @@ def process(
     unoriented = frame_unoriented(loaded)
     etc = loaded.eeg.get("etc")
     sidecar = views.sidecar_fields(etc.get("BIDS") if isinstance(etc, dict) else None)
-    result = floor.process(
-        loaded,
-        recipe_id=steps.RECIPE_ID,
-        recipe_version=steps.RECIPE_VERSION,
-        embedding=FLOOR_EMBEDDING,
-    )
+    if floor_document is None:
+        result = floor.process(
+            loaded, recipe_id=steps.RECIPE_ID, recipe_version=steps.RECIPE_VERSION
+        )
+    else:
+        result = floor_source.replayed(loaded, floor_document)
     plan = result.plan
-    # the hash of the floor's part of this plan (its steps to qc), named as the floor's recipe: with
-    # nemar-ica's three embedded values (FLOOR_EMBEDDING) it is not the hash of a nemar-floor product
-    floor_plan_hash = plan.hash_as(floor_steps.RECIPE_ID, floor_steps.RECIPE_VERSION, "qc")
+    # the hash of the floor's part of this plan (its steps to qc), named as the floor's recipe at the
+    # version nemar-ica starts from: a nemar-floor product's own plan hash for the same recording
+    floor_plan_hash = plan.hash_as(steps.FLOOR_RECIPE_ID, steps.FLOOR_VERSION, "qc")
     # The floor's samples are dropped as soon as ASR has them (a long recording is gigabytes a copy);
     # its header stays, because the floor's writer reads it (`pnts` for `mask_grid`).
     eeg, result.work = (
@@ -669,10 +736,7 @@ def process(
     # ASR, so a recording they refuse never reached the decomposition, and its counts must not say so.
     with guarded("ica_eligibility"):
         good = io.channel_labels(eeg)
-        rank = steps.rank_of(len(good))
-        if rank < steps.MIN_RANK:
-            # one component (or none) is not a decomposition: nothing is wrong with the recording
-            raise RecordingSkipped(ICA_INELIGIBLE, "ica_eligibility", RANK_TOO_LOW)
+        rank, sufficiency = eligibility(plan, len(good), int(eeg["pnts"]))
 
     # ICLabel needs a scalp map: a recording that cannot have one fails now, not after the fit
     with guarded("iclabel_locations"):
@@ -737,11 +801,19 @@ def process(
         plan.add_step(
             "ica",
             steps.ICA_FUNCTION,
-            {**call, "rules": {"channel_types_sha256": given["channel_types_sha256"]}},
+            {
+                **call,
+                "rules": {
+                    "channel_types_sha256": given["channel_types_sha256"],
+                    "min_frames_per_squared_rank": steps.MIN_FRAMES_PER_SQUARED_RANK,
+                },
+            },
             description=steps.DESCRIPTIONS["ica"],
             quality={
                 "engine": settings.engine,
                 "rank": rank,
+                "frames": sufficiency["frames"],
+                "framesPerSquaredRank": sufficiency["frames_per_squared_rank"],
                 "iterations": fit["iterations"],
                 "stopReason": fit["stop_reason"],
                 "didConverge": fit["did_converge"],
@@ -791,4 +863,6 @@ def process(
         window=midsegment(
             good_sample_mask(result, bursts), result.srate_hz, steps.MIDSEGMENT_DURATION_S
         ),
+        sufficiency=sufficiency,
+        warnings=[w for w in (line_noise_warning(sufficiency, result),) if w is not None],
     )

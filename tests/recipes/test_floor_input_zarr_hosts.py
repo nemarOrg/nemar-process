@@ -906,11 +906,19 @@ def test_an_eeg_store_whose_products_cannot_be_named_is_a_skipped_row(
     written = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
     assert written == [
         "desc-nemarfloor_dataquality.json",
+        "desc-nemarfloor_decisions.json",
         "desc-nemarfloor_recordings.tsv",
         "desc-nemarfloor_signalJourney.json",
     ]
     record = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())
     assert record["extensions"]["nemar"]["profile"] == "dataset"
+    # the dataset's decisions file is written whenever the dataset record is: here the one skipped row
+    from nemar_process.nemar_floor import decisions
+
+    (skipped,) = decisions.read_product(out)["recordings"]
+    assert skipped["recording"]["path"] == path
+    assert (skipped["row"]["status"], skipped["row"]["code"]) == ("skipped", "unsupported_format")
+    assert skipped["recipe"] is None
     rows = (out / "desc-nemarfloor_recordings.tsv").read_text().splitlines()
     assert rows[1].split("\t")[:4] == [path, "eeg", "skipped", "unsupported_format"]
 

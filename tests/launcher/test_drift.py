@@ -36,7 +36,7 @@ from typing import NoReturn
 
 import pytest
 import test_golden as golden
-from nemar_launch import codes, include
+from nemar_launch import codes, include, settings
 from nemar_launch import spec as spec_mod
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -92,7 +92,7 @@ def test_the_schema_copy_is_the_pinned_bytes():
     data = (ROOT / PIN["schema"]["copy"]).read_bytes()
     assert len(data) == PIN["schema"]["bytes"]
     assert hashlib.sha256(data).hexdigest() == PIN["schema"]["sha256"]
-    assert PIN["schema"]["copy"] == "launcher/schema/launch-spec.v2.json"
+    assert PIN["schema"]["copy"] == "launcher/schema/launch-spec.v3.json"
 
 
 def test_the_copies_match_nemar_cli_at_the_pinned_ref():
@@ -178,6 +178,24 @@ def test_nemar_sif_root_is_nemar_clis():
     assert env_name(source, "SIF_ROOT") == codes.ENV_SIF_ROOT
 
 
+def test_the_device_reasons_and_bounds_are_nemar_clis():
+    """A reason nemar-cli adds, or a bound it narrows, must move the launcher's reading of the
+    runner's decision (``settings.read_settings``) in the same change."""
+    source = at_ref(PIN["words"]["launcher_files_and_env"]).decode("utf-8")
+    cuda = re.search(r'export const LAUNCHER_DEVICE_CUDA_REASON = "([a-z_]+)";', source)
+    assert cuda, "LAUNCHER_DEVICE_CUDA_REASON"
+    assert cuda.group(1) == codes.DEVICE_REASON_CUDA
+    assert list(codes.DEVICE_REASONS_CPU) == words(source, "LAUNCHER_DEVICE_CPU_REASONS")
+    for pattern, top, bottom in (
+        (settings._GPU_INDEX, number(source, "LAUNCHER_GPU_INDEX_MAX"), 0),
+        (settings._MEMORY_MB, number(source, "LAUNCHER_GPU_MEMORY_MB_MAX"), 1),
+    ):
+        assert pattern.fullmatch(str(top)) is not None
+        assert pattern.fullmatch(str(top + 1)) is None
+        assert pattern.fullmatch(str(bottom)) is not None
+        assert pattern.fullmatch(str(bottom - 1)) is None
+
+
 CONTRACT_TEST = "test/compute-contract.unit.test.ts"
 LAUNCH_CONTRACT = "shared/contract/compute-launch.ts"
 
@@ -245,6 +263,40 @@ def test_the_wire_format_is_nemar_clis():
     formula = r"export const LAUNCH_SPEC_ENV_MAX_CHARS = Math\.ceil\(\(LAUNCH_SPEC_MAX_BYTES \* 4\) / 3\);"
     assert re.search(formula, source), "the cap on the value is no longer ceil(bytes * 4 / 3)"
     assert spec_mod.WIRE_MAX_CHARS == -(-spec_mod.MAX_SPEC_BYTES * 4 // 3)
+
+
+def test_the_staged_files_container_paths_and_bound_are_nemar_clis():
+    """Where the job reads the staged serving index and derivative files, and the most bytes one
+    derivative file may have (nemar-cli ADR 0141 and 0148): the Worker writes these paths in the
+    job's arguments, so the launcher's binds must be at exactly them."""
+    from nemar_launch import derivative_input
+
+    launch = at_ref(LAUNCH_CONTRACT).decode("utf-8")
+    assert ts_string(launch, "SERVING_INDEX_CONTAINER_DIR") == codes.CONTAINER_SERVING_INDEX
+    assert ts_string(launch, "DERIVATIVE_INPUT_CONTAINER_DIR") == codes.CONTAINER_DERIVED
+    assert "`${DERIVATIVE_INPUT_CONTAINER_DIR}/${input.recipe}/${input.path}`" in launch
+    assert derivative_input.container_path({"recipe": "r", "path": "p"}) == "/data/derived/r/p"
+    contract = at_ref(PIN["words"]["launcher_files_and_env"]).decode("utf-8")
+    cap = re.search(
+        r"export const COMPUTE_DERIVATIVE_INPUT_MAX_BYTES = (\d+) \* (\d+) \* (\d+);", contract
+    )
+    assert cap, "COMPUTE_DERIVATIVE_INPUT_MAX_BYTES"
+    product = int(cap.group(1)) * int(cap.group(2)) * int(cap.group(3))
+    assert product == codes.DERIVATIVE_INPUT_MAX_BYTES
+
+
+def test_the_floor_decisions_flag_is_nemar_icas_option():
+    """The flag the Worker writes before ``/data/derived/nemar-floor/<path>`` in a ``nemar-ica`` job's
+    arguments (nemar-cli: ``RECIPE_FLOOR_DECISIONS_FLAG``) is the option ``nemar-ica`` reads. The
+    recipe's option is read as text, so the launcher's tests need none of the recipe's dependencies."""
+    recipes = at_ref("shared/compute-recipes.ts").decode("utf-8")
+    options = (ROOT / "recipes" / "nemar_process" / "nemar_ica" / "options.py").read_text("utf-8")
+    declared = re.search(
+        r'FLOOR_DECISIONS = Option\(\s*"floor_decisions",\s*"(--[a-z-]+)",', options
+    )
+    assert declared, "nemar_ica.options.FLOOR_DECISIONS"
+    assert ts_string(recipes, "RECIPE_FLOOR_DECISIONS_FLAG") == declared.group(1)
+    assert declared.group(1) == "--floor-decisions"
 
 
 def test_the_refusal_words_are_nemar_clis():
