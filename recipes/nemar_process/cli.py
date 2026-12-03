@@ -1750,6 +1750,12 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
         for datatype, count in item.ignored.items():
             ignored[datatype] = ignored.get(datatype, 0) + count
     try:
+        # read before ``--out`` is touched: an input it refuses leaves the output as it was
+        carried = merged_facts(recipe, inputs)
+    except InputUnusable as error:
+        print(error, file=sys.stderr)
+        return EXIT_DATASET_UNREADABLE
+    try:
         prepare_out(out, recipe.label)
     except OutputUnusable as error:
         print("the output directory cannot be used: {}".format(error), file=sys.stderr)
@@ -1764,7 +1770,7 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 engine,
                 seeds,
                 validator,
-                merged=merged_facts(recipe, inputs),
+                merged=carried,
             )
             staging.mkdir(parents=True)
             for relative, source in sorted(targets.items()):
