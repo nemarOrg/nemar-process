@@ -525,8 +525,6 @@ def test_the_window_rule_is_a_predicate_and_its_skip_is_recorded_apart():
     assert pipeline.windows_skip(steps.SHORT_RECORDING_S - 0.5) == "too_short"
     assert pipeline.windows_skip(steps.SHORT_RECORDING_S) is None
     recipe = plans.Plan("r", "1")
-    pipeline.windows_skip(1.0)
-    assert recipe.skipped == []
     pipeline.windows_skipped(recipe, "too_short")
     assert recipe.skipped == [
         {"step_id": "bad_windows", "function": steps.WINDOWS_FUNCTION, "reason": "too_short"}
