@@ -334,7 +334,8 @@ INLINE_ABOUT = {
         "The exact UTF-8 text of the file at location: a JSON object with the recipe stamp, the drift "
         "filter with its kernel's SHA-256, and the line-noise measurement with the Zapline-plus "
         "filters applied: per noise frequency, per chunk its sample range, smoothing period, "
-        "components removed and projector as two float64 factors (base64).",
+        "components removed and the removal as its two low-rank float64 factors, unmixing and "
+        "mixing (base64).",
     ),
     QC_ROLE: (
         "Quality-control metrics, the text of _qc.json",

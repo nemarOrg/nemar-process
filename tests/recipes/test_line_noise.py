@@ -322,6 +322,18 @@ def test_a_chunk_that_removes_nothing_stores_no_factors_and_leaves_its_samples()
     unmixing, mixing = np.array([[0.5, 0.0, 0.0]]), np.array([[1.0], [0.0], [0.0]])
     stored = stored_by_hand(unmixing, mixing)
     (stage,) = linenoise.filters_of(stored)
+    # both chunks, the one that removes nothing and the one that removes a component, carry the
+    # factors and nothing else: no `projector` key, which #1061's merge dropped from the report
+    chunk_keys = {
+        "start",
+        "stop",
+        "noise_peak",
+        "smoothing_period",
+        "n_removed",
+        "unmixing",
+        "mixing",
+    }
+    assert set(stage[0]) == set(stage[1]) == chunk_keys
     assert (stage[0]["unmixing"], stage[0]["mixing"]) == (None, None)
     assert stage[1]["unmixing"].tobytes() == unmixing.tobytes()
     assert stage[1]["mixing"].tobytes() == mixing.tobytes()

@@ -636,7 +636,7 @@ def test_apply_types_refuses_a_count_or_a_label_that_is_not_the_windows():
 def test_the_floors_own_read_types_the_rows_too_and_leaves_the_ecg_row_out(
     stand_in, no_fence_module
 ):
-    """Every Zarr read types the rows the same way (an interim until sccn/eegprep#669), so nemar-floor
+    """Every Zarr read types the rows the same way (an interim until the lean pin moves past sccn/eegprep#669), so nemar-floor
     on its own leaves the ECG row out of its signal channels too."""
     from nemar_process.nemar_floor import pipeline as floor
 

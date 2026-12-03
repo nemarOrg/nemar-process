@@ -74,9 +74,9 @@ def test_every_step_carries_the_literal_function_and_parameters(fixture_result):
 def test_the_floor_agrees_with_eegprep_called_with_those_literals(fixture_result):
     """Repeat the calls here, with the table above, and compare what the floor recorded.
 
-    Zapline-plus is eegprep's own fit and output here: the floor applies the stored factors of the
-    same projectors, which differ from them in the last bits (``test_line_noise.py`` bounds it), and
-    no decision below moves with that."""
+    Zapline-plus is eegprep's own fit and output here, without the floor's extra pass
+    (``extra_pass_db``), so its samples are not the floor's (``test_line_noise.py`` pins the floor's
+    to the fit's bit for bit), and no decision below moves with that."""
     loaded = loaded_fixture()
     eeg = loaded.eeg
     types = [str(c["type"]) for c in eeg["chanlocs"]]
