@@ -42,7 +42,8 @@ numbers 10 to 16 are not used here):
        written
     3  no_recordings: no EEG recording was found (the dataset record is still written)
     4  no_recording_succeeded: recordings were found, at least one was not skipped for its format
-       (it failed, or was skipped for another reason), and none succeeded (the record is written)
+       (it failed, or was skipped for another reason), and none succeeded (the record is written);
+       not when a recipe's data gate ruled out every such recording (17, 18)
     5  output_unusable: ``--out`` cannot be created or written, or already holds product files, or
        the dataset record cannot be written
     6  dataset_unreadable: ``--dataset-dir`` (or an ``--in``) is missing, not a directory, or cannot
@@ -58,6 +59,10 @@ numbers 10 to 16 are not used here):
        decided before anything is created, so nothing is written, and no other engine is used
     9  time_budget_exhausted: ``--time-budget-s`` left recordings out (skipped, ``time_budget``); the
        dataset record is written, and the dataset is not complete
+   17  ica_needs_concatenation: none succeeded, and the recipe's data gate ruled out every recording
+       not skipped for its format, at least one for too little data (nemar-ica's ``insufficient_data``);
+       the record and ``desc-nemarica_datagate.json`` are written (``nemar_ica/gate.py``)
+   18  ica_line_noise_not_removed: the same, every gated recording ``line_noise_not_removed``
 
 Each recording runs inside one failure boundary: its files are written into a private directory
 under ``--out`` and moved into place only when every file and the record exist, so a failed
@@ -151,6 +156,14 @@ EXIT_DATASET_UNREADABLE = 6
 EXIT_NO_COMPATIBLE = 7
 EXIT_ENGINE_UNAVAILABLE = 8
 EXIT_TIME_BUDGET = 9
+# A recipe's data gate ruled out every recording it could try (``Recipe.data_gate``): nemar-ica's
+# ``gate.outcome``. Past the launcher's own 10 to 16, which the entry never uses.
+EXIT_ICA_NEEDS_CONCATENATION = 17
+EXIT_ICA_LINE_NOISE_NOT_REMOVED = 18
+GATED_EXITS = {
+    "ica_needs_concatenation": EXIT_ICA_NEEDS_CONCATENATION,
+    "ica_line_noise_not_removed": EXIT_ICA_LINE_NOISE_NOT_REMOVED,
+}
 
 # The clock the time budget reads. A module attribute so that a test sets the time by hand.
 CLOCK = time.monotonic
@@ -515,12 +528,12 @@ def finalize(
     started_utc: str,
     built_by: tuple[dict[str, Any] | None, str | None] | None = None,
     resumed: int | None = None,
-) -> tuple[dict[str, Any], int, int]:
+) -> tuple[dict[str, Any], int, int, str | None]:
     """Build and write the dataset record from the table in ``out``, and its dataQuality document.
 
     Returns the record, how many of the recordings in the table were skipped for their format, and
-    how many were left out by the time budget, which with the counts in the record tell the exit
-    code apart (``exit_for``). ``built_by`` is the build of the rows when they were made elsewhere
+    how many were left out by the time budget, and the outcome of the recipe's data gate (or None),
+    which with the counts in the record tell the exit code apart (``exit_for``). ``built_by`` is the build of the rows when they were made elsewhere
     (the aggregate); a run states its own. ``resumed`` is how many ``time_budget`` rows a merge
     with ``--resume`` replaced (zero when it replaced none); it is None, and the record has no such
     field, for a run and for a merge that was not asked to resume.
@@ -531,6 +544,11 @@ def finalize(
     size, digest = files.size_and_sha256(table_path)
     table_info = {"location": table_path.name, "sha256": digest, "size": size}
     extras = recipe.dataset_extras(context)
+    gate = recipe.data_gate(rows)
+    if gate is not None:
+        if gate["outcome"] is not None and gate["outcome"] not in GATED_EXITS:
+            raise RuntimeError("a data gate outcome the command has no exit for")
+        extras = {**extras, "data_gate": gate}
     written = write_dataset_documents(recipe, out, rows, context, table_info)
     if written:
         extras = {**extras, "dataset_files": written}
@@ -556,6 +574,7 @@ def finalize(
         record,
         sum(1 for row in rows if row["code"] == UNSUPPORTED_FORMAT),
         sum(1 for row in rows if row["code"] == TIME_BUDGET),
+        None if gate is None else gate["outcome"],
     )
 
 
@@ -633,14 +652,18 @@ def result_line(
     print(json.dumps(summary, sort_keys=True), flush=True)
 
 
-def exit_for(counts: dict[str, int], unsupported: int, unfinished: int = 0) -> tuple[int, str]:
+def exit_for(
+    counts: dict[str, int], unsupported: int, unfinished: int = 0, gated: str | None = None
+) -> tuple[int, str]:
     """The exit code and its word for a run, or a merge, that wrote its record.
 
     ``unsupported`` is how many of the recordings found were skipped for their format. When none
     succeeded and that is all of them, the recipe had nothing it could try (exit 7); one recording
     that was not skipped for its format, whatever came of it, makes the run an ordinary failure
     (exit 4). ``unfinished`` is how many the time budget left out: the dataset is not complete, so
-    that is exit 9 whatever else the counts say.
+    that is exit 9 whatever else the counts say. ``gated`` is the recipe's data gate outcome
+    (``Recipe.data_gate``): when none succeeded and the gate ruled out every recording not skipped
+    for its format, the run exits with that outcome's code (``GATED_EXITS``) in place of 4.
     """
     if unfinished:
         return EXIT_TIME_BUDGET, "time_budget_exhausted"
@@ -649,6 +672,8 @@ def exit_for(counts: dict[str, int], unsupported: int, unfinished: int = 0) -> t
     if counts["succeeded"] == 0:
         if unsupported == counts["discovered"]:
             return EXIT_NO_COMPATIBLE, "no_compatible_recording"
+        if gated is not None:
+            return GATED_EXITS[gated], gated
         return EXIT_NONE_SUCCEEDED, "no_recording_succeeded"
     return EXIT_OK, "ok"
 
@@ -956,7 +981,9 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             finally:
                 shutil.rmtree(out / PARTIAL, ignore_errors=True)
             try:
-                record, unsupported, unfinished = finalize(recipe, out, context, ignored, started)
+                record, unsupported, unfinished, gated = finalize(
+                    recipe, out, context, ignored, started
+                )
             except OSError as error:
                 print(
                     "the dataset record cannot be written: {}".format(type(error).__name__),
@@ -965,7 +992,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
                 return EXIT_OUTPUT_UNUSABLE
         finally:
             progress.end()
-    code, word = exit_for(record["extensions"]["nemar"]["counts"], unsupported, unfinished)
+    code, word = exit_for(record["extensions"]["nemar"]["counts"], unsupported, unfinished, gated)
     extra = None
     if source is not None:
         extra = zarr_counts(
@@ -1720,7 +1747,7 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             with table.TableWriter(staging / table_name, recipe.columns) as writer:
                 for path in sorted(merged):
                     writer.append(merged[path])
-            record, unsupported, unfinished = finalize(
+            record, unsupported, unfinished, gated = finalize(
                 recipe,
                 staging,
                 context,
@@ -1740,7 +1767,7 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
         return EXIT_OUTPUT_UNUSABLE
     finally:
         shutil.rmtree(out / PARTIAL, ignore_errors=True)
-    code, word = exit_for(record["extensions"]["nemar"]["counts"], unsupported, unfinished)
+    code, word = exit_for(record["extensions"]["nemar"]["counts"], unsupported, unfinished, gated)
     result_line(recipe, record, word)
     return code
 
