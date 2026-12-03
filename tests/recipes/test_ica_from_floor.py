@@ -389,6 +389,47 @@ def identity(**given: str | None) -> Identity:
     )
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda d: d.update(recording=None), id="recording null"),
+        pytest.param(lambda d: d.update(recording={}), id="recording empty"),
+        pytest.param(lambda d: d["row"].update(code=["step_failed"]), id="code not text"),
+        pytest.param(lambda d: d["row"].update(status={"failed": 1}), id="status not text"),
+    ],
+)
+def test_a_malformed_canonical_file_is_unusable_and_never_raises(tmp_path, change):
+    """A file in its canonical bytes whose recording or row is malformed is read as unusable (its
+    word) and refuses the run ``floor_decisions_unusable``: ``read`` never raises."""
+    row = {
+        "path": "sub-01/eeg/sub-01_task-x_eeg.set",
+        "datatype": "eeg",
+        "status": "failed",
+        "code": "step_failed",
+        "step": "bad_channels",
+        "detail": "ValueError",
+    }
+    found = decisions.for_dataset(
+        tmp_path,
+        floor_source.FLOOR_LABEL,
+        [row],
+        recipe={"id": floor_steps.RECIPE_ID, "version": floor_steps.RECIPE_VERSION},
+        dataset={"id": DATASET_ID, "version": DATASET_VERSION, "source_commit": SOURCE_COMMIT},
+        engine={"package": "eegprep", "version": versions.distribution_version("eegprep")},
+        input_kind="bids",
+        table=TABLE,
+    )
+    change(found["recordings"][0])
+    path = tmp_path / "decisions.json"
+    path.write_text(determinism.canonical_json(found) + "\n", encoding="ascii")
+    stored = floor_source.read(str(path))
+    assert stored.found is None
+    assert stored.word in ("recording_format", "row_format")
+    with pytest.raises(RunRefused) as caught:
+        floor_source.admit(stored, identity(), "bids")
+    assert caught.value.word == floor_source.UNUSABLE
+
+
 def test_admit_takes_the_floor_of_the_run_and_names_each_refusal(stored_floor):
     stored = floor_source.read(str(stored_floor[0]))
     assert floor_source.admit(stored, identity(), "bids") is stored
