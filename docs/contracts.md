@@ -48,8 +48,8 @@ Because the comparison is against a commit and not against a moving branch, CI i
 An advisory CI job, `nemar-cli-latest` (in `nemar-cli-drift.yml`, which starts on a pull request that touches a pin or a copied contract, on a push to `dev` and by hand), checks out nemar-cli's `dev` and says in an annotation, without failing, when its schema differs from the copy here, or when `dev` does not have the file yet.
 
 The pinned commit must stay reachable from a branch or tag of nemar-cli.
-It is a commit of nemar-cli's epic branch for the compute program; it stays reachable once that branch is merged without squashing.
-When the schema lands on nemar-cli `dev`, bump the pin to the commit of `dev` that holds it, so the pin names a commit on the integration branch.
+It is a commit of nemar-cli's epic branch for the compute program, which merged into nemar-cli's `dev` (nemarOrg/nemar-cli#2063) without squashing, so the commit is reachable from `dev`.
+The schema on nemar-cli `dev` is byte for byte the copy at the pinned commit, so the pin needs no move until the schema changes; that change moves it to the commit of `dev` that holds the new schema.
 
 ## Bumping the pin
 
@@ -93,6 +93,7 @@ It records the nemar-cli commit, and the SHA-256 of the schema and of the two fi
 - `ObserverRoute.bodies()` in `tests/observer_support.py` checks every document the observer posts against the schema, so each observer test that reads a body also proves it valid.
   `tests/observer/test_observation_schema.py` adds the failure shapes (a command that fails, is missing, hangs or prints another format, an export cut to 1 MiB, odd `sacct` rows), pins the schema's words to the constants in `observe.py`, and refuses documents the observer does not write.
 - An advisory CI job, `nemar-cli-observation-latest` (in `nemar-cli-drift.yml`), warns without failing when nemar-cli's compute epic branch has changed the schema or the fixtures since the pinned commit (or when the comparison cannot be made).
+  That epic branch merged into nemar-cli's `dev` (nemarOrg/nemar-cli#2063) and is gone, so the job, which still names it, can only warn that the comparison could not be made until it is moved to `dev`.
 - The committed fixtures must be what the observer writes now; `NEMAR_WRITE_OBSERVATION_FIXTURES=1` rewrites them.
 
 To bump the pin:
@@ -110,7 +111,7 @@ NEMAR_CLI_OBSERVATION_DIR="$NEMAR_CLI" NEMAR_REQUIRE_OBSERVATION_DRIFT=1 uv run 
 
 If the observer's output changed, regenerate the fixtures with `NEMAR_WRITE_OBSERVATION_FIXTURES=1 uv run pytest tests/observer/test_observation_schema.py`, change the schema in nemar-cli, and copy all three back.
 The observer's own file, `observer/observe.py`, is inside the digest recorded in the application (`notes.observer_sha256`), so a change to what it emits is a new observer version.
-The pinned commit must stay reachable from a branch or tag of nemar-cli; when the change lands on the compute epic branch or `dev`, bump the pin to the commit there that holds the same files.
+The pinned commit must stay reachable from a branch or tag of nemar-cli; the compute epic branch has merged into `dev`, so when the change lands on `dev`, bump the pin to the commit there that holds the same files.
 
 ## The live progress contract
 
@@ -126,7 +127,7 @@ Since phase P5 it holds a fourth, the cases and refusals of `nemar.ic-activity.v
 Since phase P4 (ADR 0137 C6) the recipes write two more things that bundle checks: each recording's recipe metrics (`extensions.nemar.metrics`), every one held to `nsc:/definitions/qualityMetric.schema.json` with the recipe as its producer, and the dataset document `desc-<label>_dataquality.json`, held to `nsc:/extensions/dataQuality.schema.json` at `level: dataset` with the writer's rules beside it (`common/dataquality.py`, [recipes.md](recipes.md)); `tests/recipes/test_recipe_metrics.py` replays the record-check vectors' `metric_producer_mismatch` cases on bare names, and the retired `docs/schemas/qc-summary.v1.json` has no copy anywhere.
 It also holds the three contracts of the launcher's standalone entry (ADR 0134 decision 8, [standalone.md](standalone.md)): the local launch specification (`shared/contract/compute-local-launch.schema.json`, copied to `launcher/schema/compute-local-launch.v1.json`), the recipe progress file (`shared/contract/compute-recipe-progress.schema.json`, copied to `launcher/schema/compute-recipe-progress.v1.json`) and the results report (`shared/contract/compute-results-report.schema.json`, copied to `launcher/schema/compute-results-report.v1.json`).
 `test_the_local_launch_shares_the_launch_specifications_members_and_rules` holds the local launch specification's shared members equal to the launch specification's copy, across the two pins.
-On the epic branch `epic/floor-then-ica` the commit is `56700b87`, a commit on nemarOrg/nemar-cli#2586's branch, a draft that moves `nemar-floor` and `nemar-ica` to `1.0.0-b3` in the registry and the vectors on top of nemar-cli's `dev` branch and has taken nemarOrg/nemar-cli#2594 (Zapline-plus's one `line_noise` step in the b3 checkpoint maps); after that pull request merges (after the image release) the pin moves to the merged commit. The bundle copy is neuroschema 0.6.2 from nemar-cli's `dev` branch (0.6.1 was re-vendored by nemarOrg/nemar-cli#2439, issue nemarOrg/nemar-cli#2411).
+The commit is `56700b87`, a commit on the branch of nemarOrg/nemar-cli#2586 (the b3 registry), a draft that moves `nemar-floor` and `nemar-ica` to `1.0.0-b3` in the registry and the vectors on top of nemar-cli's `dev` branch and has taken nemarOrg/nemar-cli#2594 (Zapline-plus's one `line_noise` step in the b3 checkpoint maps); the epic `epic/floor-then-ica` that brought the pin has merged into this repository's (nemar-process's) `dev` (nemarOrg/nemar-process#148), and when #2586 merges (after the image release) the pin moves to its `dev` landing commit. The bundle copy is neuroschema 0.6.2 from nemar-cli's `dev` branch (0.6.1 was re-vendored by nemarOrg/nemar-cli#2439, issue nemarOrg/nemar-cli#2411).
 
 - `test_each_copy_is_the_pinned_bytes` needs no checkout and always runs.
 - `test_each_copy_matches_nemar_cli_at_the_pinned_ref` and the constant tests compare with nemar-cli's own files at the pinned commit through `git show`, using a checkout named by `NEMAR_CLI_PROGRESS_DIR` or a `nemar-cli` directory beside this checkout.

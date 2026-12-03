@@ -532,7 +532,7 @@ Each file is placed at `<scratch>/derived/<recipe>/<path>`, read-only, in read-o
 The launcher adds no argument: the Worker writes the path in the job's `args` (for `nemar-ica`, `--floor-decisions /data/derived/nemar-floor/<path>`).
 Two entries with one `recipe` and `path` would put two files in one place; the schema cannot state that rule, so the launcher refuses such a specification as `runtime_error`, detail `invalid_spec`, before anything is fetched.
 Any other failure ends the job `dataset_fetch_failed` before the container runs: `derivative_input_mismatch`, the platform's, for a size or SHA-256 that differs, and `fetch_failed` (a refusal of the route, an address that expired or is gone, a transport fault), `bad_response` or `disk_error` as for the bundle.
-A launcher older than version 3 refuses a specification that carries the member (the root is closed), so NEMAR hands one only to a runner whose version reads it (nemar-cli ADR 0148; runner 0.1.3 is the first).
+A launcher that reads only launch-specification versions 1 and 2 refuses a specification that carries the member (the root is closed), so NEMAR hands one only to a runner whose version reads it (nemar-cli ADR 0148; runner 0.1.3 is the first).
 
 ## Datasets
 
