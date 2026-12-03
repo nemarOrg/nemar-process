@@ -269,6 +269,8 @@ def facts(
         # the frames the fit was given, its rank, their ratio and the least ratio decomposed
         # (``pipeline.eligibility``)
         "data_sufficiency": copy.deepcopy(fit.sufficiency),
+        # what the reader is warned of (``pipeline.line_noise_warning``), empty when nothing
+        "warnings": copy.deepcopy(fit.warnings),
         "iclabel": fit.iclabel,
         "input_profile": profile,
         "decomposition_input": copy.deepcopy(fit.decomposition_input),

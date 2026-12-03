@@ -95,6 +95,7 @@ RECORDING_FILES = (
 )
 DATASET_FILES = (
     "desc-nemarica_dataquality.json",
+    "desc-nemarica_datagate.json",
     "desc-nemarica_recordings.tsv",
     "desc-nemarica_signalJourney.json",
 )
@@ -549,12 +550,14 @@ def differences(left, right, where: str = "") -> set[str]:
 
 # The files of the two products that state where the floor came from: the recording's record (its
 # lineage), the table (the record's content digest), the dataset record (its summary of the floor) and the
-# dataQuality document (the record's digest).
+# dataQuality document (the record's digest), and the gate document (the run's floor, which it states
+# beside the recordings the data gate ruled out, none here).
 LINEAGE_FILES = (
     STEM + "signalJourney.json",
     "desc-nemarica_recordings.tsv",
     "desc-nemarica_signalJourney.json",
     "desc-nemarica_dataquality.json",
+    "desc-nemarica_datagate.json",
 )
 
 
@@ -594,6 +597,9 @@ def test_i2_the_product_from_the_stored_floor_is_the_product_of_the_floor_run_he
             list(job_rows[0]).index("record_content_sha256")
         ),
         ".extensions.nemar.recordings_table.sha256",
+        # the gate document states the run's floor
+        ".extensions.nemar.dataset_files[0].sha256",
+        ".extensions.nemar.dataset_files[0].size",
         ".extensions.nemar.report.started_utc",
         ".extensions.nemar.report.finished_utc",
         ".pipelineInfo.executionDate",

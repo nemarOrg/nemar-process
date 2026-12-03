@@ -156,10 +156,13 @@ MIN_RANK = 2
 # recording is skipped (`ica_ineligible`, `insufficient_data`), and its frames, rank and ratio are
 # written in its row; such recordings are to be pooled across a dataset later, by a design of its own.
 MIN_FRAMES_PER_SQUARED_RANK = 20.0
-# The floor's reasons for skipping its line-noise step that leave line noise in a recording the gate
-# above could still let through (a few channels, under 8 s): such a recording is skipped too
-# (`ica_ineligible`, `line_noise_not_removed`), so no data with its line left reaches the decomposition.
-LINE_NOISE_SKIPS_REFUSED = ("too_short",)
+# The floor's reasons for skipping its line-noise step that leave line noise in the recording, beyond
+# what the floor can clean (Zapline-plus does not run under 8 s): the owner's ruling of 2026-12-02 makes
+# this a warning, not a gate. Such a recording is decomposed when the gate lets it through (rank and K),
+# on the floor's data as it is (Zapline-plus did not run on it, and no notch filter is ever applied), and
+# its record carries the warning `line_noise_beyond_floor` (``pipeline.line_noise_warning``).
+LINE_NOISE_BEYOND_FLOOR_SKIPS = ("too_short",)
+LINE_NOISE_BEYOND_FLOOR = "line_noise_beyond_floor"
 DEFAULT_MAX_ITER = 4000
 
 ICLABEL_FUNCTION = "eegprep.pop_iclabel"

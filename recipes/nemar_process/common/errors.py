@@ -61,9 +61,6 @@ ICA_DEGENERATE: Final = "ica_degenerate"
 TIME_BUDGET: Final = "time_budget"
 INSUFFICIENT_DATA: Final = "insufficient_data"
 RANK_TOO_LOW: Final = "rank_too_low"
-# ... and one whose line noise the floor did not remove (its line-noise step skipped as too short), so a
-# decomposition would take the line in as sources
-LINE_NOISE_NOT_REMOVED: Final = "line_noise_not_removed"
 CUDA: Final = "cuda"  # the detail of an out_of_memory that was the GPU's
 # A recipe that starts from a stored floor product (nemar-ica given --floor-decisions): a recording whose
 # stored decisions are absent, were made on another input, contradict themselves or cannot be replayed
