@@ -139,11 +139,10 @@ def _factor_filter(chunk: Mapping[str, Any], channels: int) -> dict[str, Any]:
     if not removed:
         if (rank, chunk["unmixing"], chunk["mixing"]) != (0, None, None):
             raise ValueError("a chunk that removes nothing has no factors")
-        return {"unmixing": None, "mixing": None, "projector": np.zeros((0, 0))}
+        return {"unmixing": None, "mixing": None}
     return {
         "unmixing": decoded(chunk["unmixing"], rank, channels),
         "mixing": decoded(chunk["mixing"], channels, rank),
-        "projector": None,
     }
 
 
