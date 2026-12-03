@@ -156,7 +156,7 @@ Between the branch head and the merge commit, #1061 changed its interface in thr
 
 The other `develop` commits the merge brings change the graphical interface and the `pop_rejchan` dialog's text, which no recipe calls.
 
-The move also brings the commits merged to `develop` since `4df5bbe8` (275), most of them the graphical interface, readers the recipes do not use, help pages and tests; these reach a recipe:
+Together the two moves bring the commits on `develop` between `4df5bbe8` and the merge commit `172b4d48`: 339 commits, every commit and not only merges, as counted by `gh api repos/sccn/eegprep/compare/4df5bbe8...172b4d48 --jq .ahead_by` (301 of them were already in the branch head `a38e07bd`, and the move to the merge commit adds 38), most of them the graphical interface, readers the recipes do not use, help pages and tests; these reach a recipe:
 
 - `compute_spectra` takes `detrend` (`False`, `"constant"` or `"linear"`, sccn/eegprep#689, merged as #690), passed to SciPy's `welch` for each window; its default, `False`, computes as before, and the line-noise measurement records only the five defaults it named before.
   `test_compute_spectra_detrends_each_window_by_its_mean_when_asked` (`tests/recipes/test_quality_plugins.py`), the strict expected failure that waited for it, now passes and is an ordinary test; nemar-spectrum still cuts and detrends its windows itself, and moving it onto `detrend` is a version of that plugin.
