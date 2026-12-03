@@ -12,7 +12,7 @@ import json
 import shutil
 
 import pytest
-from floor_replay_support import CASES, run
+from floor_replay_support import CASES, resigned, run
 from nemar_process import sj
 from nemar_process.common import records
 from nemar_process.nemar_floor import decisions
@@ -496,3 +496,192 @@ def test_a_recipe_that_embeds_the_floor_carries_no_block(tmp_path):
     roles = {entry["role"] for entry in record["extensions"]["nemar"]["outputs"]}
     assert {"channels.tsv", "samplemask.tsv", "filters.json", "qc.json"} <= roles
     assert records.check(record, sj.validator()) == []
+
+
+# ---- a malformed document is refused with a word, never with another exception ----------------
+
+
+def _refusal(document) -> str:
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.verify(document)
+    return caught.value.reason
+
+
+@pytest.mark.parametrize(
+    "recording",
+    [None, {}, {"path": ""}, {"path": 7}, {"path": "a.edf", "datatype": 3}, "a.edf"],
+    ids=["null", "empty", "empty_path", "path_not_text", "datatype_not_text", "not_a_mapping"],
+)
+def test_a_recording_that_is_not_one_is_refused(two_runs, recording):
+    succeeded = json.loads(two_runs[0].document_bytes)
+    failed = decisions.from_row(FAILED_ROW)
+    for document in (succeeded, failed):
+        assert _refusal({**document, "recording": recording}) == "recording_format"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"code": ["step_failed"]},
+        {"code": {"step_failed": 1}},
+        {"code": 7},
+        {"status": ["failed"]},
+        {"step": ["flatline"]},
+        {"detail": {"ValueError": 1}},
+    ],
+)
+def test_a_failed_row_whose_values_are_not_text_is_refused(change):
+    document = decisions.from_row(FAILED_ROW)
+    document["row"] = {**document["row"], **change}
+    assert _refusal(document) == "row_format"
+    with pytest.raises(decisions.DecisionsError) as caught:
+        decisions.from_row({**FAILED_ROW, **change})
+    assert caught.value.reason == "row_format"
+
+
+@pytest.mark.parametrize("line_hz", [60.0, True, "60", [60]])
+def test_a_succeeded_rows_line_frequency_is_a_whole_number(two_runs, line_hz):
+    document = json.loads(two_runs[0].document_bytes)
+    assert document["row"]["line_hz"] == 60
+    document["row"]["line_hz"] = line_hz
+    assert _refusal(document) == "row_format"
+
+
+@pytest.mark.parametrize("key", ["size", "sha256"])
+def test_a_files_entry_without_its_digest_is_refused(two_runs, key):
+    document = json.loads(two_runs[0].document_bytes)
+    del document["files"][0][key]
+    assert _refusal(document) == "format"
+
+
+def test_reversed_or_outside_bad_windows_are_refused_on_the_grid(two_runs):
+    """The rules the reader holds ``_samplemask.tsv`` to hold the document too: content changed and
+    resigned, so its digests agree, is still refused when its windows are not the floor's."""
+    base = json.loads(two_runs[0].document_bytes)
+    n_samples = base["mask_grid"]["n_samples"]
+    last = base["bad_windows"][-1]
+
+    def changed(edit):
+        document = json.loads(two_runs[0].document_bytes)
+        edit(document)
+        return resigned_or_refused(document)
+
+    def resigned_or_refused(document):
+        with pytest.raises(decisions.DecisionsError) as caught:
+            resigned(document)
+        return caught.value.reason
+
+    assert changed(lambda d: d["bad_windows"][0].reverse()) == "bad_windows"
+    assert changed(lambda d: d["bad_windows"][-1].__setitem__(1, n_samples + 1)) == "bad_windows"
+    assert changed(lambda d: d["bad_windows"][0].__setitem__(0, -1)) == "bad_windows"
+    assert changed(lambda d: d["bad_windows"].reverse()) == "bad_windows"
+    assert changed(lambda d: d["bad_windows"].append([last[1], last[1] + 1])) == "bad_windows"
+    # the grid is not covered by a digest: a grid shorter than the last window refuses the windows
+    document = json.loads(two_runs[0].document_bytes)
+    document["mask_grid"]["n_samples"] = last[1] - 1
+    assert _refusal(document) == "bad_windows"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda d: d["steps"][0].pop("quality"), id="a step without quality"),
+        pytest.param(lambda d: d["steps"].__setitem__(0, "load"), id="a step that is text"),
+        pytest.param(lambda d: d["steps"][0].update(parameters=None), id="null parameters"),
+        pytest.param(lambda d: d["steps"][0].update(step_id=7), id="a step id not text"),
+        pytest.param(lambda d: d.update(steps={}), id="steps not a list"),
+        pytest.param(
+            lambda d: d["skipped_steps"].append({"step_id": "line_noise"}),
+            id="a skip without reason",
+        ),
+        pytest.param(lambda d: d.update(rules=[{"rule": 1}]), id="a rule not text"),
+        pytest.param(lambda d: d.update(inputs=["a.edf"]), id="an input not a mapping"),
+        pytest.param(lambda d: d.update(inputs=None), id="inputs null"),
+        pytest.param(lambda d: d["mask_grid"].update(profile="other"), id="another profile"),
+        pytest.param(lambda d: d["mask_grid"].update(n_samples="1"), id="n_samples text"),
+        pytest.param(lambda d: d["mask_grid"].update(rate=None), id="rate null"),
+        pytest.param(lambda d: d.update(mask_grid=None), id="grid null"),
+    ],
+)
+def test_a_part_no_digest_covers_in_another_shape_is_refused(two_runs, change):
+    document = json.loads(two_runs[0].document_bytes)
+    change(document)
+    assert _refusal(document) == "format"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda f: f.pop("lineNoise"), id="no lineNoise"),
+        pytest.param(lambda f: f.pop("drift"), id="no drift"),
+        pytest.param(lambda f: f["lineNoise"]["afterDb"].pop("60"), id="no afterDb at 60 Hz"),
+        pytest.param(lambda f: f["lineNoise"].update(beforeDb=[1.0, 2.0]), id="beforeDb a list"),
+    ],
+)
+def test_filters_without_the_blocks_replay_reads_are_refused(two_runs, change):
+    """Resigned, so the digests agree: the shape replay reads is held on its own."""
+    document = json.loads(two_runs[0].document_bytes)
+    change(document["filters"])
+    with pytest.raises(decisions.DecisionsError) as caught:
+        resigned(document)
+    assert caught.value.reason == "format"
+
+
+def test_a_file_the_record_places_outside_the_product_is_refused(two_runs, tmp_path):
+    """A record that names a file outside its product directory, every carrier agreeing, is refused
+    before the file is read."""
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    location = next(e["location"] for e in one.document["files"] if e["role"] == "channels.tsv")
+    outside = "../outside_channels.tsv"  # beside the product copy, inside this test's directory
+    (tmp_path / "outside_channels.tsv").write_bytes((copy / location).read_bytes())
+    record_path = copy / one.product.record_path
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    for entry in record["extensions"]["nemar"]["outputs"]:
+        if entry["location"] == location:
+            entry["location"] = outside
+    for step in record["processingSteps"]:
+        for target in step["outputTargets"]:
+            if target.get("location") == location:
+                target["location"] = outside
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    row = {**one.product.row, "record_content_sha256": records.content_sha256(record)}
+    assert _reason(copy, one, row) == "file_location"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(
+            lambda r: r["processingSteps"].__setitem__(0, "load"), id="a step that is text"
+        ),
+        pytest.param(
+            lambda r: r["processingSteps"][0].pop("parameters"), id="a step without parameters"
+        ),
+        pytest.param(
+            lambda r: r["processingSteps"][0].update(outputTargets=None), id="targets null"
+        ),
+        pytest.param(lambda r: r.pop("pipelineInfo"), id="no pipelineInfo"),
+        pytest.param(
+            lambda r: r["extensions"]["nemar"].update(outputs=[7]), id="an output not a mapping"
+        ),
+        pytest.param(
+            lambda r: r["extensions"]["nemar"].update(recording=None), id="recording null"
+        ),
+        pytest.param(lambda r: r["extensions"]["nemar"].update(rules=None), id="rules null"),
+        pytest.param(
+            lambda r: r["extensions"]["nemar"]["mask_grid"].update(n_samples="9"),
+            id="n_samples text",
+        ),
+    ],
+)
+def test_a_record_whose_fields_are_not_in_their_shape_is_refused_as_its_format(
+    two_runs, tmp_path, change
+):
+    one = two_runs[0]
+    copy = _product_copy(one, tmp_path)
+    record_path = copy / one.product.record_path
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    change(record)
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    assert _reason(copy, one) == "record_format"
