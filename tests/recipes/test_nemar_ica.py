@@ -27,6 +27,7 @@ from nemar_process.common import build, determinism, device, files, io, records,
 from nemar_process.common.errors import EngineUnavailable, RecordingError
 from nemar_process.common.recipe import RunContext
 from nemar_process.nemar_floor import outputs as floor_outputs
+from nemar_process.nemar_floor import steps as floor_steps
 from nemar_process.nemar_ica import RECIPE, engines, outputs, pipeline, steps, tally
 from nemar_process.nemar_ica import recipe as ica_recipe
 from nemar_process.nemar_ica.options import Settings
@@ -154,6 +155,7 @@ def test_the_recipe_is_one_recipe_with_two_inputs_and_the_options_the_card_names
         "--ica-max-iter": 4000,
         "--ica-parallel": "auto",
         "--time-budget-s": None,
+        "--floor-decisions": None,
         "--serving-index": None,
         "--serving-index-commit": None,
         "--serving-index-delta-path": (),
@@ -168,6 +170,8 @@ def test_the_recipe_is_one_recipe_with_two_inputs_and_the_options_the_card_names
         }
         & zarr_flags
     )
+    # the stored floor is taken on both inputs
+    assert "--floor-decisions" in zarr_flags
     assert RECIPE.reading("zarr").id == "nemar-ica"
     assert RECIPE.seeds == ()
 
@@ -218,11 +222,25 @@ def test_the_plan_is_the_floors_steps_then_the_four_of_the_recipe_then_its_plugi
     # the plugins ran on a copy of the plan: the decomposition's own is the recipe's steps alone
     assert [step.step_id for step in fit.floor_result.plan.steps][-4:] == list(steps.STEP_ORDER)
     assert product.record["pipelineInfo"]["name"] == "nemar-ica"
-    # the floor's decisions carry the hash they would have had as the floor's own plan
+    # the floor's decisions carry the hash they have as the floor's own plan: nemar-ica starts from the
+    # floor with its own values, so it is a nemar-floor product's plan hash for the same recording
     nemar = product.record["extensions"]["nemar"]
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", nemar["floor_plan_hash"])
     assert nemar["floor_plan_hash"] != nemar["plan_hash"]
     assert fit.floor_plan_hash == nemar["floor_plan_hash"]
+    assert nemar["floor_plan_hash"] == fit.floor_result.plan.hash_as(
+        "nemar-floor", floor_steps.RECIPE_VERSION, "qc"
+    )
+
+
+def test_the_floor_nemar_ica_starts_from_is_the_floors_current_version():
+    """nemar-ica 1.0.0-b3 starts from nemar-floor 1.0.0-b3 as it is (the owner's option A): a move of
+    the floor's version is a move of nemar-ica's, and the stored floor it accepts is that version."""
+    assert (steps.RECIPE_VERSION, steps.FLOOR_VERSION) == ("1.0.0-b3", "1.0.0-b3")
+    assert (steps.FLOOR_RECIPE_ID, steps.FLOOR_VERSION) == (
+        floor_steps.RECIPE_ID,
+        floor_steps.RECIPE_VERSION,
+    )
 
 
 # ---- test 1: the same seed, threads and device give the same files ------------------------------
@@ -547,7 +565,7 @@ def test_the_archive_input_is_the_floor_copy_after_asr_and_its_matrix_is_matched
         if step["name"] in steps.PREPROCESSING_FUNCTIONS:
             shaped.append({"step": step["stepId"], "function": step["name"]})
     assert [entry["step"] for entry in shaped][-2:] == ["asr", "reref"]
-    assert {"step": "drift", "function": "eegprep.pop_eegfiltnew"} in shaped
+    assert {"step": "drift", "function": "eegprep.clean_drifts"} in shaped
     typed = [
         [name, kind]
         for name, kind in zip(fit.floor_result.all_names, fit.floor_result.all_types, strict=True)

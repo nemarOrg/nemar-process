@@ -1,5 +1,5 @@
 """``nemar-ica``'s command-line options (``--ica-engine``, ``--ica-device``, ``--ica-threads``,
-``--ica-max-iter``, ``--ica-parallel`` (``parallel.py``), and on a dataset directory ``--serving-index`` with the attestation of the commit it
+``--ica-max-iter``, ``--ica-parallel`` (``parallel.py``), ``--floor-decisions`` (``floor_source.py``), and on a dataset directory ``--serving-index`` with the attestation of the commit it
 was built from, ``--serving-index-commit`` and ``--serving-index-delta-path``) and the settings a run
 takes from them.
 
@@ -16,7 +16,7 @@ from typing import Any
 
 from nemar_process.common import device, serving_index, zarr_input
 from nemar_process.common.recipe import TIME_BUDGET_S, Identity, Option
-from nemar_process.nemar_ica import parallel, steps
+from nemar_process.nemar_ica import floor_source, parallel, steps
 
 
 def positive_int(text: str) -> int:
@@ -61,7 +61,20 @@ MAX_ITER = Option(
     "short test product says so)",
 )
 
-OPTIONS = (ENGINE, DEVICE, THREADS, MAX_ITER, parallel.PARALLEL, TIME_BUDGET_S)
+# On both inputs: the stored floor nemar-ica starts from (``floor_source.py``). Read once, while the
+# arguments are parsed, and held to the run before anything is created (``bind``); without it the floor
+# runs in the job with its own values.
+FLOOR_DECISIONS = Option(
+    "floor_decisions",
+    "--floor-decisions",
+    floor_source.read,
+    None,
+    "the stored nemar-floor product's desc-nemarfloor_decisions.json (or its product directory): the "
+    "floor is replayed from its decisions in place of being run; refused, with nothing written, when it "
+    "cannot be read or is another floor version, engine, dataset or input than the run's",
+)
+
+OPTIONS = (ENGINE, DEVICE, THREADS, MAX_ITER, parallel.PARALLEL, TIME_BUDGET_S, FLOOR_DECISIONS)
 
 # On a dataset directory only: the serving copy's index, as a file, from which the views of the serving
 # copy take each recording's channel group (``common/serving_index.py``). Without it those views are
@@ -110,7 +123,7 @@ SERVING_INDEX_DELTA_PATH = Option(
 SERVING_INDEX_OPTIONS = (SERVING_INDEX, SERVING_INDEX_COMMIT, SERVING_INDEX_DELTA_PATH)
 
 
-def bind(given: Mapping[str, Any], identity: Identity) -> dict[str, Any]:
+def bind_serving_index(given: Mapping[str, Any], identity: Identity) -> dict[str, Any]:
     """The options a run takes (``Recipe.bind_options``): with ``--serving-index-commit``, the serving
     index bound to the caller's attestation that it was built at that commit for the version whose tag
     commit is ``--source-commit`` (``serving_index.attest``), else the options as given. ``ValueError``,
@@ -140,6 +153,24 @@ def bind(given: Mapping[str, Any], identity: Identity) -> dict[str, Any]:
     attestation = serving_index.attest(identity.source_commit, commit, paths)
     bound[SERVING_INDEX.name] = index.attested(attestation)
     return bound
+
+
+def binder(input_kind: str):
+    """The options a run of ``input_kind`` takes (``Recipe.bind_options``): the stored floor held to
+    the run (``floor_source.admit``: a refusal is ``RunRefused``, before anything is created), then the
+    serving index bound to its attestation (``bind_serving_index``)."""
+
+    def bind(given: Mapping[str, Any], identity: Identity) -> dict[str, Any]:
+        stored = given.get(FLOOR_DECISIONS.name)
+        if stored is not None:
+            floor_source.admit(stored, identity, input_kind)
+        return bind_serving_index(given, identity)
+
+    return bind
+
+
+# The binding of a run of a dataset directory.
+bind = binder("bids")
 
 
 @dataclass(frozen=True)

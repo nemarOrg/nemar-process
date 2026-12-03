@@ -14,7 +14,7 @@ The ICLabel weights check belongs to a later phase.
 
 | Package | Pin | Where it is decided |
 |---|---|---|
-| eegprep with the `mne`, `pybids`, `picard`, `torch`, `pamica` and `iclabel` extras | one commit of sccn/eegprep's `develop` branch, `4df5bbe8cd4adcdcc9e1235b59d05854338778f4` (the commit of sccn/eegprep#832, see [upstream.md](upstream.md); its version still reads `0.5.0`, so every record names the commit too: [recipes.md](recipes.md)) | `pyproject.toml`, group `runtime`; the next move is to the eegprep release that contains it |
+| eegprep with the `mne`, `pybids`, `picard`, `torch`, `pamica` and `iclabel` extras | the `develop` merge commit of sccn/eegprep#1061 (the Zapline-plus port), `172b4d483ba64782a42a27fcc928162a39708db7`, which also holds sccn/eegprep#832 (see [upstream.md](upstream.md); its version still reads `0.5.0`, so every record names the commit too: [recipes.md](recipes.md)) | `pyproject.toml`, group `runtime`; the next move is to the eegprep release that contains it |
 | MNE-Python | `1.13.2` | the same |
 | pamica | `0.4.0` | the same |
 | NumPy, SciPy | as resolved | `uv.lock` |

@@ -1,6 +1,6 @@
 """Write or check the pinned decisions of ``nemar-floor`` on the EEG fixture.
 
-The golden files in ``tests/recipes/golden/nemar-floor-1.0.0-b2/`` are what the floor DECIDED for the
+The golden files in ``tests/recipes/golden/nemar-floor-1.0.0-b3/`` are what the floor DECIDED for the
 fixture recording: the channel table, the bad segments, and a small JSON of the plan hash, the
 rules, the skipped steps and the applied filters. They hold no float beyond the table's rounding and
 no measurement that depends on how a sum is accumulated, so they are the part of the output that
@@ -17,9 +17,10 @@ release itself) regenerates these files into the directory of the new version (`
 directory to ``nemar-floor-<RECIPE_VERSION>``, change ``GOLDEN`` and this text, and run the script).
 A move that changes no decision changes only ``recipe.version`` and ``plan_hash`` in
 ``decisions.json`` (the plan hash covers the recipe's name and version), and ``channels.tsv`` and
-``badsegments.tsv`` stay byte-identical. At ``1.0.0`` the plan hash is again the fixture's hash
-before the scheme, ``sha256:ffa6a154580dd7099bb4f2a6a5bf7a9b3f1f2ffc6a99e9a2603124702ebe35fd``,
-unless a decision changed (``tests/recipes/test_golden_decisions.py``; docs/recipes.md).
+``badsegments.tsv`` stay byte-identical. At ``1.0.0`` the plan hash is the fixture's hash with the
+version set to 1.0.0, ``sha256:146b4f664d0b671be942123bec786de9f6ae6fd85a377c0c5ce3e0c02445bc1a``,
+unless a decision changes (``tests/recipes/test_golden_decisions.py``; docs/recipes.md); it moved
+once, in 1.0.0-b3, when Zapline-plus replaced the band-stops (it was the hash from before the scheme).
 
 Run it in the runtime environment (``--group runtime``):
 
@@ -36,7 +37,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GOLDEN = ROOT / "tests" / "recipes" / "golden" / "nemar-floor-1.0.0-b2"
+GOLDEN = ROOT / "tests" / "recipes" / "golden" / "nemar-floor-1.0.0-b3"
 DATASET = ROOT / "tests" / "fixtures" / "eeg" / "dataset"
 RECORDING = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_eeg.edf"
 PRODUCT = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarfloor_"

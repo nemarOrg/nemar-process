@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/nemarOrg/nemar-cli/shared/contract/compute-launch.schema.json",
-  "title": "nemar.launch-spec.v2",
-  "description": "The launch specification NEMAR's Worker hands the launcher, and the shapes the launcher exchanges with the Worker and leaves on the node. The launch specification is a document of printable-ASCII JSON text, at most 65536 bytes: every byte is 0x20 to 0x7e, a character at or above U+007F is written as a lowercase \\uXXXX escape, a character outside the Basic Multilingual Plane as two, and JSON escapes the control characters. This schema describes that text. The document travels as the value of the environment variable NEMAR_LAUNCH_SPEC, as the base64url encoding (Request for Comments (RFC) 4648 section 5, alphabet A-Za-z0-9-_, no padding, no line breaks) of the bytes of that text, at most 87382 characters, and the encoding is canonical: encoding the decoded text again gives the value back. Its digests are over the text, never over the encoded value. Shared byte for byte between nemarOrg/nemar-cli (shared/contract/compute-launch.schema.json) and nemarOrg/nemar-process (launcher/schema/launch-spec.v2.json): whichever merges first writes it, the other copies it. Version 2 adds the optional member serving_index and nothing else, so every version 1 document is a version 2 document; a version 1 reader refuses a document that carries it, because the root is closed. The root validates the launch specification; $defs hold the bundle response, the serving index response, the outputs request and response, and the launcher's result, manifest and provenance documents. Requests and documents are closed (no unknown keys); the two responses (bundle_response, outputs_response) are open, and a reader ignores unknown keys. Exit numbers: 0, and 10 to 16 for the seven launcher failure codes in order. On the node, outputs are at work/outputs/<path> and the launcher directory holds result.json, provenance.json, manifest.json and launcher.log; in the results bucket the same files are jobs/<job_id>/outputs/<path> and jobs/<job_id>/launcher/<file>.",
+  "title": "nemar.launch-spec.v3",
+  "description": "The launch specification NEMAR's Worker hands the launcher, and the shapes the launcher exchanges with the Worker and leaves on the node. The launch specification is a document of printable-ASCII JSON text, at most 65536 bytes: every byte is 0x20 to 0x7e, a character at or above U+007F is written as a lowercase \\uXXXX escape, a character outside the Basic Multilingual Plane as two, and JSON escapes the control characters. This schema describes that text. The document travels as the value of the environment variable NEMAR_LAUNCH_SPEC, as the base64url encoding (Request for Comments (RFC) 4648 section 5, alphabet A-Za-z0-9-_, no padding, no line breaks) of the bytes of that text, at most 87382 characters, and the encoding is canonical: encoding the decoded text again gives the value back. Its digests are over the text, never over the encoded value. Shared byte for byte between nemarOrg/nemar-cli (shared/contract/compute-launch.schema.json) and nemarOrg/nemar-process (launcher/schema/launch-spec.v3.json): whichever merges first writes it, the other copies it. Version 2 adds the optional member serving_index and nothing else, so every version 1 document is a version 2 document; a version 1 reader refuses a document that carries it, because the root is closed. Version 3 adds the optional member derivative_inputs and nothing else, so every version 2 document is a version 3 document with the same bytes; a version 2 reader refuses a document that carries it. The root validates the launch specification; $defs hold the bundle response, the serving index response, the derivative input request and response, the outputs request and response, and the launcher's result, manifest and provenance documents. Requests and documents are closed (no unknown keys); the four responses (bundle_response, outputs_response, serving_index_response, derivative_input_response) are open, and a reader ignores unknown keys. Exit numbers: 0, and 10 to 16 for the seven launcher failure codes in order. On the node, outputs are at work/outputs/<path> and the launcher directory holds result.json, provenance.json, manifest.json and launcher.log; in the results bucket the same files are jobs/<job_id>/outputs/<path> and jobs/<job_id>/launcher/<file>.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -85,6 +85,40 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 67108864
+        }
+      }
+    },
+    "derivative_inputs": {
+      "description": "The stored derivative files the Worker staged for this job, each from a product of another recipe run on the same dataset version: the parent recipe, the parent derivative's key, the file's name at the root of that product, and the SHA-256 and size of the staged bytes. There is no URL: for each entry the launcher asks POST <api_base>/compute/jobs/<job_id>/derivative-input with job_token and the body derivative_input_request (the entry's sha256) for a presigned address (derivative_input_response), downloads the file before the job's network is fenced, checks its size and SHA-256, and binds /data/derived read-only, the file at /data/derived/<recipe>/<path>, the path the Worker names in args. No two entries have the same recipe and path, a rule this schema cannot state and a reader must enforce. A failure of the route or of the download, or a size or SHA-256 that differs, ends the job dataset_fetch_failed before the container runs (the detail derivative_input_mismatch for a size or SHA-256 that differs). Absent for every job the Worker staged no derivative file for.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["recipe", "key", "path", "sha256", "size"],
+        "properties": {
+          "recipe": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}(?![\\s\\S])"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?![\\s\\S])"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 268435456
+          }
         }
       }
     },
@@ -208,6 +242,34 @@
   "$defs": {
     "bundle_response": {
       "description": "POST <api_base>/compute/jobs/<job_id>/bundle: a short-lived presigned GET of the job's own archive. A response, so open: a reader ignores unknown keys (a running launcher must survive the Worker adding one).",
+      "type": "object",
+      "required": ["url", "expires_at"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^https?://[^\\s]+(?![\\s\\S])"
+        },
+        "expires_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?Z(?![\\s\\S])"
+        }
+      }
+    },
+    "derivative_input_request": {
+      "description": "POST <api_base>/compute/jobs/<job_id>/derivative-input, with job_token (and a runner job's lease): the SHA-256 of one entry of derivative_inputs in the job's recorded specification. Nothing else the request carries chooses what is signed. A request, so closed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256"],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
+        }
+      }
+    },
+    "derivative_input_response": {
+      "description": "The answer to derivative_input_request: a short-lived presigned GET of exactly the staged copy the job's recorded specification names, in the records bucket and never in the derivatives bucket, as the bundle response. A response, so open: a reader ignores unknown keys.",
       "type": "object",
       "required": ["url", "expires_at"],
       "properties": {

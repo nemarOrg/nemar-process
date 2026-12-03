@@ -87,6 +87,7 @@ def test_a_run_on_the_fixture_exits_zero_and_writes_the_product_tree(first_run):
     assert product_files(out) == sorted(
         [
             "desc-nemarfloor_dataquality.json",
+            "desc-nemarfloor_decisions.json",
             "desc-nemarfloor_recordings.tsv",
             "desc-nemarfloor_signalJourney.json",
             base + "badsegments.tsv",
@@ -424,7 +425,7 @@ def test_only_the_requested_recordings_are_processed(multi, tmp_path, cli):
 
 def test_the_table_says_what_the_bad_channel_step_assessed(first_run, multi, tmp_path, cli):
     (assessed,) = table_rows(first_run["out"])
-    assert (assessed["pct_good_channels"], assessed["n_bad_channels"]) == ("90.4762", "2")
+    assert (assessed["pct_good_channels"], assessed["n_bad_channels"]) == ("100.0000", "0")
     assert assessed["n_not_assessed"] == "0"
     code, _, _ = cli(
         "run",

@@ -163,6 +163,8 @@ LAUNCHER_DETAILS: dict[str, tuple[str, ...]] = {
         "disk_error",
         # the serving index the Worker staged is not the size or SHA-256 the specification names
         "serving_index_mismatch",
+        # a stored derivative file the Worker staged is not the size or SHA-256 the specification names
+        "derivative_input_mismatch",
     ),
     "entry_not_found": (),
     "runtime_error": (
@@ -229,6 +231,7 @@ PLATFORM_LAUNCHER_DETAILS = (
     "unsafe_path",
     "file_not_found",
     "serving_index_mismatch",
+    "derivative_input_mismatch",
     "incomplete_plan",
     "upload_failed",
     "outputs_refused",
@@ -248,6 +251,14 @@ SERVING_INDEX_DIR_NAME = "serving-index"
 SERVING_INDEX_FILE_NAME = "index.json"
 CONTAINER_SERVING_INDEX = CONTAINER_DATA + "/" + SERVING_INDEX_DIR_NAME
 CONTAINER_SERVING_INDEX_FILE = CONTAINER_SERVING_INDEX + "/" + SERVING_INDEX_FILE_NAME
+# The stored derivative files the Worker staged (``derivative_inputs``, ADR 0148 of nemar-cli): the
+# directory the launcher binds read-only beside the datasets, each file at ``<recipe>/<path>`` in it, the
+# path the Worker names in the job's arguments (nemar-cli: ``DERIVATIVE_INPUT_CONTAINER_DIR`` and
+# ``derivativeInputContainerPath``), and the most bytes one file may have
+# (``COMPUTE_DERIVATIVE_INPUT_MAX_BYTES``, which the schema's ``size`` maximum states).
+DERIVATIVE_INPUT_DIR_NAME = "derived"
+CONTAINER_DERIVED = CONTAINER_DATA + "/" + DERIVATIVE_INPUT_DIR_NAME
+DERIVATIVE_INPUT_MAX_BYTES = 256 * 1024 * 1024
 
 # A fixed word: what a `detail` may be. Never a value a person or a response chose.
 _WORD = re.compile(r"^[a-z0-9_]{1,64}$")

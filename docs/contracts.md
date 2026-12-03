@@ -6,7 +6,7 @@ Abbreviations: continuous integration (CI), JavaScript Object Notation (JSON), S
 
 | What | Where it is written | Copy here |
 |---|---|---|
-| The launch specification schema `nemar.launch-spec.v2` (version 1 and the optional `serving_index`, nemar-cli ADR 0141), with the `$defs` of the bundle response, the serving index response, the outputs request and response, and the launcher's `result`, `manifest` and `provenance` | `shared/contract/compute-launch.schema.json` | `launcher/schema/launch-spec.v2.json`, byte for byte |
+| The launch specification schema `nemar.launch-spec.v3` (version 1, the optional `serving_index` of version 2, nemar-cli ADR 0141, and the optional `derivative_inputs` of version 3, nemar-cli ADR 0148), with the `$defs` of the bundle response, the serving index response, the derivative input request and response, the outputs request and response, and the launcher's `result`, `manifest` and `provenance` | `shared/contract/compute-launch.schema.json` | `launcher/schema/launch-spec.v3.json`, byte for byte |
 | The seven failure codes and exit numbers 10 to 16 | `shared/compute-state.ts` (`LAUNCHER_FAILURE_CODES`) | `launcher/nemar_launch/codes.py` |
 | The launcher file names, the environment names (including `NEMAR_SIF_ROOT`), the environment allowlist, the output limits | `shared/contract/compute.ts` (`LAUNCHER_FILE_NAMES`, `LAUNCHER_ENV`, `JOB_ENV_ALLOWLIST`, `COMPUTE_MAX_OUTPUT_FILES`, `RESULT_MAX_FILE_BYTES`) | `launcher/nemar_launch/codes.py` and the schema's `env` |
 | The Worker's bound on the outputs request body (`outputsBodyLimitBytes`: `min(ceiling, max(floor, base + maxFiles × entry))`); the launcher caps its request at the ceiling, the most that bound can be, because the launch specification does not carry the job's result limit | `backend/src/services/compute-records.ts` (`OUTPUT_ENTRY_BYTES_MAX`, `OUTPUTS_BODY_BASE_BYTES`, `OUTPUTS_BODY_FLOOR_BYTES`, `OUTPUTS_BODY_CEILING_BYTES`), compared at the progress pin by `tests/contract/test_progress_drift.py` | `launcher/nemar_launch/codes.py` (`OUTPUTS_REQUEST_MAX_BYTES`) |
@@ -56,8 +56,8 @@ When the schema lands on nemar-cli `dev`, bump the pin to the commit of `dev` th
 ```bash
 NEMAR_CLI=/path/to/nemar-cli          # a checkout that contains the new commit
 REF=<the new nemar-cli commit, 40 hex digits>
-git -C "$NEMAR_CLI" show "$REF:shared/contract/compute-launch.schema.json" > launcher/schema/launch-spec.v2.json
-shasum -a 256 launcher/schema/launch-spec.v2.json && wc -c < launcher/schema/launch-spec.v2.json
+git -C "$NEMAR_CLI" show "$REF:shared/contract/compute-launch.schema.json" > launcher/schema/launch-spec.v3.json
+shasum -a 256 launcher/schema/launch-spec.v3.json && wc -c < launcher/schema/launch-spec.v3.json
 # edit tests/contract/nemar-cli-pin.json: ref, schema.sha256, schema.bytes
 git -C "$NEMAR_CLI" checkout --detach "$REF"    # the table is written from the working tree
 (cd "$NEMAR_CLI" && bun install --frozen-lockfile --ignore-scripts --production)   # no lifecycle script: husky would set core.hooksPath
@@ -126,7 +126,7 @@ Since phase P5 it holds a fourth, the cases and refusals of `nemar.ic-activity.v
 Since phase P4 (ADR 0137 C6) the recipes write two more things that bundle checks: each recording's recipe metrics (`extensions.nemar.metrics`), every one held to `nsc:/definitions/qualityMetric.schema.json` with the recipe as its producer, and the dataset document `desc-<label>_dataquality.json`, held to `nsc:/extensions/dataQuality.schema.json` at `level: dataset` with the writer's rules beside it (`common/dataquality.py`, [recipes.md](recipes.md)); `tests/recipes/test_recipe_metrics.py` replays the record-check vectors' `metric_producer_mismatch` cases on bare names, and the retired `docs/schemas/qc-summary.v1.json` has no copy anywhere.
 It also holds the three contracts of the launcher's standalone entry (ADR 0134 decision 8, [standalone.md](standalone.md)): the local launch specification (`shared/contract/compute-local-launch.schema.json`, copied to `launcher/schema/compute-local-launch.v1.json`), the recipe progress file (`shared/contract/compute-recipe-progress.schema.json`, copied to `launcher/schema/compute-recipe-progress.v1.json`) and the results report (`shared/contract/compute-results-report.schema.json`, copied to `launcher/schema/compute-results-report.v1.json`).
 `test_the_local_launch_shares_the_launch_specifications_members_and_rules` holds the local launch specification's shared members equal to the launch specification's copy, across the two pins.
-The commit is on nemar-cli's `dev` branch, where the pipeline progress epic (nemarOrg/nemar-cli#2324) merged; the bundle copy is neuroschema 0.6.1, re-vendored by nemarOrg/nemar-cli#2439 (issue nemarOrg/nemar-cli#2411).
+On the epic branch `epic/floor-then-ica` the commit is `56700b87`, a commit on nemarOrg/nemar-cli#2586's branch, a draft that moves `nemar-floor` and `nemar-ica` to `1.0.0-b3` in the registry and the vectors on top of nemar-cli's `dev` branch and has taken nemarOrg/nemar-cli#2594 (Zapline-plus's one `line_noise` step in the b3 checkpoint maps); after that pull request merges (after the image release) the pin moves to the merged commit. The bundle copy is neuroschema 0.6.2 from nemar-cli's `dev` branch (0.6.1 was re-vendored by nemarOrg/nemar-cli#2439, issue nemarOrg/nemar-cli#2411).
 
 - `test_each_copy_is_the_pinned_bytes` needs no checkout and always runs.
 - `test_each_copy_matches_nemar_cli_at_the_pinned_ref` and the constant tests compare with nemar-cli's own files at the pinned commit through `git show`, using a checkout named by `NEMAR_CLI_PROGRESS_DIR` or a `nemar-cli` directory beside this checkout.

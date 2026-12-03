@@ -162,11 +162,13 @@ def _number(field: bytes) -> int:
 def _edf(path: Path) -> Header:
     """The fixed header: the number of signals, of data records, and of samples in each record.
 
-    MNE counts the data records twice, from the header and from the bytes that follow it, and keeps
-    the count of the file when the two differ (``_read_edf_header``). A header that says one record
-    over a file that holds two is two records to the loader. The larger of the two counts is the
-    size here, so that a header that says less than the file holds does not get a recording past
-    the limit and one that says more is still counted. The reader is chosen by the extension, and a
+    The readers count the data records differently: eegprep's own EDF and BDF decoder (what
+    ``pop_load_frombids`` reads them with at the pinned commit) takes the header's count and, when the
+    header says -1, the count of the bytes that follow it; MNE (eegprep's reader for an EDF+D or BDF+D
+    with gaps, and before that pin for every EDF) keeps the count of the file when the two differ
+    (``_read_edf_header``). The larger of the two counts is the size here, so that a header that says
+    less than the file holds does not get a recording past the limit whichever reader reads it, and
+    one that says more is still counted. The reader is chosen by the extension, and a
     value is three bytes in a BDF file and two in an EDF.
     """
     width = 3 if path.suffix.lower() == ".bdf" else 2

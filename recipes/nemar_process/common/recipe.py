@@ -41,6 +41,13 @@ STORED_CHECKPOINT = "stored"
 MAX_CHECKPOINTS = 8
 CHECKPOINT_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
 STEP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+# The words a row of the recordings table may hold as the `step` (STEP_RE, the progress contract's step
+# word, which every step id and plugin name is) and the `detail` of a recording that did not succeed
+# (a fixed word or an exception's class name, never a message); the command writes a fixed word in
+# place of anything else (`cli.row_for`), so one recording's row cannot hold text a reader refuses.
+DETAIL_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
+INVALID_STEP = "invalid_step"
+INVALID_DETAIL = "invalid_detail"
 
 Checkpoints = tuple[tuple[str, tuple[str, ...]], ...]
 
@@ -281,6 +288,8 @@ class RunContext:
     # What a recipe whose input is not a dataset directory reads from (the Zarr source of
     # `nemar-floor --input zarr`); None for a run that reads a directory.
     source: Any = None
+    # What a merge (``aggregate``) carries over from its inputs, ``Recipe.merge_inputs``; empty for a run.
+    merged: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -307,6 +316,44 @@ class RecipeInfo:
     pipeline_type: str = "quality-control"
 
 
+class RunRefused(ValueError):
+    """A run its options cannot serve, refused before anything is created (``Recipe.bind_options``):
+    ``word`` is one fixed word. The command prints ``run_refused: <word>`` and exits 2 (usage), and
+    nothing is written."""
+
+    def __init__(self, word: str) -> None:
+        super().__init__(word)
+        self.word = word
+
+
+@dataclass(frozen=True)
+class DatasetDocument:
+    """A file at the root of a product that a recipe builds from what the run already wrote.
+
+    ``suffix`` and ``extension`` name it (``naming.dataset_path``: ``desc-<label>_<suffix>.<ext>``).
+    ``render`` is called by the command after the last recording and before the dataset record, with
+    the recipe, the product directory, the typed rows of the recordings table, the run's context and
+    the table's ``location``, ``sha256`` and ``size``, and returns the file's text. The command writes
+    it, lists it in the dataset record (``extensions.nemar.dataset_files``) and, in ``aggregate``,
+    rebuilds it from the merged product instead of copying an input's. A ``render`` that raises a
+    ``ValueError`` ends the run with exit 1 and ``internal_error: DatasetDocumentRefused <file> <word>``
+    (the error's ``reason`` when it has one, else its class name), and no dataset record is written.
+    """
+
+    suffix: str
+    extension: str
+    render: Callable[
+        [Recipe, Path, Sequence[Mapping[str, Any]], RunContext, Mapping[str, Any]], str
+    ]
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", self.suffix) or self.extension not in (
+            "json",
+            "tsv",
+        ):
+            raise ValueError("a dataset document is named by a BIDS suffix and json or tsv")
+
+
 class RunRecording(Protocol):
     """The function that processes one recording into a private directory.
 
@@ -330,6 +377,16 @@ def _nothing_extra(options: Mapping[str, Any]) -> dict[str, Any]:
 
 def _no_preflight(options: Mapping[str, Any]) -> None:
     return None
+
+
+def _no_gate(rows: Sequence[Mapping[str, Any]], out: Path) -> dict[str, Any] | None:
+    return None
+
+
+def _nothing_merged(
+    inputs: Sequence[tuple[Mapping[str, Any], Path]],
+) -> dict[str, Any]:
+    return {}
 
 
 def _no_record_extras(context: RunContext) -> dict[str, Any]:
@@ -370,8 +427,20 @@ class Recipe:
       steps and hooks) with this one's name, version and label, and each reading an input of its own;
       ``--input`` (``INPUT_OPTION``, which the recipe lists in ``options``) chooses among this value
       and its variants (``reading``). A variant has none of its own.
+    * ``dataset_documents``: files at the root of the product that the recipe builds from the
+      recordings' files and the table (``DatasetDocument``); none by default. A variant declares the
+      same names.
     * ``dataset_extras``: keys added to ``extensions.nemar`` of the dataset record, read after the
       last recording (what a recipe that reads a remote source says about it).
+    * ``data_gate``: from the typed rows of the recordings table and the product directory (its
+      records written), after the last recording, the
+      recipe's account of the recordings its data gate ruled out, which the dataset record states as
+      ``extensions.nemar.data_gate``, or None (the default) for a recipe without one. Its ``outcome``
+      is None, or a word of ``cli.GATED_EXITS`` that ends the run with that exit in place of 4 (the
+      run tried nothing the gate let through: nemar-ica's ``gate.outcome``).
+    * ``merge_inputs``: what ``aggregate`` carries over from its inputs into the merge's context
+      (``RunContext.merged``), given each input's dataset record ``extensions.nemar`` and directory;
+      nothing by default (nemar-ica carries its stored floor's lineage when every input agrees).
     * ``checkpoints``: the coarse stages the recipe reports live progress at (ADR 0134 decision 2),
       each with the steps that belong to it (``check_checkpoints``). Empty: the recipe writes no
       progress file and its jobs report job-level states only. A variant carries the same map.
@@ -399,6 +468,11 @@ class Recipe:
     preflight: Callable[[Mapping[str, Any]], None] = _no_preflight
     input: Input = "bids"
     dataset_extras: Callable[[RunContext], dict[str, Any]] = _no_record_extras
+    data_gate: Callable[[Sequence[Mapping[str, Any]], Path], dict[str, Any] | None] = _no_gate
+    merge_inputs: Callable[[Sequence[tuple[Mapping[str, Any], Path]]], dict[str, Any]] = (
+        _nothing_merged
+    )
+    dataset_documents: tuple[DatasetDocument, ...] = ()
     variants: tuple[Recipe, ...] = ()
     checkpoints: Checkpoints = ()
     bind_options: Callable[[Mapping[str, Any], Identity], dict[str, Any]] = _options_as_given
@@ -429,6 +503,10 @@ class Recipe:
                 raise ValueError("a variant has no variants of its own")
             if variant.checkpoints != self.checkpoints:
                 raise ValueError("a variant reports progress at the same checkpoints")
+            if [(d.suffix, d.extension) for d in variant.dataset_documents] != [
+                (d.suffix, d.extension) for d in self.dataset_documents
+            ]:
+                raise ValueError("a variant writes the same dataset documents")
             kinds.append(variant.input)
         if len(set(kinds)) != len(kinds):
             raise ValueError(

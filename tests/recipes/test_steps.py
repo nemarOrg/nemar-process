@@ -19,6 +19,7 @@ from eegprep import (
     clean_flatlines,
     clean_windows,
     pop_select,
+    zapline_plus,
 )
 from nemar_process.common import io, plan, qc
 from nemar_process.common.errors import RecordingError, RecordingSkipped
@@ -39,6 +40,7 @@ ORDER = [
     "flatline",
     "drift",
     "line_noise_measure",
+    "line_noise",
     "bad_channels",
     "bad_windows",
     "qc",
@@ -56,18 +58,7 @@ def sha256_of(array, dtype):
 def test_the_fixtures_plan_is_the_pinned_order(fixture_result):
     plan = fixture_result.plan
     assert [step.step_id for step in plan.steps] == ORDER
-    assert plan.skipped == [
-        {
-            "step_id": "line_noise_50",
-            "function": "eegprep.pop_eegfiltnew",
-            "reason": "below_threshold",
-        },
-        {
-            "step_id": "line_noise_60",
-            "function": "eegprep.pop_eegfiltnew",
-            "reason": "below_threshold",
-        },
-    ]
+    assert plan.skipped == []
     assert plan.rules == ["signal-channels-typed", "locations-usable"]
     assert (plan.recipe_id, plan.recipe_version) == ("nemar-floor", PINNED_RECIPE_VERSION)
 
@@ -81,7 +72,11 @@ def test_every_step_carries_the_literal_function_and_parameters(fixture_result):
 
 
 def test_the_floor_agrees_with_eegprep_called_with_those_literals(fixture_result):
-    """Repeat the calls here, with the table above, and compare what the floor recorded."""
+    """Repeat the calls here, with the table above, and compare what the floor recorded.
+
+    Zapline-plus is eegprep's own fit and output here, without the floor's extra pass
+    (``extra_pass_db``), so its samples are not the floor's (``test_line_noise.py`` pins the floor's
+    to the fit's bit for bit), and no decision below moves with that."""
     loaded = loaded_fixture()
     eeg = loaded.eeg
     types = [str(c["type"]) for c in eeg["chanlocs"]]
@@ -89,6 +84,7 @@ def test_the_floor_agrees_with_eegprep_called_with_those_literals(fixture_result
     work = clean_flatlines(work, max_flatline_duration=5.0, max_allowed_jitter=20.0)
     work = clean_drifts(work, transition=(0.25, 0.75), attenuation=80.0, method="fft")
     kernel_sha = sha256_of(work["etc"]["clean_drifts_kernel"], "<f8")
+    work, report = zapline_plus(work, None, minfreq=47.0, maxfreq=63.0)
     work = clean_channels(
         work,
         corr_threshold=0.8,
@@ -98,23 +94,24 @@ def test_the_floor_agrees_with_eegprep_called_with_those_literals(fixture_result
         num_samples=50,
         subset_size=0.25,
     )
-    gone = [
-        c
-        for c, keep in zip(
-            fixture_result.signal_names, work["etc"]["clean_channel_mask"], strict=True
-        )
-        if not keep
-    ]
+    # clean_channels writes the mask only when it removes a channel
+    kept = work["etc"].get("clean_channel_mask", [True] * len(fixture_result.signal_names))
+    gone = [c for c, keep in zip(fixture_result.signal_names, kept, strict=True) if not keep]
     _, mask = clean_windows(work, max_bad_channels=0.2, zthresholds=(-3.5, 5.0))
 
     plan = fixture_result.plan
     assert step_of(plan, "drift").quality["kernelSha256"] == kernel_sha
     assert step_of(plan, "drift").quality["kernelLength"] == 1005
-    assert step_of(plan, "bad_channels").quality["removedChannels"] == gone == ["O1", "T6"]
+    line = step_of(plan, "line_noise").quality
+    assert line["noiseFrequenciesHz"] == report["config"]["noisefreqs"] == [60.009765625]
+    assert line["componentsRemoved"] == [[c["n_removed"] for c in report["filters"][0]]]
+    # with the fixture's 60 Hz line (7.5 dB, under the band-stops' old 10 dB threshold, so it was never
+    # removed before) taken out, RANSAC's noise criterion no longer flags O1 and T6
+    assert step_of(plan, "bad_channels").quality["removedChannels"] == gone == []
     assert step_of(plan, "bad_channels").quality["branch"] == "ransac"
     assert sha256_of(fixture_result.sample_mask, bool) == sha256_of(mask, bool)
     assert step_of(plan, "bad_windows").quality["nSegments"] == 40
-    assert step_of(plan, "bad_windows").quality["percentGoodSamples"] == 49.4043
+    assert step_of(plan, "bad_windows").quality["percentGoodSamples"] == 42.2908
 
 
 def test_the_fixture_has_no_flat_channel_and_the_masks_say_so(fixture_result):
@@ -123,7 +120,7 @@ def test_the_fixture_has_no_flat_channel_and_the_masks_say_so(fixture_result):
         "removedChannels": [],
     }
     assert fixture_result.kept_after_flatline.all()
-    assert fixture_result.kept_final.sum() == 19
+    assert fixture_result.kept_final.sum() == 21
     assert fixture_result.signal_names[-2:] == ["Pg1", "Pg2"]
     assert "ECG" not in fixture_result.signal_names
     assert fixture_result.all_names[-1] == "ECG"
@@ -140,14 +137,14 @@ def test_the_fixtures_channels_without_coordinates_are_named_and_judged_on_noise
     assert quality["notAssessedChannels"] == []
     channels = fixture_result.metrics["channels"]
     assert (channels["nNoiseOnly"], channels["nNotAssessed"]) == (2, 0)
-    assert (channels["nFlatline"], channels["nBad"], channels["nGood"]) == (0, 2, 19)
+    assert (channels["nFlatline"], channels["nBad"], channels["nGood"]) == (0, 0, 21)
     rows = {row[0]: row[2:] for row in outputs.channel_rows(fixture_result)}
     for name in ("Pg1", "Pg2"):
         status, description, reason = rows[name]
         assert (status, reason) == ("good", "noise_only")
         assert "no coordinates" in description
     assert rows["Fp1"] == ["good", None, None]
-    assert rows["O1"][0] == "bad"
+    assert rows["O1"] == ["good", None, None]
 
 
 def test_the_signal_channels_step_names_what_it_left_out(fixture_result):
@@ -176,7 +173,7 @@ def test_a_flat_segment_is_found_because_flatline_runs_before_the_drift_filter()
     assert step_of(result.plan, "flatline").quality["removedChannels"] == ["C3"]
     # and the masks compose: the flat channel, then the bad channels RANSAC found among the rest
     assert not result.kept_after_flatline[result.signal_names.index("C3")]
-    assert result.kept_final.sum() < result.kept_after_flatline.sum()
+    assert not (result.kept_final & ~result.kept_after_flatline).any()
     assert not result.kept_final[result.signal_names.index("C3")]
     assert step_of(result.plan, "qc").quality["percentGoodChannels"] == pytest.approx(
         100.0 * result.kept_final.sum() / 21, abs=1e-4
@@ -214,13 +211,12 @@ def test_a_short_all_eeg_recording_skips_the_signal_channels_and_the_two_window_
         "flatline",
         "drift",
         "line_noise_measure",
+        "line_noise",
         "qc",
     ]
     reasons = {(s["step_id"], s["reason"]) for s in plan.skipped}
     assert reasons == {
         ("signal_channels", "all_channels_are_signal"),
-        ("line_noise_50", "below_threshold"),
-        ("line_noise_60", "below_threshold"),
         ("bad_channels", "too_short"),
         ("bad_windows", "too_short"),
     }
@@ -390,7 +386,8 @@ def test_one_channel_that_shares_nothing_is_removed_and_the_others_are_kept(tmp_
 
 
 def synthetic_floor(directory):
-    """Six correlated channels of 70 s at 250 Hz, no locations: every step but the band-stops runs."""
+    """Six correlated channels of 70 s at 250 Hz, no locations: every step runs (Zapline-plus finds no
+    line and leaves the samples as they were)."""
     data = correlated_channels(np.random.default_rng(30), 6, 250 * 70)
     write_set(directory / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(directory)
@@ -412,7 +409,7 @@ def synthetic_floor(directory):
         (steps, "FEW_CHANNELS", 3, [("bad_channels", ("rules", "few_channels"))]),
         (steps, "MIN_NOLOCS_SRATE_HZ", 105.0, [("bad_channels", ("rules", "min_nolocs_srate_hz"))]),
         (qc, "MIN_LOCATED_CHANNELS", 5, [("bad_channels", ("rules", "min_located_channels"))]),
-        (qc, "LINE_THRESHOLD_DB", 12.0, [("line_noise_measure", ("threshold_db",))]),
+        (steps, "ZAPLINE_MIN_DURATION_S", 9.0, [("line_noise", ("rules", "min_duration_s"))]),
     ],
 )
 def test_the_plan_hash_changes_with_each_rule_constant(

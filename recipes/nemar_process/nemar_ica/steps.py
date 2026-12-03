@@ -1,7 +1,8 @@
 """``nemar-ica``'s step table: every value a step passes, in one place.
 
-The floor's steps come first, with the floor's parameters (``nemar_floor/steps.py``); this table is
-what the recipe adds after them: ASR with its state, the average reference, the decomposition and
+The floor's steps come first, with the floor's own parameters (``nemar_floor/steps.py``), run in the
+job or replayed from the stored floor's decisions (``floor_source.py``); this table is what the recipe
+adds after them: ASR with its state, the average reference, the decomposition and
 ICLabel. Each call is eegprep's, and, through ``jsonable``, the parameters the record states: the
 two cannot drift apart. Values eegprep applies without being asked are read from its signature at
 run time, never copied here.
@@ -18,7 +19,16 @@ from __future__ import annotations
 from typing import Any
 
 RECIPE_ID = "nemar-ica"
-RECIPE_VERSION = "1.0.0-b2"
+RECIPE_VERSION = "1.0.0-b3"
+
+# The floor nemar-ica starts from: ``nemar-floor`` at this version, with the floor's own values, either
+# replayed from that version's stored decisions (``--floor-decisions``, ``floor_source.py``) or run in the
+# job. A stored floor of another version is refused (``floor_version_refused``), and ``floor_plan_hash`` in
+# each record is the floor's part of the plan hashed under this name and version, which is the stored
+# floor's own plan hash. A move of the floor's version is a move of nemar-ica's
+# (``tests/recipes/test_nemar_ica.py`` holds the two equal).
+FLOOR_RECIPE_ID = "nemar-floor"
+FLOOR_VERSION = "1.0.0-b3"
 
 STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 
@@ -32,11 +42,11 @@ CHECKPOINTS = (
     (
         "preprocess",
         (
+            "floor_decisions",
             "flatline",
             "drift",
             "line_noise_measure",
-            "line_noise_50",
-            "line_noise_60",
+            "line_noise",
             "qc_amplitude",
             "bad_channels",
             "bad_windows",
@@ -69,9 +79,11 @@ PLUGIN_PROVIDES = ("nemar-floor", "nemar-ica")
 LAYOUT_ROLE = "layout"
 RECIPE_ROLES = (LAYOUT_ROLE,)
 
-# Step ids that are not steps of the record but name where a recording can end (the floor's, and the two
-# checks nemar-ica makes before ASR): counted at `preprocess`, in CHECKPOINTS and not in STEP_ORDER.
-PRE_CHECKS = ("qc_amplitude", "ica_eligibility", "iclabel_locations")
+# Step ids that are not steps of the record but name where a recording can end (the floor's
+# `qc_amplitude`, and nemar-ica's three: `floor_decisions`, the stored floor's decisions checked before
+# the floor's steps, then `ica_eligibility` and `iclabel_locations` before ASR): counted at `preprocess`,
+# in CHECKPOINTS and not in STEP_ORDER.
+PRE_CHECKS = ("floor_decisions", "qc_amplitude", "ica_eligibility", "iclabel_locations")
 
 DESCRIPTIONS = {
     "asr": (
@@ -138,6 +150,19 @@ USE_GRAD_NORM = True
 MIN_GRAD_NORM = 1e-7
 RANK_CAP = 64
 MIN_RANK = 2
+# Enough data to decompose (the owner's ruling of 2026-12-01, after Onton and Makeig): the frames the
+# decomposition is given, every sample of the recording (ASR repairs and nothing is cut, AMICA's
+# rejection is off), over the square of its rank, must be at least this, ideally 30. Below it a
+# recording is skipped (`ica_ineligible`, `insufficient_data`), and its frames, rank and ratio are
+# written in its row; such recordings are to be pooled across a dataset later, by a design of its own.
+MIN_FRAMES_PER_SQUARED_RANK = 20.0
+# The floor's reasons for skipping its line-noise step that leave line noise in the recording, beyond
+# what the floor can clean (Zapline-plus does not run under 8 s): the owner's ruling of 2026-12-02 makes
+# this a warning, not a gate. Such a recording is decomposed when the gate lets it through (rank and K),
+# on the floor's data as it is (Zapline-plus did not run on it, and no notch filter is ever applied), and
+# its record carries the warning `line_noise_beyond_floor` (``pipeline.line_noise_warning``).
+LINE_NOISE_BEYOND_FLOOR_SKIPS = ("too_short",)
+LINE_NOISE_BEYOND_FLOOR = "line_noise_beyond_floor"
 DEFAULT_MAX_ITER = 4000
 
 ICLABEL_FUNCTION = "eegprep.pop_iclabel"
@@ -186,7 +211,7 @@ INPUT_PROFILES = {"bids": "archive", "zarr": "serving"}
 
 # What the decomposition was given (docs/recipes.md, "The decomposition input"), stated in the record's
 # `extensions.nemar.ica.decomposition_input`: the same chain on both inputs (the floor's channel
-# selection, flatline and bad-channel removal, drift high-pass and line-noise band-stops, then ASR and
+# selection, flatline and bad-channel removal, drift filter and Zapline-plus line-noise removal, then ASR and
 # the average reference), named by the steps of the plan whose functions change the data the fit gets.
 ARCHIVE_SOURCE = "archive"
 SERVING_SOURCE = "serving_copy"
@@ -196,7 +221,7 @@ PREPROCESSING_FUNCTIONS = (
     "eegprep.pop_select",
     "eegprep.clean_flatlines",
     "eegprep.clean_drifts",
-    "eegprep.pop_eegfiltnew",
+    "eegprep.zapline_plus",
     "eegprep.clean_channels",
     "eegprep.clean_channels_nolocs",
     ASR_FUNCTION,
@@ -306,14 +331,10 @@ MIDSEGMENT_CAPTION = (
     "copy holds it, with the floor's bad channels and segments marked."
 )
 
-# The floor's three values nemar-ica sets in place of the floor's own (the owner's legacy NEMAR
-# settings, 2026-11-23): a 0.5 Hz FIR high-pass (pop_eegfiltnew, legacy's call) in place of
-# clean_drifts, RANSAC's correlation threshold of 0.85 in place of 0.8, and a channel removed when it is
-# bad for more than half the recording (0.5 in place of 0.4): legacy's clean_rawdata default and
-# eegprep's clean_artifacts default (ChannelCriterionMaxBadTime), which legacy never changed.
-HIGHPASS_HZ = 0.5
-CORR_THRESHOLD = 0.85
-MAX_BROKEN_TIME = 0.5
+
+def frames_per_squared_rank(frames: int, rank: int) -> float:
+    """How much data the decomposition gets for its size: its frames over the square of its rank."""
+    return frames / float(rank * rank)
 
 
 def rank_of(n_good: int) -> int:

@@ -36,6 +36,7 @@ def directory_binds() -> list[run.Bind]:
         run.Bind("/scratch/code", "/code", True),
         run.Bind("/scratch/data", "/data/nm000104", True),
         run.Bind("/scratch/serving-index", "/data/serving-index", True),
+        run.Bind("/scratch/derived", "/data/derived", True),
     ]
 
 

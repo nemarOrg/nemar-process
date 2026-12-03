@@ -33,11 +33,17 @@ Exit codes (the launcher records any non-zero one as ``runtime_error``, ``entry_
 numbers 10 to 16 are not used here):
 
     0  the run completed and the dataset record was written, whatever the mix of outcomes
-    1  internal_error: an uncaught error in the program itself (the class name only)
-    2  usage
+    1  internal_error: an uncaught error in the program itself (the class name only); a dataset
+       document the product cannot give (the floor's decisions file) is ``internal_error:
+       DatasetDocumentRefused <file> <word>`` and no dataset record is written
+    2  usage; a run the recipe's options cannot serve is ``run_refused: <word>`` (nemar-ica's stored
+       floor that does not match the run: ``floor_decisions_unusable``, ``floor_version_refused``,
+       ``floor_engine_differs``, ``floor_dataset_differs``, ``floor_input_differs``), and nothing is
+       written
     3  no_recordings: no EEG recording was found (the dataset record is still written)
     4  no_recording_succeeded: recordings were found, at least one was not skipped for its format
-       (it failed, or was skipped for another reason), and none succeeded (the record is written)
+       (it failed, or was skipped for another reason), and none succeeded (the record is written);
+       not when a recipe's data gate ruled out every such recording (17)
     5  output_unusable: ``--out`` cannot be created or written, or already holds product files, or
        the dataset record cannot be written
     6  dataset_unreadable: ``--dataset-dir`` (or an ``--in``) is missing, not a directory, or cannot
@@ -53,6 +59,9 @@ numbers 10 to 16 are not used here):
        decided before anything is created, so nothing is written, and no other engine is used
     9  time_budget_exhausted: ``--time-budget-s`` left recordings out (skipped, ``time_budget``); the
        dataset record is written, and the dataset is not complete
+   17  ica_data_gated: none succeeded, and the recipe's data gate ruled out every recording not
+       skipped for its format (nemar-ica's ``insufficient_data`` and ``rank_too_low``); the record and
+       ``desc-nemarica_datagate.json`` are written (``nemar_ica/gate.py``)
 
 Each recording runs inside one failure boundary: its files are written into a private directory
 under ``--out`` and moved into place only when every file and the record exist, so a failed
@@ -70,6 +79,7 @@ import contextlib
 import copy
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -81,7 +91,7 @@ import time
 import uuid
 import warnings
 from collections.abc import Generator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -121,7 +131,18 @@ from nemar_process.common.errors import (
     Status,
     is_cuda_out_of_memory,
 )
-from nemar_process.common.recipe import INPUTS, Identity, Option, Recipe, RunContext
+from nemar_process.common.recipe import (
+    DETAIL_RE,
+    INPUTS,
+    INVALID_DETAIL,
+    INVALID_STEP,
+    STEP_RE,
+    Identity,
+    Option,
+    Recipe,
+    RunContext,
+    RunRefused,
+)
 from nemar_process.recipes import REGISTRY, RETIRED
 
 EXIT_OK = 0
@@ -134,6 +155,12 @@ EXIT_DATASET_UNREADABLE = 6
 EXIT_NO_COMPATIBLE = 7
 EXIT_ENGINE_UNAVAILABLE = 8
 EXIT_TIME_BUDGET = 9
+# A recipe's data gate ruled out every recording it could try (``Recipe.data_gate``): nemar-ica's
+# ``gate.outcome``. Past the launcher's own 10 to 16, which the entry never uses.
+EXIT_ICA_DATA_GATED = 17
+GATED_EXITS = {
+    "ica_data_gated": EXIT_ICA_DATA_GATED,
+}
 
 # The clock the time budget reads. A module attribute so that a test sets the time by hand.
 CLOCK = time.monotonic
@@ -336,7 +363,16 @@ def outcome_of(error: BaseException) -> tuple[Status, Code, str | None, str | No
 def row_for(
     path: str, status: Status, code: Code, step: str | None = None, detail: str | None = None
 ) -> dict[str, Any]:
-    """The table row of a recording that did not succeed: only a class name or a fixed word as detail."""
+    """The table row of a recording that did not succeed: only a class name or a fixed word as detail.
+
+    A step that is not a step word (``STEP_RE``) is written as ``invalid_step`` and a detail that is
+    not a word (``DETAIL_RE``) as ``invalid_detail``: whatever a recipe raised, the row holds only
+    words a reader of the table accepts, so one recording cannot make the dataset's files unreadable
+    (the floor's decisions file reads every row)."""
+    if step is not None and not (isinstance(step, str) and STEP_RE.fullmatch(step)):
+        step = INVALID_STEP
+    if detail is not None and not (isinstance(detail, str) and DETAIL_RE.fullmatch(detail)):
+        detail = INVALID_DETAIL
     return {
         "path": path,
         "datatype": "eeg",
@@ -345,6 +381,21 @@ def row_for(
         "step": step,
         "detail": detail,
     }
+
+
+def with_facts(recipe: Recipe, row: dict[str, Any], error: BaseException) -> dict[str, Any]:
+    """``row`` with the numbers a recording's error measured (``RecordingError.facts``) that are columns
+    of the recipe's table and not one of the row's own words; anything else is left out, and a value
+    that is not a finite number (or is a bool) is too, so the row stays one the table writes."""
+    facts = getattr(error, "facts", None) or {}
+    columns = {column.name for column in recipe.columns} - set(row)
+    for name, value in facts.items():
+        if name not in columns or isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if isinstance(value, float) and not math.isfinite(value):
+            continue
+        row[name] = value
+    return row
 
 
 def report(path: str, row: dict[str, Any]) -> None:
@@ -418,7 +469,7 @@ def stage_recording(
         return product.row, list(product.files)
     except Exception as error:  # noqa: BLE001  one recording's failure (a MemoryError too) never ends the run
         shutil.rmtree(private, ignore_errors=True)
-        return row_for(recording.path, *outcome_of(error)), None
+        return with_facts(recipe, row_for(recording.path, *outcome_of(error)), error), None
     except BaseException:  # a SIGTERM's SystemExit: nothing of the recording stays
         shutil.rmtree(private, ignore_errors=True)
         raise
@@ -474,13 +525,13 @@ def finalize(
     started_utc: str,
     built_by: tuple[dict[str, Any] | None, str | None] | None = None,
     resumed: int | None = None,
-) -> tuple[dict[str, Any], int, int]:
+) -> tuple[dict[str, Any], int, int, str | None]:
     """Build and write the dataset record from the table in ``out``, and its dataQuality document.
 
-    Returns the record, how many of the recordings in the table were skipped for their format, and
-    how many were left out by the time budget, which with the counts in the record tell the exit
-    code apart (``exit_for``). ``built_by`` is the build of the rows when they were made elsewhere
-    (the aggregate); a run states its own. ``resumed`` is how many ``time_budget`` rows a merge
+    Returns the record, how many of the recordings in the table were skipped for their format, how
+    many were left out by the time budget, and the outcome of the recipe's data gate (or None),
+    which with the counts in the record tell the exit code apart (``exit_for``). ``built_by`` is
+    the build of the rows when they were made elsewhere (the aggregate); a run states its own. ``resumed`` is how many ``time_budget`` rows a merge
     with ``--resume`` replaced (zero when it replaced none); it is None, and the record has no such
     field, for a run and for a merge that was not asked to resume.
     """
@@ -488,15 +539,27 @@ def finalize(
     table_path = out / naming.dataset_path(label, "recordings", "tsv")
     rows = table.read_rows(table_path, recipe.columns)
     size, digest = files.size_and_sha256(table_path)
+    table_info = {"location": table_path.name, "sha256": digest, "size": size}
+    extras = recipe.dataset_extras(context)
+    written = write_dataset_documents(recipe, out, rows, context, table_info)
+    if written:
+        extras = {**extras, "dataset_files": written}
+    # after the dataset documents: a recipe's gate summary may read its own (nemar-ica's gate
+    # document), so what the recordings' records say is read once
+    gate = recipe.data_gate(rows, out)
+    if gate is not None:
+        if gate["outcome"] is not None and gate["outcome"] not in GATED_EXITS:
+            raise RuntimeError("a data gate outcome the command has no exit for")
+        extras = {**extras, "data_gate": gate}
     record = records.build_dataset_record(
         recipe,
         rows=rows,
-        table_info={"location": table_path.name, "sha256": digest, "size": size},
+        table_info=table_info,
         context=context,
         ignored_datatypes=ignored,
         started_utc=started_utc,
         finished_utc=determinism.utc_now(),
-        nemar_extra=recipe.dataset_extras(context),
+        nemar_extra=extras,
         built_by=built_by,
     )
     if resumed is not None:  # beside pending_count, which counts the budget rows still left
@@ -510,15 +573,68 @@ def finalize(
         record,
         sum(1 for row in rows if row["code"] == UNSUPPORTED_FORMAT),
         sum(1 for row in rows if row["code"] == TIME_BUDGET),
+        None if gate is None else gate["outcome"],
     )
 
 
+class DatasetDocumentRefused(Exception):
+    """A dataset document could not be built from the product (``Recipe.dataset_documents``): the
+    run ends with exit 1 and the line ``internal_error: DatasetDocumentRefused <file> <word>``, and
+    no dataset record is written."""
+
+    def __init__(self, location: str, word: str) -> None:
+        super().__init__("{} {}".format(location, word))
+        self.location = location
+        self.word = word
+
+
+def write_dataset_documents(
+    recipe: Recipe,
+    out: Path,
+    rows: list[dict[str, Any]],
+    context: RunContext,
+    table_info: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Write the recipe's dataset documents (``Recipe.dataset_documents``) into ``out`` and return the
+    entries the dataset record lists for them: ``role``, ``location``, ``sha256`` and ``size``. Each is
+    rendered from the files already in ``out`` and the table's rows, before the record that names it."""
+    entries = []
+    for document in recipe.dataset_documents:
+        location = naming.dataset_path(recipe.label, document.suffix, document.extension)
+        try:
+            text = document.render(recipe, out, rows, context, table_info)
+        except ValueError as error:
+            # the product contradicts itself: the reason is a fixed word (a DecisionsError's), never a
+            # value, or else the class name
+            reason = getattr(error, "reason", None)
+            word = reason if isinstance(reason, str) else type(error).__name__
+            raise DatasetDocumentRefused(location, word) from error
+        files.write_text(out / location, text)
+        size, digest = files.size_and_sha256(out / location)
+        entries.append(
+            {
+                "role": "{}.{}".format(document.suffix, document.extension),
+                "location": location,
+                "sha256": digest,
+                "size": size,
+            }
+        )
+    return entries
+
+
 def dataset_files(recipe: Recipe) -> list[str]:
-    """The files at the root of a product besides its table and its record: the dataset dataQuality
-    document (``common/dataquality.py``), which every recipe writes. ``run`` writes them from the table
-    and the record, and ``aggregate`` writes them from the merged table and record and never copies an
-    input's."""
-    return [dataquality.path(recipe)]
+    """The files at the root of a product besides its table and its record: the recipe's dataset
+    documents (``write_dataset_documents``) and the dataset dataQuality document
+    (``common/dataquality.py``), which every recipe writes. ``run`` writes them from the table, the
+    recordings' files and the record, and ``aggregate`` writes them from the merged product and never
+    copies an input's."""
+    return [
+        *(
+            naming.dataset_path(recipe.label, document.suffix, document.extension)
+            for document in recipe.dataset_documents
+        ),
+        dataquality.path(recipe),
+    ]
 
 
 def result_line(
@@ -535,14 +651,18 @@ def result_line(
     print(json.dumps(summary, sort_keys=True), flush=True)
 
 
-def exit_for(counts: dict[str, int], unsupported: int, unfinished: int = 0) -> tuple[int, str]:
+def exit_for(
+    counts: dict[str, int], unsupported: int, unfinished: int = 0, gated: str | None = None
+) -> tuple[int, str]:
     """The exit code and its word for a run, or a merge, that wrote its record.
 
     ``unsupported`` is how many of the recordings found were skipped for their format. When none
     succeeded and that is all of them, the recipe had nothing it could try (exit 7); one recording
     that was not skipped for its format, whatever came of it, makes the run an ordinary failure
     (exit 4). ``unfinished`` is how many the time budget left out: the dataset is not complete, so
-    that is exit 9 whatever else the counts say.
+    that is exit 9 whatever else the counts say. ``gated`` is the recipe's data gate outcome
+    (``Recipe.data_gate``): when none succeeded and the gate ruled out every recording not skipped
+    for its format, the run exits with that outcome's code (``GATED_EXITS``) in place of 4.
     """
     if unfinished:
         return EXIT_TIME_BUDGET, "time_budget_exhausted"
@@ -551,6 +671,8 @@ def exit_for(counts: dict[str, int], unsupported: int, unfinished: int = 0) -> t
     if counts["succeeded"] == 0:
         if unsupported == counts["discovered"]:
             return EXIT_NO_COMPATIBLE, "no_compatible_recording"
+        if gated is not None:
+            return GATED_EXITS[gated], gated
         return EXIT_NONE_SUCCEEDED, "no_recording_succeeded"
     return EXIT_OK, "ok"
 
@@ -687,7 +809,8 @@ def zarr_items(
 def zarr_counts(rows: list[dict[str, Any]], discovered: int) -> dict[str, int]:
     """What the final line of a zarr recipe adds: every store is in exactly one of these counts.
 
-    ``processed`` succeeded; ``too_large`` was skipped before any read; ``read_failed`` could not be
+    ``processed`` succeeded; ``too_large`` was skipped before any read, or failed at ``record`` because its
+    record would be over ``records.RECORDING_RECORD_BYTES_LIMIT``; ``read_failed`` could not be
     read; ``convert_failed`` was read and could not be turned into the floor's input; ``other`` is
     everything else (the floor's own failures and skips, running out of memory), so that the five
     add up to ``discovered``.
@@ -731,9 +854,13 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             return EXIT_DATASET_UNREADABLE
     try:
         identity = identity_of(args, dataset_dir if recipe.input == "bids" else None)
-        # options that must agree with the identity (nemar-ica's attested serving index), checked
-        # before anything is created: a contradiction is the caller's, a usage error
+        # options that must agree with the identity (nemar-ica's attested serving index and its
+        # stored floor), checked before anything is created: a contradiction is the caller's, a usage
+        # error; a refusal with a fixed word (``RunRefused``) is reported as that word alone
         options = recipe.bind_options(options, identity)
+    except RunRefused as error:
+        print("run_refused: {}".format(error.word), file=sys.stderr)
+        return EXIT_USAGE
     except ValueError as error:
         parser.error(str(error))
     validator = (
@@ -853,7 +980,9 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             finally:
                 shutil.rmtree(out / PARTIAL, ignore_errors=True)
             try:
-                record, unsupported, unfinished = finalize(recipe, out, context, ignored, started)
+                record, unsupported, unfinished, gated = finalize(
+                    recipe, out, context, ignored, started
+                )
             except OSError as error:
                 print(
                     "the dataset record cannot be written: {}".format(type(error).__name__),
@@ -862,7 +991,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
                 return EXIT_OUTPUT_UNUSABLE
         finally:
             progress.end()
-    code, word = exit_for(record["extensions"]["nemar"]["counts"], unsupported, unfinished)
+    code, word = exit_for(record["extensions"]["nemar"]["counts"], unsupported, unfinished, gated)
     extra = None
     if source is not None:
         extra = zarr_counts(
@@ -1363,6 +1492,9 @@ class ProductInput:
     engine: dict[str, Any]
     seeds: dict[str, Any]
     files: dict[str, Path]  # relative path -> where it is; neither the table nor the record
+    # the dataset record's ``extensions.nemar`` and where the input is, for ``Recipe.merge_inputs``
+    nemar: dict[str, Any] = field(default_factory=dict)
+    directory: Path | None = None
 
 
 def read_input(directory: Path, recipe: Recipe, table_name: str, record_name: str) -> ProductInput:
@@ -1402,6 +1534,8 @@ def read_input(directory: Path, recipe: Recipe, table_name: str, record_name: st
             engine=engine,
             seeds=dict(nemar["seeds"]),
             files={},
+            nemar=nemar,
+            directory=directory,
         )
         listed = sorted(directory.rglob("*"))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -1532,6 +1666,26 @@ def copy_file(source: Path, target: Path) -> None:
             shutil.copyfileobj(reader, writer)
 
 
+def merged_facts(recipe: Recipe, inputs: Sequence[ProductInput]) -> dict[str, Any]:
+    """What the recipe carries over from the inputs (``Recipe.merge_inputs``); an input it cannot read
+    that from is ``InputUnusable``, with the reason's word and, when the error names one (its
+    ``position`` in what the recipe was given), the input's number."""
+    given = [
+        (number, item.nemar, item.directory)
+        for number, item in enumerate(inputs, start=1)
+        if item.directory is not None
+    ]
+    try:
+        return recipe.merge_inputs([(nemar, directory) for _, nemar, directory in given])
+    except ValueError as error:
+        word = getattr(error, "reason", None) or type(error).__name__
+        position = getattr(error, "position", None)
+        which = "an input's" if position is None else "input {}'s".format(given[position][0])
+        raise InputUnusable(
+            "{} dataset documents cannot be merged ({})".format(which, word)
+        ) from error
+
+
 def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     recipe = reading(REGISTRY[args.recipe], args, parser)
     if recipe.input != "bids":
@@ -1602,6 +1756,12 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
         for datatype, count in item.ignored.items():
             ignored[datatype] = ignored.get(datatype, 0) + count
     try:
+        # read before ``--out`` is touched: an input it refuses leaves the output as it was
+        carried = merged_facts(recipe, inputs)
+    except InputUnusable as error:
+        print(error, file=sys.stderr)
+        return EXIT_DATASET_UNREADABLE
+    try:
         prepare_out(out, recipe.label)
     except OutputUnusable as error:
         print("the output directory cannot be used: {}".format(error), file=sys.stderr)
@@ -1610,14 +1770,21 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
     staging = out / PARTIAL / "aggregate"
     try:
         with determinism.pinned_threads():
-            context = RunContext(Path("."), identity, engine, seeds, validator)
+            context = RunContext(
+                Path("."),
+                identity,
+                engine,
+                seeds,
+                validator,
+                merged=carried,
+            )
             staging.mkdir(parents=True)
             for relative, source in sorted(targets.items()):
                 copy_file(source, staging / relative)
             with table.TableWriter(staging / table_name, recipe.columns) as writer:
                 for path in sorted(merged):
                     writer.append(merged[path])
-            record, unsupported, unfinished = finalize(
+            record, unsupported, unfinished, gated = finalize(
                 recipe,
                 staging,
                 context,
@@ -1637,7 +1804,7 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
         return EXIT_OUTPUT_UNUSABLE
     finally:
         shutil.rmtree(out / PARTIAL, ignore_errors=True)
-    code, word = exit_for(record["extensions"]["nemar"]["counts"], unsupported, unfinished)
+    code, word = exit_for(record["extensions"]["nemar"]["counts"], unsupported, unfinished, gated)
     result_line(recipe, record, word)
     return code
 
@@ -1700,6 +1867,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "run":
             return run_command(args, parser)
         return aggregate_command(args, parser)
+    except DatasetDocumentRefused as error:
+        # the file's name and the refusal's fixed word: which document, and why
+        print(
+            "internal_error: DatasetDocumentRefused {} {}".format(error.location, error.word),
+            file=sys.stderr,
+        )
+        return EXIT_INTERNAL
     except Exception as error:  # noqa: BLE001  the last boundary: the class name, never a traceback
         print("internal_error: {}".format(type(error).__name__), file=sys.stderr)
         return EXIT_INTERNAL

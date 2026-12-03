@@ -40,7 +40,7 @@ From `STEP_ORDER` and `PRE_CHECKS` in `recipes/nemar_process/nemar_floor/steps.p
 | Step | Checkpoint |
 |---|---|
 | `load`, `signal_channels` | `import` |
-| `flatline`, `drift`, `line_noise_measure`, `line_noise_50`, `line_noise_60`, `qc_amplitude`, `bad_channels`, `bad_windows` | `preprocess` |
+| `flatline`, `drift`, `line_noise_measure`, `line_noise`, `qc_amplitude`, `bad_channels`, `bad_windows` | `preprocess` |
 | `qc` | `quality` |
 
 ### `nemar-ica`
@@ -50,7 +50,7 @@ From `STEP_ORDER` and `PRE_CHECKS` in `recipes/nemar_process/nemar_floor/steps.p
 | Step | Checkpoint |
 |---|---|
 | the floor's `load`, `signal_channels` | `import` |
-| the floor's `flatline` to `qc`, then `ica_eligibility`, `iclabel_locations`, `asr`, `reref` | `preprocess` |
+| the pre-check `floor_decisions`, the floor's `flatline` to `qc`, then `ica_eligibility`, `iclabel_locations`, `asr`, `reref` | `preprocess` |
 | `ica` | `ica` |
 | `iclabel` | `iclabel` |
 | the quality plugins `nemar-quality` and `nemar-spectrum` | `quality` |
@@ -59,7 +59,10 @@ The floor's steps that `nemar-ica` re-runs, its `qc` included, are preparation f
 all of them count as `preprocess`.
 Its `quality` checkpoint is its quality plugins', `nemar-quality` then `nemar-spectrum` (nemar-cli's map for this version, ADR 0137; the recipe pins and runs them, [plugins.md](plugins.md#in-nemar-ica)), each a step of the recordings table and of the record that `STEP_ORDER` does not list (nemar-cli's `RECIPE_PLUGIN_STEPS`): a plugin that failed and was absorbed is named in a succeeded row's `skipped_steps` column, and that recording counts as skipped at `quality` only (`checkpoints.py`, replaying nemar-cli's vectors).
 
-A pre-check is a check or a measurement made early, under its own step id, so a recording it refuses is counted where it stopped: the floor's `qc_amplitude` (the robust amplitude, measured before bad channels go) and nemar-ica's `ica_eligibility` (the rank) and `iclabel_locations` (a scalp map is possible), both before ASR.
+A pre-check is a check or a measurement made early, under its own step id, so a recording it refuses is counted where it stopped: the floor's `qc_amplitude` (the robust amplitude, measured before bad channels go) and nemar-ica's `floor_decisions` (the stored floor's decisions for the recording can be used, `floor_refused` otherwise; before the floor's steps), `ica_eligibility` (enough to decompose: a rank of at least 2, `rank_too_low` otherwise; at least 20 frames per squared rank, K = frames / rank², `insufficient_data` otherwise; a line the floor left in is not refused here but warned of in the record, `line_noise_beyond_floor`) and `iclabel_locations` (a scalp map is possible), the last two before ASR.
+A dataset whose every recording (apart from those skipped for their format) ends at `ica_eligibility` with `insufficient_data` or `rank_too_low` ends the job with the entry's exit 17 (`ica_data_gated`);
+once nemarOrg/nemar-cli#2586 merges (it has taken nemarOrg/nemar-cli#2704), nemar-cli records that exit once and never retries it.
+The counts are what the table says, and the gate document `desc-nemarica_datagate.json` holds each recording's frames, rank and K and whether concatenation can help it ([recipes.md](recipes.md), "A dataset the gate rules out").
 Each counts at `preprocess`, and none is a step of the record: they are `PRE_CHECKS` beside `STEP_ORDER` in the recipe's `steps.py`, not part of it, so a recording that ends at one never counts as having passed `quality`, `ica` or `iclabel`.
 
 ## Live progress

@@ -190,7 +190,7 @@ def test_the_counts_are_the_records_and_the_distributions_its_own_with_their_uni
     # percentage: the other two succeeded recordings are missing, never zero and never in n
     good = found["distributions"]["percentGoodChannels"]
     assert (good["n"], good["histogram"]["missing"]) == (1, 2)
-    assert good["median"] == pytest.approx(90.4762)
+    assert good["median"] == pytest.approx(100.0)
     assert good["histogram"]["edges"] == list(range(0, 101, 10))
 
 
@@ -209,7 +209,7 @@ def test_the_observed_range_is_each_distributions_min_and_max(runs):
     assert set(found["observed_range"]) == set(DISTRIBUTIONS)
     for name, spec in found["distributions"].items():
         assert found["observed_range"][name] == {"min": spec["min"], "max": spec["max"]}
-    assert found["observed_range"]["percentGoodChannels"] == {"min": 90.4762, "max": 90.4762}
+    assert found["observed_range"]["percentGoodChannels"] == {"min": 100.0, "max": 100.0}
 
 
 def test_every_recording_that_was_not_processed_is_listed_by_path_status_and_code(runs):
@@ -402,7 +402,7 @@ WRITER_RULES = {
     "a minimum with n 0": _empty_with_a_minimum,
     "a range that is not the distribution's": lambda e, d: e["observed_range"][
         "percentGoodChannels"
-    ].update(max=100),
+    ].update(min=0.0),
     "a range for a metric with no distribution": lambda e, d: e["observed_range"].update(
         other={"min": None, "max": None}
     ),

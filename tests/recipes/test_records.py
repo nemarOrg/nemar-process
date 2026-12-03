@@ -208,7 +208,7 @@ def test_the_record_names_the_pipeline_and_the_run(record, nemar):
     assert nemar["seeds"] == {"clean_channels.ransac": 5489}
     assert nemar["run_id"] == "run-under-test"
     assert nemar["rules"] == ["signal-channels-typed", "locations-usable"]
-    assert [s["step_id"] for s in nemar["skipped_steps"]] == ["line_noise_50", "line_noise_60"]
+    assert nemar["skipped_steps"] == []
     engine = nemar["engine"]
     assert engine["package"] == "eegprep"
     assert engine["threads"] == 1
@@ -239,6 +239,7 @@ def test_the_steps_are_in_order_and_chained(record):
         "flatline",
         "drift",
         "line_noise_measure",
+        "line_noise",
         "bad_channels",
         "bad_windows",
         "qc",
@@ -310,15 +311,15 @@ def test_the_summary_metrics_are_the_scalars_of_the_qc_file(record, floor_produc
     assert summary == {
         "nChannelsInput": 22,
         "nSignalChannels": 21,
-        "nGoodChannels": 19,
+        "nGoodChannels": 21,
         "nNoiseOnlyChannels": 2,
         "nNotAssessedChannels": 0,
-        "percentGoodChannels": 90.4762,
-        "percentGoodSamples": 49.4043,
+        "percentGoodChannels": 100.0,
+        "percentGoodSamples": 42.2908,
         "durationS": 282.0,
         "samplingRateHz": 200.0,
         "lineNoiseBeforeDb": {"50": 0.072, "60": 7.48},
-        "lineNoiseAfterDb": {"50": 0.072, "60": 7.48},
+        "lineNoiseAfterDb": {"50": 0.128, "60": 0.835},
     }
 
 
@@ -328,7 +329,9 @@ def test_the_per_step_quality_metrics_are_the_measurements(record):
     assert quality["load"]["locationSource"] == "electrodes.tsv"
     assert quality["load"]["powerLineHzDeclared"] == 60
     assert quality["drift"]["kernelLength"] == 1005
-    assert quality["bad_channels"]["removedChannels"] == ["O1", "T6"]
+    assert quality["line_noise"]["noiseFrequenciesHz"] == [60.009765625]
+    assert quality["line_noise"]["componentsRemoved"] == [[4, 2, 4, 4]]
+    assert quality["bad_channels"]["removedChannels"] == []
     assert quality["bad_windows"]["nSegments"] == 40
 
 

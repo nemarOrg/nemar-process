@@ -39,7 +39,19 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any, NamedTuple
 
-from . import bundle, net, progress, provenance, run, runtime, serving_index, spec, stage, upload
+from . import (
+    bundle,
+    derivative_input,
+    net,
+    progress,
+    provenance,
+    run,
+    runtime,
+    serving_index,
+    spec,
+    stage,
+    upload,
+)
 from .codes import (
     ENV_SLURM_JOB_ID,
     ENV_SPEC,
@@ -182,6 +194,9 @@ class Steps(NamedTuple):
     # ``scratch`` -> the directory holding the staged serving index, or None (``serving_index.py``):
     # only a launch from NEMAR's service has one.
     serving_index: Callable[[str], str | None] = lambda _scratch: None
+    # ``scratch`` -> the directory holding the staged derivative files, or None
+    # (``derivative_input.py``): only a launch from NEMAR's service has them.
+    derivative_inputs: Callable[[str], str | None] = lambda _scratch: None
 
 
 def service_steps(
@@ -206,12 +221,17 @@ def service_steps(
             job, scratch, sleep=sleep, log=log, stop=terminator.stop, lease=state.lease
         )
 
+    def derived(scratch: str) -> str | None:
+        return derivative_input.fetch(
+            job, scratch, sleep=sleep, log=log, stop=terminator.stop, lease=state.lease
+        )
+
     post = (
         None
         if state.lease is not None
         else progress.poster(job.api_base, job.job_id, job.job_token)
     )
-    return Steps(code, data, Image(), post, serving_index=index)
+    return Steps(code, data, Image(), post, serving_index=index, derivative_inputs=derived)
 
 
 def _inside(child: str, parent: str) -> bool:
@@ -316,12 +336,16 @@ def _do_work(
             state.staging = [item.record for item in staged if item.record]
             # The staged serving index, fetched like the bundle and before the container runs.
             index_dir = steps.serving_index(scratch)
+            # The staged derivative files (ADR 0148 of nemar-cli), checked the same way.
+            derived_dir = steps.derivative_inputs(scratch)
         finally:
             state.phase("staging", started)
         if terminator.stop.is_set():
             raise Stopped  # a cancel must not run the entry
 
-        binds = run.build_binds(job, state.layout.work, tmp_dir, code_dir, staged, index_dir)
+        binds = run.build_binds(
+            job, state.layout.work, tmp_dir, code_dir, staged, index_dir, derived_dir
+        )
         container: str | None = None
         if handle is None:
             run.check_bind_sources(binds)

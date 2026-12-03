@@ -30,9 +30,10 @@ from nemar_process.common import plan
 from nemar_process.nemar_floor.steps import RECIPE_VERSION
 from recipe_support import PINNED_RECIPE_VERSION, ROOT
 
-# The plan hash of the fixture at nemar-floor 1.0.0, written out: the steps, their parameters and the
-# skips are what 1.0.0 had, so the hash at 1.0.0-b1 differs from it by the version alone.
-HASH_AT_1_0_0 = "sha256:ffa6a154580dd7099bb4f2a6a5bf7a9b3f1f2ffc6a99e9a2603124702ebe35fd"
+# The plan hash of the fixture's plan with its version set to 1.0.0, written out: the plan at a
+# pre-release differs from it by the version alone. It moved once, when Zapline-plus replaced the two
+# band-stops in 1.0.0-b3 (nemarOrg/nemar-process#142): a new step and two fewer skips are a decision.
+HASH_AT_1_0_0 = "sha256:146b4f664d0b671be942123bec786de9f6ae6fd85a377c0c5ce3e0c02445bc1a"
 
 MESSAGE = (
     "{} differs from the pinned decision. If a recipe or the common layer changed on purpose, that "
@@ -53,19 +54,21 @@ def test_a_fresh_run_makes_the_pinned_decisions(floor_product):
 
 def test_the_decisions_are_the_ones_the_phase_plan_observed_on_the_fixture():
     pinned = json.loads((golden.GOLDEN / "decisions.json").read_text(encoding="utf-8"))
-    assert pinned["bad_channels_removed"] == ["O1", "T6"]
+    # O1 and T6 were removed until Zapline-plus took the fixture's 7.5 dB line at 60 Hz out before
+    # RANSAC (1.0.0-b3); the band-stops left it, under their 10 dB threshold
+    assert pinned["bad_channels_removed"] == []
     assert pinned["bad_channels_branch"] == "ransac"
     assert pinned["noise_only_channels"] == ["Pg1", "Pg2"]  # no coordinates, judged on noise alone
     assert pinned["not_assessed_channels"] == []
     assert pinned["n_bad_segments"] == 40
     assert pinned["flatline_removed"] == []
-    assert pinned["line_noise_removed_hz"] == []
+    assert pinned["line_noise_removed_hz"] == [60.009765625]
     assert pinned["drift_kernel_length"] == 1005
     segments = (golden.GOLDEN / "badsegments.tsv").read_text(encoding="utf-8").splitlines()
     assert len(segments) == 1 + 40
     channels = (golden.GOLDEN / "channels.tsv").read_text(encoding="utf-8").splitlines()
     assert [line.split("\t")[0] for line in channels[1:]][-1] == "ECG"
-    assert sum(1 for line in channels if "\tbad\t" in line) == 2
+    assert sum(1 for line in channels if "\tbad\t" in line) == 0
 
 
 def test_the_script_makes_what_the_fixture_run_makes(floor_product):
@@ -118,8 +121,8 @@ def test_every_golden_file_is_committed_text_with_a_final_newline(name):
 
 
 def test_the_fixture_plan_moved_only_by_its_version(floor_product):
-    """Re-hashed with the version set back to 1.0.0, the fixture's resolved plan is 1.0.0's hash:
-    no step, parameter, rule or skip changed, so the plan moved by its version and nothing else."""
+    """Re-hashed with the version set to 1.0.0, the fixture's resolved plan is the pinned hash: the
+    plan differs from what the first release will hash by its version and nothing else."""
     _, product = floor_product
     resolved = plan.resolved_plan(product.record)
     assert resolved["recipe_version"] == PINNED_RECIPE_VERSION
