@@ -248,3 +248,74 @@ def test_a_recording_too_slow_for_the_line_is_decomposed_and_says_its_line_was_n
         )
     block = product.record["extensions"]["nemar"]["ica"]
     assert block["data_sufficiency"]["line_noise_skipped"] == "frequency_not_measurable"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "detail", "frames"),
+    [
+        pytest.param(4.0, "insufficient_data", 800, id="stored floor, 4 s at 200 Hz: K 16.3"),
+        pytest.param(
+            6.0, "line_noise_not_removed", 1200, id="stored floor, 6 s at 200 Hz: line left in"
+        ),
+    ],
+)
+def test_the_stored_floor_reaches_the_same_refusal_as_the_floor_run_here(
+    tmp_path, seconds, detail, frames
+):
+    """``--floor-decisions``: the floor runs on the short recording and writes its product, the
+    dataset decisions file is built from that product as the command builds it, and nemar-ica replays
+    the floor from that file. The replay carries the floor's skips (``line_noise`` ``too_short`` at
+    6 s), so the gate refuses the recording at ``ica_eligibility`` with the same detail and facts as
+    when the floor runs in the job, and writes nothing."""
+    from nemar_process.common import files
+    from nemar_process.nemar_floor import decisions
+    from nemar_process.nemar_floor import outputs as floor_outputs
+    from nemar_process.nemar_floor import steps as floor_steps
+    from nemar_process.nemar_floor.pipeline import process as floor_process
+    from nemar_process.nemar_ica import floor_source
+    from recipe_support import DATASET, DATASET_ID, DATASET_VERSION, SOURCE_COMMIT, make_context
+
+    (recording,) = io.discover(DATASET)
+    context = make_context()
+    floor_dir = tmp_path / "floor"
+    with determinism.pinned_threads():
+        loaded = short_fixture(seconds)
+        result = floor_process(loaded)
+        product = floor_outputs.write_product(recording, context, floor_dir, result, loaded.inputs)
+    # under 8 s the floor skips Zapline-plus as too short, so both carry the skip the replay must keep
+    assert {s["step_id"]: s["reason"] for s in result.plan.skipped}["line_noise"] == "too_short"
+    found = decisions.for_dataset(
+        floor_dir,
+        "nemarfloor",
+        [product.row],
+        recipe={"id": floor_steps.RECIPE_ID, "version": floor_steps.RECIPE_VERSION},
+        dataset={"id": DATASET_ID, "version": DATASET_VERSION, "source_commit": SOURCE_COMMIT},
+        engine=context.engine,
+        input_kind="bids",
+        table={"location": "desc-nemarfloor_recordings.tsv", "sha256": "0" * 64, "size": 0},
+        image_digest="sha256:" + "f" * 64,
+    )
+    path = tmp_path / "desc-nemarfloor_decisions.json"
+    files.write_text(path, decisions.dataset_text(found))
+    stored = floor_source.read(str(path))
+    assert stored.word is None
+
+    out = tmp_path / "ica"
+    with pytest.raises(RecordingError) as caught, determinism.pinned_threads():
+        outputs.produce(
+            recording,
+            run_context(**TINY),
+            out,
+            short_fixture(seconds),
+            profile="archive",
+            stored=stored,
+        )
+    error = caught.value
+    assert (error.status, error.code, error.step, error.detail) == (
+        "skipped",
+        "ica_ineligible",
+        "ica_eligibility",
+        detail,
+    )
+    assert (error.facts["frames"], error.facts["rank"]) == (frames, 7)
+    assert not out.exists() or not list(out.rglob("*"))
