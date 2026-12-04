@@ -50,6 +50,8 @@ import json
 import math
 import posixpath
 import re
+import socket
+import ssl
 import struct
 import threading
 import time
@@ -68,6 +70,7 @@ from nemar_process.common.errors import (
     CONVERT_FAILED,
     OUT_OF_MEMORY,
     READ_FAILED,
+    READ_UNAVAILABLE,
     TOO_LARGE,
     RecordingError,
     RecordingSkipped,
@@ -100,6 +103,14 @@ TIMEOUT_S = 60.0
 RETRY_DELAYS_S = (1.0, 2.0, 4.0)
 # The answers that can pass: too many requests, and any server error.
 RETRY_STATUSES = frozenset({429, *range(500, 600)})
+# The circuit breaker of a transport, per host: after ``BREAKER_AFTER`` requests in a row that ended
+# unavailable (their retries ran out, or the breaker refused them), a request to that host is refused at
+# once, with no request made, except one probe every ``BREAKER_PROBE_S`` seconds, made once with no
+# retry; an answer that is not a status of ``RETRY_STATUSES`` closes the breaker. So a host that is
+# down costs ``BREAKER_AFTER`` full rounds of retries and then one attempt per probe interval, never
+# ``1 + len(RETRY_DELAYS_S)`` timeouts per request for every store of the run.
+BREAKER_AFTER = 3
+BREAKER_PROBE_S = 120.0
 # The most an index may declare for a store: more channels or samples than any recording has.
 MAX_DECLARED_CHANNELS = 100_000
 MAX_DECLARED_SAMPLES = 10**11
@@ -298,14 +309,34 @@ Fetch = Callable[[str, Mapping[str, str], float, int], Reply]
 def transient(error: BaseException) -> bool:
     """Whether a request that raised ``error`` may succeed when it is made again: a timeout, a
     connection refused, reset or closed before an answer, or an answer cut short, also when urllib
-    wrapped it in a ``URLError``. Anything else (a certificate, a name that does not resolve, a reply
-    longer than its limit, a redirect the allowlist refuses) is the request's answer."""
+    wrapped it in a ``URLError``; a TLS connection closed before its close was agreed
+    (``SSLEOFError``, ``SSLZeroReturnError``); and a lookup that failed for now (``EAI_AGAIN``).
+    Anything else (a certificate, a name that does not resolve, a reply longer than its limit, a
+    redirect the allowlist refuses, and the network fence's refusal, ``zarr_hosts.NetworkRefused``) is
+    the request's answer."""
     if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError):
         reason = error.reason
         if not isinstance(reason, BaseException):
             return False
         error = reason
-    return isinstance(error, (TimeoutError, ConnectionError, http.client.IncompleteRead))
+    if isinstance(error, zarr_hosts.NetworkRefused):  # the fence's refusal is the run's rule
+        return False
+    if isinstance(error, socket.gaierror):  # a lookup that may pass, and no other
+        return error.errno == socket.EAI_AGAIN
+    return isinstance(
+        error,
+        (
+            TimeoutError,
+            ConnectionError,
+            http.client.IncompleteRead,
+            ssl.SSLEOFError,
+            ssl.SSLZeroReturnError,
+        ),
+    )
+
+
+class ReadUnavailable(OSError):
+    """A request the transport's circuit breaker refused without making it (``BREAKER_AFTER``)."""
 
 
 def read_cap(start: int | None, end: int | None, limit: int | None) -> int:
@@ -357,6 +388,11 @@ class GuardedTransport:
         self._lock = threading.Lock()
         self.max_reads = max_reads
         self._slots = threading.BoundedSemaphore(max_reads)
+        # requests that ended unavailable (retries ran out, or the breaker refused them): a store
+        # whose read failed while this grew is ``read_unavailable`` and not ``read_failed``
+        self.unavailable = 0
+        self._failing: dict[str, int] = {}  # each host's unavailable requests in a row
+        self._probed: dict[str, float] = {}  # each host whose breaker is open: its last probe
 
     def _count_request(self, host: str) -> None:
         with self._lock:
@@ -426,18 +462,22 @@ class GuardedTransport:
     def _fetch_retrying(self, url: str, host: str, headers: Mapping[str, str], cap: int) -> Reply:
         """One request to ``url``, made again after each wait of ``RETRY_DELAYS_S`` while it fails
         for a reason that can pass (``transient``, or a status in ``RETRY_STATUSES``); the last
-        failure is returned or raised as it came. Every attempt is a request to ``host`` in the
-        counts, and a wait holds no slot."""
+        failure is returned or raised as it came, and counted ``unavailable``. Every attempt is a
+        request to ``host`` in the counts, and a wait holds no slot. A host whose breaker is open
+        (``BREAKER_AFTER``) is refused at once with ``ReadUnavailable``, or probed once."""
         fetch = self._fetch if self._fetch is not None else fetch_https
-        waits = iter(RETRY_DELAYS_S)
+        waits = iter(self._waits(host))
         while True:
             self._count_request(host)
             try:
                 with self._slots:
                     reply = fetch(url, headers, TIMEOUT_S, cap)
             except Exception as error:
+                if not transient(error):
+                    raise
                 wait = next(waits, None)
-                if wait is None or not transient(error):
+                if wait is None:
+                    self._gave_up(host)
                     raise
                 time.sleep(wait)
                 continue
@@ -446,7 +486,32 @@ class GuardedTransport:
                 if wait is not None:
                     time.sleep(wait)
                     continue
+                self._gave_up(host)
+                return reply
+            with self._lock:  # the host answered: its breaker closes
+                self._failing.pop(host, None)
+                self._probed.pop(host, None)
             return reply
+
+    def _waits(self, host: str) -> tuple[float, ...]:
+        """The waits before each retry of a request to ``host``: ``RETRY_DELAYS_S``, or none for the
+        probe of an open breaker; ``ReadUnavailable`` when the breaker is open and no probe is due."""
+        with self._lock:
+            if host not in self._probed:
+                return tuple(RETRY_DELAYS_S)
+            now = time.monotonic()
+            if now - self._probed[host] < BREAKER_PROBE_S:
+                self.unavailable += 1
+                raise ReadUnavailable("the host's circuit breaker is open")
+            self._probed[host] = now
+            return ()
+
+    def _gave_up(self, host: str) -> None:
+        with self._lock:
+            self.unavailable += 1
+            self._failing[host] = self._failing.get(host, 0) + 1
+            if self._failing[host] >= BREAKER_AFTER and host not in self._probed:
+                self._probed[host] = time.monotonic()
 
 
 class _Held:
@@ -1231,8 +1296,9 @@ class ZarrSource:
         """Read one whole recording (level 0, physical units) as a loaded EEGLAB dictionary.
 
         A store whose read would pass ``max_bytes`` is skipped as ``too_large`` before any signal
-        is requested. A failure of the read itself is ``read_failed`` and a failure of turning what
-        was read into a dictionary (the unit, ``eeg_checkset``, the checks of the loader) is
+        is requested. A failure of the read itself is ``read_failed`` (``read_unavailable`` when a
+        request of it ran out of retries or met an open breaker) and a failure of turning what was
+        read into a dictionary (the unit, ``eeg_checkset``, the checks of the loader) is
         ``convert_failed``, each with a class name or a fixed word; running out of memory in either
         is ``out_of_memory``. The unit is passed through as the serving copy states it.
 
@@ -1261,6 +1327,7 @@ class ZarrSource:
                 raise RecordingSkipped(TOO_LARGE, "load", "max_bytes")
         before = self.transport.bytes_read
         before_hosts = dict(self.transport.requests_by_host)
+        unavailable = self.transport.unavailable
         try:
             try:
                 window = load_recording(
@@ -1274,7 +1341,10 @@ class ZarrSource:
             except MemoryError as error:
                 raise RecordingError(OUT_OF_MEMORY, "load", type(error).__name__) from error
             except Exception as error:
-                raise RecordingError(READ_FAILED, "load", type(error).__name__) from error
+                # a read during which a request ran out of retries (or met an open breaker) may
+                # succeed later; any other failed read is the store's own
+                code = READ_UNAVAILABLE if self.transport.unavailable > unavailable else READ_FAILED
+                raise RecordingError(code, "load", type(error).__name__) from error
         finally:
             self.store_bytes[path] = self.transport.bytes_read - before
             after = self.transport.requests_by_host
