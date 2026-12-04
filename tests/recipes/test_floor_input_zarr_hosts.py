@@ -1019,7 +1019,5 @@ def test_the_counters_are_updated_under_the_lock():
     tracked = Tracked()
     vars(guarded)["_lock"] = tracked
     get(guarded)
-    # once for the request, once for the bytes, and twice for the circuit breaker (its state read
-    # before the request, and reset on an answer)
-    assert tracked.taken == 4
+    assert tracked.taken == 2  # once for the request, once for the bytes (the breaker has its own)
     assert (guarded.requests, guarded.bytes_read) == (1, 3)

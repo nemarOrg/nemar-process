@@ -16,11 +16,13 @@ from __future__ import annotations
 import http.client
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 
 import pytest
 import zarr_support as z
+from eegprep_lean import TransportError
 from nemar_process.common import zarr_hosts, zarr_input
 from nemar_process.common.errors import RecordingError
 from zarr_support import served  # noqa: F401  fixture
@@ -247,34 +249,128 @@ def test_a_request_the_fence_refuses_is_made_once_and_counted_as_no_outage(quick
 
 
 # ---- the circuit breaker ----------------------------------------------------------------------------
+#
+# The breaker's constants are made short here (a probe every few hundredths of a second, an outage cap
+# of a fraction of a second, no wait between retries) so that an outage of seconds runs in a moment; the
+# transport, its breaker and the waiting are the recipe's own.
+
+
+@pytest.fixture
+def short_breaker(monkeypatch, quick):
+    monkeypatch.setattr(zarr_input, "BREAKER_PROBE_S", 0.05)
+    monkeypatch.setattr(zarr_input, "BREAKER_OUTAGE_S", 30.0)
+
+
+def down_until(seconds: float):
+    """A policy under which the data host drops every connection for ``seconds`` from now, then
+    serves as NEMAR's hosts do."""
+    until = time.monotonic() + seconds
+
+    def policy(host: str, path: str) -> tuple[str, str | None]:
+        if host == z.DATA_HOST and time.monotonic() < until:
+            return ("reset", None)
+        return z.default_policy(host, path)
+
+    return policy
+
+
+def test_a_host_down_for_a_while_opens_the_breaker_and_later_stores_are_still_read(
+    restore, short_breaker
+):
+    """The first reads run out of their retries and open the breaker; the next store's requests wait
+    for the probes instead of failing, and once the host answers the store is read in full."""
+    source = source_over(restore, down_until(0.6))
+    failed, codes = 0, []
+    while z.EEG_ONE not in source.contents:
+        try:
+            source.load(z.EEG_ONE)
+        except RecordingError as error:
+            codes.append(error.code)
+            failed += 1
+        assert failed <= zarr_input.BREAKER_AFTER, "a store failed while the breaker was open"
+    assert failed == zarr_input.BREAKER_AFTER  # the reads that opened the breaker, and no other
+    assert codes == ["read_unavailable"] * failed
+    assert source.transport.unavailable >= zarr_input.BREAKER_AFTER
+    assert z.source_input(source)["stores_unread"] == []
+
+
+def test_a_host_down_past_the_outage_cap_fails_later_stores_at_once(restore, quick, monkeypatch):
+    """With the breaker open past ``BREAKER_OUTAGE_S`` (here at once) and no probe due, a store's read
+    fails at once as unavailable, and nothing more is asked of the host."""
+    monkeypatch.setattr(zarr_input, "BREAKER_PROBE_S", 3600.0)
+    monkeypatch.setattr(zarr_input, "BREAKER_OUTAGE_S", 0.0)
+    source = source_over(restore, failing(10_000, ("reset", None)))
+    for _ in range(zarr_input.BREAKER_AFTER):
+        with pytest.raises(RecordingError):
+            source.load(z.EEG_ONE)
+    asked = tries(restore)
+    raised: list[RecordingError] = []
+
+    def load() -> None:
+        try:
+            source.load(z.EEG_ONE)
+        except RecordingError as error:
+            raised.append(error)
+
+    # in a thread with a deadline, so that a breaker that waits forever fails here and never hangs
+    reader = threading.Thread(target=load, daemon=True)
+    reader.start()
+    reader.join(timeout=10)
+    assert not reader.is_alive(), "the read waited on an open breaker past its outage cap"
+    (error,) = raised
+    assert (error.code, error.detail) == ("read_unavailable", "ReadUnavailable")
+    assert tries(restore) == asked
 
 
 class Blackholed:
     """A host that never answers: every request times out (the stand-in raises the timeout a socket
-    would after ``TIMEOUT_S``, without the wait)."""
+    would after ``TIMEOUT_S``, after a short pause), and the most requests in flight at once is kept."""
 
     def __init__(self) -> None:
         self.calls = 0
+        self.flying = 0
+        self.most = 0
+        self.lock = threading.Lock()
 
     def fetch(self, url, headers, timeout, limit):
-        self.calls += 1
+        with self.lock:
+            self.calls += 1
+            self.flying += 1
+            self.most = max(self.most, self.flying)
+        time.sleep(0.02)
+        with self.lock:
+            self.flying -= 1
         raise TimeoutError("timed out")
 
 
-def test_a_host_that_keeps_timing_out_opens_the_breaker_and_later_requests_fail_at_once(quick):
+def test_an_open_breaker_lets_one_probe_through_at_a_time(short_breaker, monkeypatch):
+    """Eight readers against a host that is down: once the breaker is open they wait, one of them
+    probes at a time, and when the outage cap is reached they all fail at once."""
+    monkeypatch.setattr(zarr_input, "BREAKER_OUTAGE_S", 0.5)
     host = Blackholed()
     transport = zarr_input.GuardedTransport(z.ORIGIN, host.fetch)
-    rounds = zarr_input.BREAKER_AFTER
-    for _ in range(rounds):
+    for _ in range(zarr_input.BREAKER_AFTER):
         with pytest.raises(TimeoutError):
             transport._get_blocking(z.INDEX_URL, None, None, None)
-    assert host.calls == rounds * (1 + len(NO_WAIT))
-    # the breaker is open: the next requests are refused with no request made
-    for _ in range(10):
-        with pytest.raises(zarr_input.ReadUnavailable):
+    opened = host.calls
+    host.most = 0
+    outcomes = []
+
+    def read():
+        try:
             transport._get_blocking(z.INDEX_URL, None, None, None)
-    assert host.calls == rounds * (1 + len(NO_WAIT))
-    assert transport.unavailable == rounds + 10
+        except (TimeoutError, zarr_input.ReadUnavailable) as error:
+            outcomes.append(type(error).__name__)
+
+    readers = [threading.Thread(target=read) for _ in range(8)]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join(timeout=30)
+    assert len(outcomes) == 8
+    assert host.most == 1  # never two probes at once
+    assert host.calls > opened  # the probes were made
+    assert "ReadUnavailable" in outcomes  # and the cap ended the waits
 
 
 def test_an_open_breaker_probes_once_and_closes_when_the_host_answers(quick, monkeypatch):
@@ -286,11 +382,15 @@ def test_an_open_breaker_probes_once_and_closes_when_the_host_answers(quick, mon
             raise TimeoutError("timed out")
         return zarr_input.Reply(200, {}, b"{}")
 
+    monkeypatch.setattr(
+        zarr_input, "BREAKER_PROBE_S", 0.0
+    )  # a probe is due as soon as the breaker opens
+    # the outage is already past its cap, so a probe that fails is the request's answer
+    monkeypatch.setattr(zarr_input, "BREAKER_OUTAGE_S", 0.0)
     transport = zarr_input.GuardedTransport(z.ORIGIN, fetch)
     for _ in range(zarr_input.BREAKER_AFTER):
         with pytest.raises(TimeoutError):
             transport._get_blocking(z.INDEX_URL, None, None, None)
-    monkeypatch.setattr(zarr_input, "BREAKER_PROBE_S", 0.0)  # a probe is due at once
     before = state["calls"]
     with pytest.raises(TimeoutError):  # the probe is one attempt, with no retry
         transport._get_blocking(z.INDEX_URL, None, None, None)
@@ -305,19 +405,29 @@ def test_an_open_breaker_probes_once_and_closes_when_the_host_answers(quick, mon
     assert state["calls"] == before + 1 + len(NO_WAIT)
 
 
-def test_a_store_read_through_an_open_breaker_is_read_unavailable(restore, quick):
-    """Once the data host's breaker is open, a store's read fails at once, and as unavailable."""
-    source = source_over(restore, failing(1000, ("reset", None)))
+def test_a_probe_answered_429_leaves_the_breaker_open(quick, monkeypatch):
+    replies = iter([TimeoutError("timed out")] * (zarr_input.BREAKER_AFTER * 4) + [429, 200])
+
+    def fetch(url, headers, timeout, limit):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return zarr_input.Reply(reply, {}, b"{}")
+
+    monkeypatch.setattr(zarr_input, "BREAKER_PROBE_S", 0.0)
+    monkeypatch.setattr(zarr_input, "BREAKER_OUTAGE_S", 0.0)
+    transport = zarr_input.GuardedTransport(z.ORIGIN, fetch)
     for _ in range(zarr_input.BREAKER_AFTER):
-        with pytest.raises(RecordingError):
-            source.load(z.EEG_ONE)
-    asked = tries(restore)
-    with pytest.raises(RecordingError) as raised:
-        source.load(z.EEG_ONE)
-    assert (raised.value.code, raised.value.detail) == ("read_unavailable", "ReadUnavailable")
-    assert tries(restore) == asked  # nothing more was asked of the host
+        with pytest.raises(TimeoutError):
+            transport._get_blocking(z.INDEX_URL, None, None, None)
+    with pytest.raises(TransportError):  # the probe's 429 is the request's answer, and not retried
+        transport._get_blocking(z.INDEX_URL, None, None, None)
+    assert transport._opened  # still open
+    assert transport._get_blocking(z.INDEX_URL, None, None, None).status == 200
+    assert not transport._opened
 
 
 def test_the_breaker_is_bounded():
     assert zarr_input.BREAKER_AFTER == 3
-    assert zarr_input.BREAKER_PROBE_S == 120.0
+    assert zarr_input.BREAKER_PROBE_S == 30.0
+    assert zarr_input.BREAKER_OUTAGE_S == 15 * 60.0

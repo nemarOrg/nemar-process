@@ -103,14 +103,19 @@ TIMEOUT_S = 60.0
 RETRY_DELAYS_S = (1.0, 2.0, 4.0)
 # The answers that can pass: too many requests, and any server error.
 RETRY_STATUSES = frozenset({429, *range(500, 600)})
-# The circuit breaker of a transport, per host: after ``BREAKER_AFTER`` requests in a row that ended
-# unavailable (their retries ran out, or the breaker refused them), a request to that host is refused at
-# once, with no request made, except one probe every ``BREAKER_PROBE_S`` seconds, made once with no
-# retry; an answer that is not a status of ``RETRY_STATUSES`` closes the breaker. So a host that is
-# down costs ``BREAKER_AFTER`` full rounds of retries and then one attempt per probe interval, never
-# ``1 + len(RETRY_DELAYS_S)`` timeouts per request for every store of the run.
+# The circuit breaker of a transport, per host. After ``BREAKER_AFTER`` requests in a row that ran out of
+# their retries, the breaker opens: one request at a time is the probe, made once with no retry, at most
+# every ``BREAKER_PROBE_S`` seconds, and every other request to that host waits (holding no slot) for
+# the next probe or the probe's answer instead of being made. An answer that is not a status of
+# ``RETRY_STATUSES`` closes the breaker and the waiting requests go on; a 429 or 5xx, a failure that
+# can pass or any other exception leaves it open. So a short outage delays the run's reads and loses
+# none of them. Only once the breaker has been open for ``BREAKER_OUTAGE_S`` seconds in a row does a
+# request that is not the probe fail at once (``ReadUnavailable``, so ``read_unavailable``), and a
+# host that is down costs ``BREAKER_AFTER`` full rounds of retries, one attempt per probe interval and
+# then nothing, never ``1 + len(RETRY_DELAYS_S)`` timeouts per request for every store of the run.
 BREAKER_AFTER = 3
-BREAKER_PROBE_S = 120.0
+BREAKER_PROBE_S = 30.0
+BREAKER_OUTAGE_S = 15 * 60.0
 # The most an index may declare for a store: more channels or samples than any recording has.
 MAX_DECLARED_CHANNELS = 100_000
 MAX_DECLARED_SAMPLES = 10**11
@@ -336,7 +341,8 @@ def transient(error: BaseException) -> bool:
 
 
 class ReadUnavailable(OSError):
-    """A request the transport's circuit breaker refused without making it (``BREAKER_AFTER``)."""
+    """A request the transport's circuit breaker refused without making it: the host's breaker had
+    been open for ``BREAKER_OUTAGE_S``."""
 
 
 def read_cap(start: int | None, end: int | None, limit: int | None) -> int:
@@ -391,8 +397,12 @@ class GuardedTransport:
         # requests that ended unavailable (retries ran out, or the breaker refused them): a store
         # whose read failed while this grew is ``read_unavailable`` and not ``read_failed``
         self.unavailable = 0
+        # the circuit breaker's state, under its own condition (requests wait on it for a probe)
+        self._breaker = threading.Condition()
         self._failing: dict[str, int] = {}  # each host's unavailable requests in a row
-        self._probed: dict[str, float] = {}  # each host whose breaker is open: its last probe
+        self._opened: dict[str, float] = {}  # each host whose breaker is open: when it opened
+        self._next_probe: dict[str, float] = {}  # ... and when its next probe may be made
+        self._probing: set[str] = set()  # ... and whether a probe is in flight
 
     def _count_request(self, host: str) -> None:
         with self._lock:
@@ -463,55 +473,95 @@ class GuardedTransport:
         """One request to ``url``, made again after each wait of ``RETRY_DELAYS_S`` while it fails
         for a reason that can pass (``transient``, or a status in ``RETRY_STATUSES``); the last
         failure is returned or raised as it came, and counted ``unavailable``. Every attempt is a
-        request to ``host`` in the counts, and a wait holds no slot. A host whose breaker is open
-        (``BREAKER_AFTER``) is refused at once with ``ReadUnavailable``, or probed once."""
+        request to ``host`` in the counts, and a wait holds no slot. While the host's breaker is open
+        the request waits for its turn (``_admit``): it goes on once a probe has closed the breaker,
+        or it is the probe, made once; a probe that fails waits for its next turn in the same way, so
+        a request fails during an outage only once the breaker has been open ``BREAKER_OUTAGE_S``."""
         fetch = self._fetch if self._fetch is not None else fetch_https
-        waits = iter(self._waits(host))
         while True:
-            self._count_request(host)
+            delays, probe = self._admit(host)
+            waits = iter(delays)
             try:
-                with self._slots:
-                    reply = fetch(url, headers, TIMEOUT_S, cap)
-            except Exception as error:
-                if not transient(error):
-                    raise
-                wait = next(waits, None)
-                if wait is None:
-                    self._gave_up(host)
-                    raise
-                time.sleep(wait)
-                continue
-            if reply.status in RETRY_STATUSES:
-                wait = next(waits, None)
-                if wait is not None:
-                    time.sleep(wait)
-                    continue
-                self._gave_up(host)
-                return reply
-            with self._lock:  # the host answered: its breaker closes
-                self._failing.pop(host, None)
-                self._probed.pop(host, None)
-            return reply
+                while True:
+                    self._count_request(host)
+                    try:
+                        with self._slots:
+                            reply = fetch(url, headers, TIMEOUT_S, cap)
+                    except Exception as error:
+                        if not transient(error):
+                            raise
+                        wait = next(waits, None)
+                        if wait is None:
+                            if probe and self._outage_left(host):
+                                break  # the probe failed: wait for the next turn
+                            self._gave_up(host)
+                            raise
+                        time.sleep(wait)
+                        continue
+                    if reply.status in RETRY_STATUSES:
+                        wait = next(waits, None)
+                        if wait is not None:
+                            time.sleep(wait)
+                            continue
+                        if probe and self._outage_left(host):
+                            break
+                        self._gave_up(host)
+                        return reply
+                    self._answered(host)
+                    return reply
+            finally:
+                if probe:  # whatever the probe met, the next one may be made in its time
+                    with self._breaker:
+                        self._probing.discard(host)
+                        self._breaker.notify_all()
 
-    def _waits(self, host: str) -> tuple[float, ...]:
-        """The waits before each retry of a request to ``host``: ``RETRY_DELAYS_S``, or none for the
-        probe of an open breaker; ``ReadUnavailable`` when the breaker is open and no probe is due."""
-        with self._lock:
-            if host not in self._probed:
-                return tuple(RETRY_DELAYS_S)
-            now = time.monotonic()
-            if now - self._probed[host] < BREAKER_PROBE_S:
-                self.unavailable += 1
-                raise ReadUnavailable("the host's circuit breaker is open")
-            self._probed[host] = now
-            return ()
+    def _outage_left(self, host: str) -> bool:
+        """Whether the host's breaker is open and has not yet been open ``BREAKER_OUTAGE_S``."""
+        with self._breaker:
+            opened = self._opened.get(host)
+            return opened is not None and time.monotonic() - opened < BREAKER_OUTAGE_S
+
+    def _admit(self, host: str) -> tuple[tuple[float, ...], bool]:
+        """A request's turn at ``host``: ``(RETRY_DELAYS_S, False)`` while its breaker is closed;
+        while it is open, ``((), True)`` for the one request that makes a due probe, and for the
+        others a wait (no slot held) until the breaker closes, which then admits them as closed, or
+        until the next probe is due. ``ReadUnavailable`` once the breaker has been open for
+        ``BREAKER_OUTAGE_S`` and the request is not the probe."""
+        with self._breaker:
+            while True:
+                if host not in self._opened:
+                    return tuple(RETRY_DELAYS_S), False
+                now = time.monotonic()
+                due = self._next_probe[host]
+                if host not in self._probing and now >= due:
+                    self._probing.add(host)
+                    self._next_probe[host] = now + BREAKER_PROBE_S
+                    return (), True
+                given_up = self._opened[host] + BREAKER_OUTAGE_S
+                if now >= given_up:
+                    self.unavailable += 1
+                    raise ReadUnavailable("the host's circuit breaker has been open too long")
+                until = given_up if host in self._probing else min(due, given_up)
+                self._breaker.wait(timeout=max(until - now, 0.0))
+
+    def _answered(self, host: str) -> None:
+        """The host answered: its breaker closes, and the requests that wait for it go on."""
+        with self._breaker:
+            self._failing.pop(host, None)
+            if self._opened.pop(host, None) is not None:
+                self._next_probe.pop(host, None)
+                self._breaker.notify_all()
 
     def _gave_up(self, host: str) -> None:
-        with self._lock:
+        """A request ran out of its retries (or was the probe, and failed): counted unavailable, and
+        the ``BREAKER_AFTER``-th in a row opens the host's breaker."""
+        with self._breaker:
             self.unavailable += 1
             self._failing[host] = self._failing.get(host, 0) + 1
-            if self._failing[host] >= BREAKER_AFTER and host not in self._probed:
-                self._probed[host] = time.monotonic()
+            if self._failing[host] >= BREAKER_AFTER and host not in self._opened:
+                now = time.monotonic()
+                self._opened[host] = now
+                self._next_probe[host] = now + BREAKER_PROBE_S
 
 
 class _Held:
