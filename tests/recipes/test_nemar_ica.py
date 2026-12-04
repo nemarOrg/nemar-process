@@ -234,9 +234,9 @@ def test_the_plan_is_the_floors_steps_then_the_four_of_the_recipe_then_its_plugi
 
 
 def test_the_floor_nemar_ica_starts_from_is_the_floors_current_version():
-    """nemar-ica 1.0.0-b3 starts from nemar-floor 1.0.0-b3 as it is (the owner's option A): a move of
+    """nemar-ica 1.0.0-b4 starts from nemar-floor 1.0.0-b4 as it is (the owner's option A): a move of
     the floor's version is a move of nemar-ica's, and the stored floor it accepts is that version."""
-    assert (steps.RECIPE_VERSION, steps.FLOOR_VERSION) == ("1.0.0-b3", "1.0.0-b3")
+    assert (steps.RECIPE_VERSION, steps.FLOOR_VERSION) == ("1.0.0-b4", "1.0.0-b4")
     assert (steps.FLOOR_RECIPE_ID, steps.FLOOR_VERSION) == (
         floor_steps.RECIPE_ID,
         floor_steps.RECIPE_VERSION,

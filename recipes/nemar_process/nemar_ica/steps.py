@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 RECIPE_ID = "nemar-ica"
-RECIPE_VERSION = "1.0.0-b3"
+RECIPE_VERSION = "1.0.0-b4"
 
 # The floor nemar-ica starts from: ``nemar-floor`` at this version, with the floor's own values, either
 # replayed from that version's stored decisions (``--floor-decisions``, ``floor_source.py``) or run in the
@@ -28,7 +28,7 @@ RECIPE_VERSION = "1.0.0-b3"
 # floor's own plan hash. A move of the floor's version is a move of nemar-ica's
 # (``tests/recipes/test_nemar_ica.py`` holds the two equal).
 FLOOR_RECIPE_ID = "nemar-floor"
-FLOOR_VERSION = "1.0.0-b3"
+FLOOR_VERSION = "1.0.0-b4"
 
 STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 
