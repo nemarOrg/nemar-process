@@ -234,6 +234,13 @@ def service_steps(
     return Steps(code, data, Image(), post, serving_index=index, derivative_inputs=derived)
 
 
+def _secrets(job: spec.Job, env: Env, state: Run) -> tuple[str, ...]:
+    """The values no line of the entry's standard error may carry into the log: the job token, the
+    encoded launch specification and the lease (the standalone entry's job has no token)."""
+    found = (getattr(job, "job_token", None), env.get(ENV_SPEC), state.lease)
+    return tuple(value for value in found if isinstance(value, str) and value)
+
+
 def _inside(child: str, parent: str) -> bool:
     child, parent = os.path.realpath(child), os.path.realpath(parent)
     return os.path.commonpath([child, parent]) == parent
@@ -422,6 +429,7 @@ def _do_work(
                 log,
                 oom_check=oom_check,
                 environment=environment,
+                secrets=_secrets(job, env, state),
             )
         finally:
             if reporter is not None:

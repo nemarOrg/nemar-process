@@ -57,7 +57,7 @@ import time
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
-from . import net, spec
+from . import entry_tail, net, spec
 from .codes import (
     CONTAINER_CODE,
     CONTAINER_DATA,
@@ -873,12 +873,14 @@ def _spawn(
     work: str,
     death: Callable[[], None] | None,
     environment: dict[bytes, bytes] | None = None,
+    stderr: int | None = None,
 ) -> subprocess.Popen[bytes]:
     return subprocess.Popen(
         argv,
         env=environment if environment is not None else runtime_environment(env),
         cwd=work,
         stdin=subprocess.DEVNULL,
+        stderr=stderr,
         start_new_session=True,
         preexec_fn=_child_setup(death),
     )
@@ -896,6 +898,7 @@ def start_container(
     work: str,
     log: Log,
     environment: dict[bytes, bytes] | None = None,
+    stderr: int | None = None,
 ) -> subprocess.Popen[bytes]:
     """Start the container runtime in a session of its own, tied to the launcher's life.
 
@@ -909,21 +912,22 @@ def start_container(
     with it. ``RuntimeError`` otherwise (a launcher bug, recorded as ``internal_error``).
 
     ``environment``, when given, is the engine process's environment (Podman's, which carries its
-    prevention); otherwise ``runtime_environment``.
+    prevention); otherwise ``runtime_environment``. ``stderr``, when given, is the file descriptor the
+    child's standard error goes to (the write end of ``entry_tail.EntryStderr``'s pipe).
     """
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError("the container must be started from the main thread")
     death = parent_death_hook(parent_death_signal(env), os.getpid())
     if death is not None:
         try:
-            return _spawn(argv, env, work, death, environment)
+            return _spawn(argv, env, work, death, environment, stderr)
         except subprocess.SubprocessError:  # the prctl failed in the child: nothing has run
             pass
         except OSError:
             raise _runtime_not_started() from None
     log.warning("pdeathsig_unavailable: the container will not follow the launcher if it is killed")
     try:
-        return _spawn(argv, env, work, None, environment)
+        return _spawn(argv, env, work, None, environment, stderr)
     except OSError:
         raise _runtime_not_started() from None
 
@@ -948,6 +952,7 @@ def run_container(
     log: Log,
     oom_check: Callable[[], bool] | None = None,
     environment: dict[bytes, bytes] | None = None,
+    secrets: tuple[str, ...] = (),
 ) -> Outcome:
     """Start the container, wait for it, and map how it ended (the first failure wins).
 
@@ -968,9 +973,28 @@ def run_container(
     ``runtime_unusable`` is only for a runtime that cannot be started at all or whose preflight
     failed (before any user code). A SIGTERM received while it ran is ``time_limit`` or
     ``runtime_error`` (detail ``terminated``). ``environment`` is ``start_container``'s.
+
+    The entry's standard error is copied to the launcher's as it comes, and when the entry exits
+    non-zero the end of it, bounded and sanitized with ``secrets`` redacted, is written to the log
+    (``entry_tail``), so the job's own records say why the entry exited.
     """
     log.info("run: starting the container with {}".format(os.path.basename(argv[0])))
-    child = start_container(argv, env, work, log, environment)
+    stderr: entry_tail.EntryStderr | None = entry_tail.EntryStderr()
+    try:
+        stderr.start()
+    except (OSError, RuntimeError):  # no pipe or no thread: the entry's stderr goes where it went
+        log.warning("entry_stderr_not_kept: the end of the entry's standard error is not logged")
+        stderr = None
+    try:
+        child = start_container(
+            argv, env, work, log, environment, None if stderr is None else stderr.write_end
+        )
+    except BaseException:
+        if stderr is not None:
+            stderr.finish()  # no child holds the write end: the copy ends and the read end closes
+        raise
+    if stderr is not None:
+        stderr.close_write_end()  # the child holds its own copy; EOF comes when it is gone
     terminator.attach(child)
     ends = end_time(env)
     killed = False
@@ -998,8 +1022,12 @@ def run_container(
     # Whatever is left in the group (the entry's own children) goes with it, before the child is
     # reaped (its process id is the group's, and must not be free for a stranger to take).
     status = end_group(child)
+    if stderr is not None:
+        stderr.finish()
     code = 128 - status if status < 0 else status
     log.info("run: the container exited with {}".format(code))
+    if code != 0 and stderr is not None:
+        log_entry_tail(stderr, secrets, log)
     if terminator.received is not None:
         return Outcome(code, terminated_failure(terminator, env))
     if code == 0:
@@ -1012,6 +1040,24 @@ def run_container(
     return Outcome(
         code, Failure("runtime_error", "entry_failed", "the entry exited with {}".format(code))
     )
+
+
+def log_entry_tail(stderr: entry_tail.EntryStderr, secrets: tuple[str, ...], log: Log) -> None:
+    """Write the end of the entry's standard error into the log, one prefixed line each."""
+    tail = stderr.tail(secrets)
+    if not tail.lines:
+        log.info("run: the entry wrote nothing to its standard error")
+        return
+    log.info(
+        "run: the last {}{}".format(
+            "line of the entry's standard error follows"
+            if len(tail.lines) == 1
+            else "{} lines of the entry's standard error follow".format(len(tail.lines)),
+            " (what came before was cut)" if tail.cut else "",
+        )
+    )
+    for line in tail.lines:
+        log.info(entry_tail.PREFIX + line)
 
 
 # ---- what the container left ----------------------------------------------------------------------

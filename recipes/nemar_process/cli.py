@@ -1874,6 +1874,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return EXIT_INTERNAL
+    except records.DatasetRecordTooLarge as error:
+        # two numbers: the record's bytes with no row in it, and the limit (no path, no value)
+        print("internal_error: DatasetRecordTooLarge {}".format(error), file=sys.stderr)
+        return EXIT_INTERNAL
     except Exception as error:  # noqa: BLE001  the last boundary: the class name, never a traceback
         print("internal_error: {}".format(type(error).__name__), file=sys.stderr)
         return EXIT_INTERNAL

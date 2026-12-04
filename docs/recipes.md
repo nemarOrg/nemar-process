@@ -485,6 +485,8 @@ A recording without a percentage is left out of the percent-good-channels histog
 The record is at most 256 KB (262,144 bytes): rows are added in path order while the serialized record stays at or under 200,000 bytes, and the rest are counted in `rows_truncated` and live only in the table file; the report's `records` is capped at 200 entries with `records_truncated`.
 Both caps are deterministic.
 At about 420 bytes a row as indented JSON, roughly 300 rows fit; a larger dataset reads the remaining rows from the table file, and the counts, the distributions and the plan variants cover every recording.
+What a recipe adds to `extensions.nemar` (`Recipe.dataset_extras`) is never cut: the Zarr input's `input.stores`, `input.stores_content` and `reader_locations` take about 700 bytes a store as written, so a serving copy of more than about 350 stores is over the limit with no row in the record at all (nm000130 v1.0.4, 700 stores, is about 500,000 bytes; nemarOrg/nemar-process#163).
+Such a run processes every store and then ends with exit 1 and the line `internal_error: DatasetRecordTooLarge <bytes> <limit>` (the record's bytes with no row, and 262,144), and writes no dataset record; how the record should name a large input (nemar-cli reads `stores`, `stores_content` and `stores_unread` from it for the input digest, at most 512 KiB) is a change on both sides that is not made here.
 
 ### Recipe metrics
 
