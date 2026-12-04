@@ -375,3 +375,83 @@ def test_the_cap_is_deterministic(big):
 
 def test_the_big_record_is_still_a_valid_record(big):
     assert records.check(big[0], sj.validator()) == []
+
+
+# ---- a serving copy too large for its dataset record (nemarOrg/nemar-process#163) -----------------
+
+
+def serving_copy_shaped(subjects: int, sessions: int, unread: int):
+    """Rows and the Zarr input's dataset extras for a serving copy shaped like nm000130 v1.0.4: one
+    `.set` store a session, 64 channels at 250 Hz, positions from each session's own electrodes file,
+    and the last ``unread`` stores `read_failed` at `load`. The extras are made by the Zarr input's own
+    functions (``content_rows``, ``input_digest_v2``) in the shape of ``ZarrSource.dataset_extras``."""
+    from nemar_process.common import zarr_input
+
+    paths = sorted(
+        "sub-{0}/ses-{1}/eeg/sub-{0}_ses-{1}_task-ssvep_run-0_eeg.set".format(subject, session)
+        for subject in range(1, subjects + 1)
+        for session in range(sessions)
+    )
+    read = paths[: len(paths) - unread]
+    contents = {path: zarr_input.StoreContent("eeg_250hz", "c" * 64, "d" * 64) for path in read}
+    content = zarr_input.content_rows(contents)
+    extras = {
+        "input": {
+            "kind": "zarr",
+            "stores": paths,
+            "stores_content": content,
+            "input_digest": zarr_input.input_digest_v2(content),
+            "stores_unread": paths[len(read) :],
+        },
+        "reader_locations": {
+            path: {
+                "coordinate_system": "CapTrak",
+                "coordinate_units": "m",
+                "file": path.replace("_eeg.set", "_space-CapTrak_electrodes.tsv"),
+                "located": 57,
+                "source": "subject",
+            }
+            for path in read
+        },
+    }
+    rows = [succeeded(i, path=path) for i, path in enumerate(read)]
+    rows += [
+        dict(other(i, "failed", "read_failed", "load", "URLError"), path=path)
+        for i, path in enumerate(paths[len(read) :])
+    ]
+    return rows, extras
+
+
+def build_with(rows, extras):
+    return records.build_dataset_record(
+        RECIPE,
+        rows=rows,
+        table_info=TABLE,
+        context=make_context(),
+        ignored_datatypes={},
+        started_utc="2026-11-05T02:00:00Z",
+        finished_utc="2026-11-05T02:04:56Z",
+        nemar_extra=extras,
+    )
+
+
+def test_a_serving_copy_of_700_stores_is_too_large_for_the_dataset_record_with_no_row():
+    # nm000130 v1.0.4: 100 subjects of 7 sessions, two stores read_failed. The rows are not the cause:
+    # every one is left out and the Zarr input's lists alone are past the limit.
+    rows, extras = serving_copy_shaped(100, 7, unread=2)
+    with pytest.raises(records.DatasetRecordTooLarge) as caught:
+        build_with(rows, extras)
+    assert caught.value.size > records.RECORD_BYTES_LIMIT
+    assert str(caught.value) == "{} {}".format(caught.value.size, records.RECORD_BYTES_LIMIT)
+    # the same with no failure at all: the read_failed rows are not what makes it too large
+    rows, extras = serving_copy_shaped(100, 7, unread=0)
+    with pytest.raises(records.DatasetRecordTooLarge):
+        build_with(rows, extras)
+
+
+@pytest.mark.parametrize("subjects", [72, 122])
+def test_a_serving_copy_the_size_of_nm000109_or_nm000112_fits(subjects):
+    # 72 and 122 stores, each with one read_failed store, as the runs that exited 0
+    rows, extras = serving_copy_shaped(subjects, 1, unread=1)
+    record = build_with(rows, extras)
+    assert records.size_of(record) <= records.RECORD_BYTES_LIMIT
