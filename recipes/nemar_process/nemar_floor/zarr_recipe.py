@@ -25,7 +25,7 @@ from nemar_process.common.recipe import (
     RecordingProduct,
     RunContext,
 )
-from nemar_process.nemar_floor import outputs, steps
+from nemar_process.nemar_floor import outputs, parallel, steps
 from nemar_process.nemar_floor import recipe as floor
 from nemar_process.nemar_floor.pipeline import process
 
@@ -50,6 +50,7 @@ INFO = RecipeInfo(
 
 OPTIONS = (
     INPUT_OPTION,
+    parallel.PARALLEL,
     Option(
         "zarr_base",
         "--zarr-base",
@@ -132,6 +133,7 @@ ZARR_RECIPE = Recipe(
     dataset_extras=dataset_extras,
     checkpoints=steps.CHECKPOINTS,
     dataset_documents=(floor.DECISIONS,),
+    width=parallel.width,
 )
 """The floor on the Zarr input: every EEG store of a dataset's serving copy (EEG resampled to 250 Hz,
 16 bit), not the archived recordings, and the records say so. Nothing is downloaded to disk."""

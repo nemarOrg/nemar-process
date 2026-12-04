@@ -812,15 +812,13 @@ def read(path: Path, max_values: int) -> Header:
     return Header()
 
 
-def check(path: Path, max_values: int, root: Path) -> None:
-    """Refuse a recording that names a file other than its own companions, or that is too large.
+def vetted(path: Path, max_values: int, root: Path) -> Header:
+    """The header of a recording that names no file other than its own companions, all inside
+    ``root``; its size is not judged here (``check`` judges it).
 
     The recording and the files the reader will open must lead, links followed, to places within
     ``root``, the dataset directory: a link out of it makes a file elsewhere the recording's data,
     whatever the header says. Nothing is read before the recording itself is known to be inside.
-
-    A recording whose size cannot be worked out is refused too (``size_unknown``): a limit that is
-    compared with nothing is no limit.
     """
     if not inside(path, root):
         raise RecordingError(LOAD_FAILED, "load", EXTERNAL_REFERENCE)
@@ -831,7 +829,19 @@ def check(path: Path, max_values: int, root: Path) -> None:
             raise RecordingError(LOAD_FAILED, "load", EXTERNAL_REFERENCE)
     if not all(inside(opened, root) for opened in header.files):
         raise RecordingError(LOAD_FAILED, "load", EXTERNAL_REFERENCE)
+    return header
+
+
+def check(path: Path, max_values: int, root: Path) -> Header:
+    """Refuse a recording that names a file other than its own companions (``vetted``), or that is
+    too large; return its header.
+
+    A recording whose size cannot be worked out is refused too (``size_unknown``): a limit that is
+    compared with nothing is no limit.
+    """
+    header = vetted(path, max_values, root)
     if header.values is None:
         raise RecordingError(LOAD_FAILED, "load", SIZE_UNKNOWN)
     if header.values > max_values:
         raise RecordingError(TOO_LARGE, "load")
+    return header

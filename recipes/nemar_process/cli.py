@@ -932,8 +932,8 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
                 return EXIT_DATASET_UNREADABLE
         seen: set[str] = set()
         table_path = out / naming.dataset_path(recipe.label, "recordings", "tsv")
-        # how many recordings run at once (a recipe's ``width``; one but for nemar-ica on a GPU),
-        # decided once from the recordings that would be run
+        # how many recordings run at once (a recipe's ``width``: nemar-floor on the CPU, nemar-ica on
+        # a GPU; one for any other), decided once from the recordings that would be run
         runnable = [
             target for _, target in items if isinstance(target, io.Recording) and target.supported
         ]

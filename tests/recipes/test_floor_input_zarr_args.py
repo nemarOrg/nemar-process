@@ -219,9 +219,10 @@ def test_the_floor_is_one_recipe_with_two_inputs_that_share_its_name_version_and
         "nemarfloor",
     )
     assert (zarr.id, zarr.version, zarr.label) == (floor.id, floor.version, floor.label)
-    assert {option.flag for option in floor.options} == {"--input"}
+    assert {option.flag for option in floor.options} == {"--input", "--floor-parallel"}
     assert {option.flag for option in zarr.options} == {
         "--input",
+        "--floor-parallel",
         "--zarr-base",
         "--tag-commit",
         "--commit-equivalence",
