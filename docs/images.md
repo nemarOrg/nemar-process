@@ -285,6 +285,9 @@ NEMAR's backend pins the CUDA flavor as its runtime image; with no GPU visible i
 Image 0.1.4 is the second release image.
 It was published by a manual dispatch from `main` at commit `09fcdea5` (source release `v0.1.4`) on 2026-11-29, in [run 46236280912](https://github.com/nemarOrg/nemar-process/actions/runs/46236280912); both flavors published and signed their image and their SIF in that one run, and the digest records are attached to the run, not to a release.
 It carries `nemar-floor` `1.0.0-b2` and `nemar-ica` `1.0.0-b2` (common layer `1.0.0-b2`), eegprep `0.5.0+4df5bbe8`, pamica `0.4.0` and torch `2.12.1`.
+Image 0.1.6 is the third release image.
+It was published by a manual dispatch from `main` at commit `d751703d` (source release `v0.1.6`) on 2026-12-03, in [run 47167758844](https://github.com/nemarOrg/nemar-process/actions/runs/47167758844); both flavors published and signed their image and their SIF in that one run, and the digest records are attached to the run, not to a release.
+It carries `nemar-floor` `1.0.0-b3` and `nemar-ica` `1.0.0-b3` (common layer `1.0.0-b2`), eegprep `0.5.0+172b4d48`, pamica `0.4.0` and torch `2.12.1`.
 The image `0.1.0-cpu` in the registry is a demonstration build, published from `main` before the version step existed: it is not a release, its records name `nemar-floor` `1.0.0` and carry no `process` block, and no recipe or common version counts it (the version rule of `docs/recipes.md`).
 
 | Version | Flavor | Image digest | SIF artifact digest | Run |
@@ -293,6 +296,8 @@ The image `0.1.0-cpu` in the registry is a demonstration build, published from `
 | 0.1.2 | cuda | `sha256:3b61e40e33a446b4b8e4cc917c4a43f1531bfb11e69c1d7bc6ae0b5154fbf559` | `sha256:8e572073ec74ec9480de1113b3073682b5e94a8e9213714d1b1a484c1b47fdc7` | [46053848809](https://github.com/nemarOrg/nemar-process/actions/runs/46053848809) |
 | 0.1.4 | cpu | `sha256:067a2f0025697cc8fdaeba33afbbdcb3bb44d5db3b4a38a81ee75aa8f8d6e57f` | `sha256:b4961a0420711482a60ee3f6a7021021307ff564bafbfed7165e3411a406f10e` | [46236280912](https://github.com/nemarOrg/nemar-process/actions/runs/46236280912) |
 | 0.1.4 | cuda | `sha256:c20cecd68abdb7d5b76790575188e7424bab431302c2f0284966f7daa36b3f73` | `sha256:a41591d30d0408dedfa873d225977d8ec6d89163904888d731bdec2ed291d5bd` | [46236280912](https://github.com/nemarOrg/nemar-process/actions/runs/46236280912) |
+| 0.1.6 | cpu | `sha256:042fa408ddcf0f46ab20bc47dd33db4b1978e66edecea32b8db8dcacc8e4e87e` | `sha256:c500d463c760877d7ad2c0bc1add588f683a88a5dc80bbfdeda0085c4f9cf33f` | [47167758844](https://github.com/nemarOrg/nemar-process/actions/runs/47167758844) |
+| 0.1.6 | cuda | `sha256:3effcd431b8c2f7d78d68d5ff7a5859fd52e816588446689c4033b182c88ce88` | `sha256:1c686d77c052b9602749f0db0b9f735d260c7681fc221e9330687cf4bcb6459f` | [47167758844](https://github.com/nemarOrg/nemar-process/actions/runs/47167758844) |
 
 ## What is not verified
 
