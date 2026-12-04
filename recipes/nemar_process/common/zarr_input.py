@@ -45,12 +45,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import http.client
 import json
 import math
 import posixpath
 import re
 import struct
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -92,6 +94,12 @@ MAX_INDEX_BYTES = 64 * 1024**2
 MAX_OBJECT_BYTES = 256 * 1024**2
 MAX_CONCURRENT_READS = 8
 TIMEOUT_S = 60.0
+# A request that fails for a reason that can pass (``transient``) is tried again after each of these
+# waits in turn, so at most ``1 + len(RETRY_DELAYS_S)`` times and for at most their sum in waits; the
+# last failure is then the request's. A ``Retry-After`` header is not read: the waits are fixed.
+RETRY_DELAYS_S = (1.0, 2.0, 4.0)
+# The answers that can pass: too many requests, and any server error.
+RETRY_STATUSES = frozenset({429, *range(500, 600)})
 # The most an index may declare for a store: more channels or samples than any recording has.
 MAX_DECLARED_CHANNELS = 100_000
 MAX_DECLARED_SAMPLES = 10**11
@@ -287,6 +295,19 @@ def fetch_https(url: str, headers: Mapping[str, str], timeout: float, limit: int
 Fetch = Callable[[str, Mapping[str, str], float, int], Reply]
 
 
+def transient(error: BaseException) -> bool:
+    """Whether a request that raised ``error`` may succeed when it is made again: a timeout, a
+    connection refused, reset or closed before an answer, or an answer cut short, also when urllib
+    wrapped it in a ``URLError``. Anything else (a certificate, a name that does not resolve, a reply
+    longer than its limit, a redirect the allowlist refuses) is the request's answer."""
+    if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError):
+        reason = error.reason
+        if not isinstance(reason, BaseException):
+            return False
+        error = reason
+    return isinstance(error, (TimeoutError, ConnectionError, http.client.IncompleteRead))
+
+
 def read_cap(start: int | None, end: int | None, limit: int | None) -> int:
     """The most bytes a read may return: its explicit limit, else as many as its range is long (a
     suffix range ``-n`` is ``n``), else ``MAX_OBJECT_BYTES`` for a read with no closed range."""
@@ -312,7 +333,8 @@ class GuardedTransport:
     its range, or than ``MAX_OBJECT_BYTES`` when it has none, is refused, and at most
     ``max_reads`` requests are in flight at once (``MAX_CONCURRENT_READS`` for a run of one recording
     at a time; a worker of a run of W recordings at once takes ``reads_per_worker(W)``, so that the
-    run's total stays at ``MAX_CONCURRENT_READS``).
+    run's total stays at ``MAX_CONCURRENT_READS``). A request that fails for a reason that can pass
+    is made again after a bounded backoff (``_fetch_retrying``); each attempt is counted.
     """
 
     def __init__(
@@ -376,10 +398,7 @@ class GuardedTransport:
             host = zarr_hosts.https_host(current, allowed)
             if host is None:
                 raise TransportError("request refused: not an allowed https host", url=current)
-            self._count_request(host)
-            fetch = self._fetch if self._fetch is not None else fetch_https
-            with self._slots:
-                reply = fetch(current, headers, TIMEOUT_S, cap)
+            reply = self._fetch_retrying(current, host, headers, cap)
             if 300 <= reply.status < 400:
                 if hops:
                     raise TransportError(
@@ -403,6 +422,31 @@ class GuardedTransport:
                 )
             self._count_bytes(len(reply.body))
             return Response(status=reply.status, body=reply.body)
+
+    def _fetch_retrying(self, url: str, host: str, headers: Mapping[str, str], cap: int) -> Reply:
+        """One request to ``url``, made again after each wait of ``RETRY_DELAYS_S`` while it fails
+        for a reason that can pass (``transient``, or a status in ``RETRY_STATUSES``); the last
+        failure is returned or raised as it came. Every attempt is a request to ``host`` in the
+        counts, and a wait holds no slot."""
+        fetch = self._fetch if self._fetch is not None else fetch_https
+        waits = iter(RETRY_DELAYS_S)
+        while True:
+            self._count_request(host)
+            try:
+                with self._slots:
+                    reply = fetch(url, headers, TIMEOUT_S, cap)
+            except Exception as error:
+                wait = next(waits, None)
+                if wait is None or not transient(error):
+                    raise
+                time.sleep(wait)
+                continue
+            if reply.status in RETRY_STATUSES:
+                wait = next(waits, None)
+                if wait is not None:
+                    time.sleep(wait)
+                    continue
+            return reply
 
 
 class _Held:
