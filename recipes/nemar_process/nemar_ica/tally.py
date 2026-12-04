@@ -203,6 +203,19 @@ def fallbacks() -> list[dict[str, Any]]:
     return [dict(entry) for entry in device.lane().fallbacks]
 
 
+# The most device events the dataset record lists (``fallbacks``), the first made; the rest are counted
+# in ``fallbacks_truncated``, so the record of a dataset where thousands of recordings ran out of GPU
+# memory stays under its cap (each recording's row still says its device, the reason and whether it
+# fell back).
+FALLBACKS_CAP = 200
+
+
+def listed_fallbacks() -> tuple[list[dict[str, Any]], int]:
+    """The first ``FALLBACKS_CAP`` device events of the run and how many more there were."""
+    events = fallbacks()
+    return events[:FALLBACKS_CAP], max(0, len(events) - FALLBACKS_CAP)
+
+
 def width() -> int:
     """How many recordings the job ran at once when this process's recording started."""
     return device.lane().width

@@ -540,6 +540,14 @@ def finalize(
     rows = table.read_rows(table_path, recipe.columns)
     size, digest = files.size_and_sha256(table_path)
     table_info = {"location": table_path.name, "sha256": digest, "size": size}
+    if context.source is not None:
+        # every store in scope has a row: a store the run did not read takes its code from it; the
+        # per-store lists go to their own file, which the record names by digest
+        context.source.settle(rows)
+        files.write_text(
+            out / naming.dataset_path(label, zarr_input.STORES_SUFFIX, "json"),
+            context.source.stores_text(),
+        )
     extras = recipe.dataset_extras(context)
     written = write_dataset_documents(recipe, out, rows, context, table_info)
     if written:

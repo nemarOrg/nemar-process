@@ -3,7 +3,7 @@
 Given ``--floor-decisions`` (the stored floor's ``desc-nemarfloor_decisions.json``, or the directory of
 its product), nemar-ica reads the file once, while the arguments are parsed (``read``), and holds it to
 the run before anything is created (``admit``, from ``options.bind``): a file that cannot be read or does
-not hold to itself, a floor of another version than ``steps.FLOOR_VERSION``, another engine, another
+not hold to itself, a floor of a version not in ``steps.FLOOR_VERSIONS_ACCEPTED``, another engine, another
 dataset or another input refuses the whole run with one fixed word (``RunRefused``; the command prints
 ``run_refused: <word>``, exits 2 and writes nothing):
 
@@ -13,7 +13,7 @@ word                        when
 ``floor_decisions_unusable`` the file is missing, unreadable, not its canonical form or contradicts
                             itself (``decisions.read_dataset``; with a directory, ``read_product``, which
                             also holds the recordings table beside it)
-``floor_version_refused``   its recipe is not ``nemar-floor`` at ``steps.FLOOR_VERSION``
+``floor_version_refused``   its recipe is not ``nemar-floor`` at a version of ``steps.FLOOR_VERSIONS_ACCEPTED``
 ``floor_engine_differs``    its engine is not this run's (eegprep's version with the commit)
 ``floor_dataset_differs``   its dataset id, version or source commit is not the run's
 ``floor_input_differs``     it read another input (``bids`` or ``zarr``) than the run reads
@@ -153,7 +153,13 @@ def admit(stored: StoredFloor, identity: Identity, input_kind: str) -> StoredFlo
     found = stored.found
     if stored.word is not None or found is None:
         raise RunRefused(UNUSABLE)
-    if dict(found["recipe"]) != {"id": steps.FLOOR_RECIPE_ID, "version": steps.FLOOR_VERSION}:
+    recipe = dict(found["recipe"])
+    if (
+        set(recipe) != {"id", "version"}
+        or recipe["id"] != steps.FLOOR_RECIPE_ID
+        or not isinstance(recipe["version"], str)
+        or recipe["version"] not in steps.FLOOR_VERSIONS_ACCEPTED
+    ):
         raise RunRefused(VERSION_REFUSED)
     engine = {"package": "eegprep", "version": versions.distribution_version("eegprep")}
     if dict(found["engine"]) != engine:

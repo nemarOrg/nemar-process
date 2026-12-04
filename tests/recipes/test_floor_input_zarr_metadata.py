@@ -32,7 +32,23 @@ GROUP = "eeg"  # the name the vectors of the platform's definition use
 PARTLY_LABELED = "sub-13/eeg/sub-13_task-rest_eeg.edf"  # one channel has no label
 MIXED_UNITS = "sub-14/eeg/sub-14_task-rest_eeg.edf"  # one channel is in another unit than the rest
 EMPTY_UNIT = "sub-15/eeg/sub-15_task-rest_eeg.edf"  # every channel states an empty unit
-EMPTY_DIGEST = "sha256:" + hashlib.sha256(b"nemar.input-digest.v2\n").hexdigest()
+NO_DIRECTORY = "sub-16_task-rest_eeg.edf"  # an EEG store whose products cannot be named
+EMPTY_V2_DIGEST = "sha256:" + hashlib.sha256(b"nemar.input-digest.v2\n").hexdigest()
+
+
+def v3_text(read: dict[str, tuple[str, str, str]], unread: dict[str, tuple[str, str]]) -> str:
+    """The text of ``nemar.input-digest.v3``, written out from the definition alone: ``read`` maps a
+    path to its group, content digest and locations digest, ``unread`` a path to its group and code."""
+    lines = {path: "{}\t{}\t{}\t{}\n".format(path, *fields) for path, fields in read.items()}
+    for path, (group, code) in unread.items():
+        lines[path] = "{}\t{}\tunread\t{}\n".format(path, group, code)
+    return "nemar.input-digest.v3\n" + "".join(lines[path] for path in sorted(lines))
+
+
+def sha(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
 ARGS = [
     "--zarr-base",
     z.ORIGIN,
@@ -78,6 +94,7 @@ def extended(served):  # noqa: F811
         (PARTLY_LABELED, eeg),
         (MIXED_UNITS, eeg),
         (EMPTY_UNIT, eeg),
+        (NO_DIRECTORY, eeg),
     ):
         document["stores"].append({"path": path, "zarr": z.zarr_name(path), "groups": [group]})
     document["store_count"] = len(document["stores"])
@@ -104,11 +121,10 @@ def run(extended, out, *recordings):
             )
     finally:
         patch.undo()
-    dataset = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())
     rows = (out / "desc-nemarfloor_recordings.tsv").read_text().splitlines()
     names = rows[0].split("\t")
     table = {r.split("\t")[0]: dict(zip(names, r.split("\t"), strict=True)) for r in rows[1:]}
-    return code, dataset["extensions"]["nemar"]["input"], table
+    return code, z.dataset_input(out, "nemarfloor"), table
 
 
 def test_a_unit_that_cannot_be_a_line_fails_the_store_and_is_never_guessed(extended, tmp_path):
@@ -124,10 +140,22 @@ def test_a_unit_that_cannot_be_a_line_fails_the_store_and_is_never_guessed(exten
             "load",
             "undigestable_metadata",
         )
-    # nothing was digested, so the record names nothing: the stores are unread, and the digest is
-    # the digest of no rows, which a reader of the record can tell from `stores_content`
+    # nothing was digested, so no store has a content row: each is an unread row with its group and
+    # the code of its row, and the digest is of those rows alone
     assert nemar["stores_content"] == []
-    assert nemar["input_digest"] == EMPTY_DIGEST
+    assert nemar["stores_unread_rows"] == [
+        {"path": EARLY_MISSING, "group": "eeg_250hz", "code": "read_failed"},
+        {"path": z.MISSING, "group": "eeg_250hz", "code": "read_failed"},
+        {"path": LINE_FEED, "group": "eeg_250hz", "code": "convert_failed"},
+        {"path": CARRIAGE_RETURN, "group": "eeg_250hz", "code": "convert_failed"},
+    ]
+    # the group is the index's (every one of these is eeg_250hz) and the code is the table's
+    unread = {
+        path: ("eeg_250hz", table[path]["code"])
+        for path in (LINE_FEED, CARRIAGE_RETURN, z.MISSING, EARLY_MISSING)
+    }
+    assert nemar["input_digest"] == sha(v3_text({}, unread))
+    assert nemar["input_digest"] != EMPTY_V2_DIGEST
 
 
 def test_the_stores_not_read_are_listed_in_path_order_and_not_in_the_indexs(extended, tmp_path):
@@ -149,8 +177,17 @@ def test_the_stores_that_can_be_digested_still_are_beside_one_that_cannot(extend
     # a store the floor could not use is still a store that was read in full
     assert [row["path"] for row in nemar["stores_content"]] == [z.EEG_ONE, z.BAD_UNIT]
     assert nemar["stores_unread"] == [LINE_FEED]
-    assert nemar["input_digest"] == zarr_input.input_digest_v2(nemar["stores_content"])
-    assert nemar["input_digest"] != EMPTY_DIGEST
+    assert nemar["stores_unread_rows"] == [
+        {"path": LINE_FEED, "group": "eeg_250hz", "code": "convert_failed"}
+    ]
+    read = {
+        row["path"]: (row["group"], row["content_sha256"], row["locations"])
+        for row in nemar["stores_content"]
+    }
+    assert nemar["input_digest"] == sha(v3_text(read, {LINE_FEED: ("eeg_250hz", "convert_failed")}))
+    assert nemar["input_digest"] == zarr_input.input_digest_v3(
+        nemar["stores_content"], nemar["stores_unread_rows"]
+    )
 
 
 def test_a_record_names_the_group_that_was_read_whatever_it_is_called(extended, tmp_path):
@@ -169,11 +206,15 @@ def test_a_record_names_the_group_that_was_read_whatever_it_is_called(extended, 
     assert content[z.EEG_ONE]["group"] == "eeg_250hz"  # and a store beside it keeps its own name
     # the group is a field of the input digest's line, so it is part of what a derivative is keyed on
     bare = z.reference_locations_sha256()
-    rows = "nemar.input-digest.v2\n" + "".join(
-        "{}\t{}\t{}\t{}\n".format(path, row["group"], row["content_sha256"], row["locations"])
-        for path, row in sorted(content.items())
+    rows = v3_text(
+        {
+            path: (row["group"], row["content_sha256"], row["locations"])
+            for path, row in content.items()
+        },
+        {},
     )
-    assert nemar["input_digest"] == "sha256:" + hashlib.sha256(rows.encode()).hexdigest()
+    assert nemar["stores_unread_rows"] == []
+    assert nemar["input_digest"] == sha(rows)
     assert "{}\t{}\t{}\t{}\n".format(OTHER_GROUP, GROUP, digest, bare) in rows
     record = json.loads(
         (out / "sub-12/eeg/sub-12_task-rest_desc-nemarfloor_signalJourney.json").read_text()
@@ -200,3 +241,23 @@ def test_a_store_that_states_labels_or_units_for_some_channels_only_is_digested_
     assert content[PARTLY_LABELED] != z.reference_content_sha256(13, "uV")
     assert content[MIXED_UNITS] != z.reference_content_sha256(14, "uV")
     assert content[EMPTY_UNIT] != z.reference_content_sha256(15, "")  # `unit ` and a space
+
+
+def test_a_store_whose_products_cannot_be_named_is_an_unsupported_format_unread_row(
+    extended, tmp_path
+):
+    """An EEG store with no directory in its path is a skipped row (``unsupported_format``) and is
+    never loaded: its unread row takes its code from the table and its group from the index."""
+    code, nemar, table = run(extended, tmp_path / "o", z.EEG_ONE, NO_DIRECTORY)
+    assert code == 0
+    assert (table[NO_DIRECTORY]["status"], table[NO_DIRECTORY]["code"]) == (
+        "skipped",
+        "unsupported_format",
+    )
+    assert nemar["stores_unread_rows"] == [
+        {"path": NO_DIRECTORY, "group": "eeg_250hz", "code": "unsupported_format"}
+    ]
+    (row,) = nemar["stores_content"]
+    read = {row["path"]: (row["group"], row["content_sha256"], row["locations"])}
+    unread = {NO_DIRECTORY: ("eeg_250hz", "unsupported_format")}
+    assert nemar["input_digest"] == sha(v3_text(read, unread))

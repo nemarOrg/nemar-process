@@ -126,7 +126,8 @@ def test_the_demo_dataset_is_processed_from_the_public_serving_copy(tmp_path, ca
     # every output present, and each record valid for the schema
     validate = ROOT / "scripts" / "validate_signaljourney.py"
     record = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())
-    stores = record["extensions"]["nemar"]["input"]["stores"]
+    listed = z.input_stores(out, "nemarfloor")
+    stores = listed["stores"]
     assert len(stores) == STORES
     files = [out / "desc-nemarfloor_signalJourney.json"]
     for path in stores:
@@ -164,10 +165,10 @@ def test_the_demo_dataset_is_processed_from_the_public_serving_copy(tmp_path, ca
     assert nemar["engine"]["package"] == "eegprep"
 
     # what was read, by content: one digest per store, and the dataset's input digest over them
-    rows = nemar["input"]["stores_content"]
+    rows = listed["stores_content"]
     assert [row["path"] for row in rows] == sorted(stores)
     assert len(rows) == STORES
-    assert nemar["input"]["stores_unread"] == []
+    assert listed["stores_unread"] == []
     for row in rows:
         assert re.fullmatch(r"[0-9a-f]{64}", row["content_sha256"]), row
         assert row["content_sha256"] != live  # the index file is not what was read
@@ -192,7 +193,7 @@ def test_the_demo_dataset_is_processed_from_the_public_serving_copy(tmp_path, ca
             isinstance(locations["located"], int) and locations["located"] >= 0
         )
         print("{} reader_locations {}".format(row["path"], locations))
-    text = "nemar.input-digest.v2\n" + "".join(
+    text = "nemar.input-digest.v3\n" + "".join(
         "{path}\t{group}\t{content_sha256}\t{locations}\n".format(**row) for row in rows
     )
     assert nemar["input"]["input_digest"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()

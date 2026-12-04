@@ -103,7 +103,7 @@ def test_a_dataset_the_gate_rules_out_whole_ends_17_and_says_what_concatenation_
     assert gate["counts"] == {"insufficient_data": 2, "rank_too_low": 1}
     assert gate["floor"] == {
         "source": "in_job",
-        "recipe": {"id": "nemar-floor", "version": "1.0.0-b3"},
+        "recipe": {"id": "nemar-floor", "version": "1.0.0-b4"},
     }
     by_path = {entry["path"]: entry for entry in gate["recordings"]}
     assert by_path[SHORT] == {

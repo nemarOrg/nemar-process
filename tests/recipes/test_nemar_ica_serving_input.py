@@ -389,7 +389,7 @@ def test_the_record_names_the_input_its_store_and_the_browsers_matrix(runs, stan
     run = runs[path]
     record = run.product.record
     block = block_of(run)
-    rows = run.source.dataset_extras()["input"]["stores_content"]
+    rows = run.source.stores_document()["stores_content"]
     (row,) = [row for row in rows if row["path"] == path]
     shaped = []
     for step in record["processingSteps"]:
@@ -1012,11 +1012,8 @@ def test_a_zarr_runs_views_name_the_store_its_decomposition_read(commanded, stan
     window read is the one the decomposition read: its group and its digest are the dataset record's
     ``stores_content`` row, which is the store's own content digest."""
     _, _, out = commanded
-    dataset = json.loads((out / "desc-nemarica_signalJourney.json").read_text(encoding="utf-8"))
     (row,) = [
-        row
-        for row in dataset["extensions"]["nemar"]["input"]["stores_content"]
-        if row["path"] == STORE
+        row for row in z.input_stores(out, "nemarica")["stores_content"] if row["path"] == STORE
     ]
     stem = STORE.removesuffix("_eeg.edf")
     record = json.loads(

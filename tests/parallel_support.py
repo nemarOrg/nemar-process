@@ -2,7 +2,7 @@
 ``test_floor_parallel.py`` for nemar-floor): a ``sitecustomize`` the run and its workers load, which
 answers the external Zarr hosts from the test's stand-in (``GC1_STANDIN_PORT``), logs which worker runs
 which recording (``GC1_SERVED_LOG``), holds one recording until others are placed (``GC1_HOLD``), and
-for nemar-ica scales one recording's ASR output (``FX2_FAULT``). Nothing of the recipe is replaced.
+for nemar-ica scales one recording's ASR output (``FX2_FAULT``), and ends the worker that read one Zarr store (``GC1_DIE_AFTER_LOAD``). Nothing of the recipe is replaced.
 """
 
 from __future__ import annotations
@@ -48,6 +48,21 @@ if _port:
     zarr_input.fetch_https = fetch
     zarr_hosts.fence = LoopbackFence
     zarr_input.ZarrSource.adopt = classmethod(adopt)
+_die = os.environ.get("GC1_DIE_AFTER_LOAD")
+if _die:
+    from nemar_process.common import zarr_input as _die_zarr
+
+    _load = _die_zarr.ZarrSource.load
+
+    def _load_then_die(self, path):
+        # the worker that read this store in full ends before the recording does, as one killed
+        # mid-recording would: its row is the run's, and its read is never reported
+        loaded = _load(self, path)
+        if path == _die:
+            os._exit(9)
+        return loaded
+
+    _die_zarr.ZarrSource.load = _load_then_die
 _served = os.environ.get("GC1_SERVED_LOG")
 _hold = os.environ.get("GC1_HOLD")
 if _served or _hold:
