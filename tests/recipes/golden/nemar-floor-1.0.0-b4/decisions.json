@@ -1,0 +1,36 @@
+{
+  "bad_channels_branch": "ransac",
+  "bad_channels_removed": [],
+  "drift_kernel_length": 1005,
+  "executed_steps": [
+    "load",
+    "signal_channels",
+    "flatline",
+    "drift",
+    "line_noise_measure",
+    "line_noise",
+    "bad_channels",
+    "bad_windows",
+    "qc"
+  ],
+  "flatline_removed": [],
+  "line_noise_removed_hz": [
+    60.009765625
+  ],
+  "n_bad_segments": 40,
+  "noise_only_channels": [
+    "Pg1",
+    "Pg2"
+  ],
+  "not_assessed_channels": [],
+  "plan_hash": "sha256:36b3b76aa9f32a0618c3a5a2460612298a3a80ca03da7b0eb0191c24ca553063",
+  "recipe": {
+    "id": "nemar-floor",
+    "version": "1.0.0-b4"
+  },
+  "rules": [
+    "signal-channels-typed",
+    "locations-usable"
+  ],
+  "skipped_steps": []
+}
