@@ -95,17 +95,18 @@ def test_the_dataset_record_still_says_what_was_read_and_what_was_asked_for(ran)
     assert nemar["recipe"] == {"id": "nemar-ica", "version": PINNED_ICA_RECIPE_VERSION}
     assert nemar["input"]["kind"] == "zarr"
     assert nemar["input"]["profile"] == "serving"
-    assert nemar["input"]["stores"] == [z.EEG_ONE]
-    assert nemar["input"]["stores_unread"] == []  # the store was read in full: it has a digest
-    assert nemar["input"]["stores_unread_rows"] == []
-    assert [row["path"] for row in nemar["input"]["stores_content"]] == [z.EEG_ONE]
+    stores = z.input_stores(out, "nemarica")
+    assert stores["stores"] == [z.EEG_ONE]
+    assert stores["stores_unread"] == []  # the store was read in full: it has a digest
+    assert stores["stores_unread_rows"] == []
+    assert [row["path"] for row in stores["stores_content"]] == [z.EEG_ONE]
     assert nemar["input"]["input_digest_scheme"] == "nemar.input-digest.v3"
     assert nemar["input"]["input_digest"] == zarr_input.input_digest_v3(
-        nemar["input"]["stores_content"], []
+        stores["stores_content"], []
     )
     assert nemar["reader"].startswith("eegprep-lean@")
     # the store wrote no record of its own: the dataset record keeps the reader's (no positions)
-    assert nemar["reader_locations"] == {z.EEG_ONE: None}
+    assert stores["reader_locations"] == {z.EEG_ONE: None}
     assert nemar["devices"] == {}
     assert nemar["ica_run"]["engine"] == "pamica-torch"
     assert nemar["ica_run"]["max_iter"] == 5
@@ -164,7 +165,7 @@ def test_stores_the_time_budget_left_out_are_unread_rows_with_the_code_time_budg
         ("skipped", "time_budget")
     ] * 2
     record = json.loads((out / "desc-nemarica_signalJourney.json").read_text(encoding="utf-8"))
-    nemar = record["extensions"]["nemar"]["input"]
+    nemar = z.dataset_input(out, "nemarica")
     assert nemar["stores_content"] == []
     assert nemar["stores_unread_rows"] == [
         {"path": z.EEG_ONE, "group": "eeg_250hz", "code": "time_budget"},

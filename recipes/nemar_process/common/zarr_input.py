@@ -65,7 +65,7 @@ from urllib.parse import urljoin
 
 import numpy as np
 
-from nemar_process.common import io, naming, qc, versions, zarr_hosts
+from nemar_process.common import determinism, io, naming, qc, versions, zarr_hosts
 from nemar_process.common.errors import (
     CONVERT_FAILED,
     OUT_OF_MEMORY,
@@ -625,6 +625,8 @@ STORE_CONTENT_FORMAT = "nemar.store-content.v1"
 STORE_LOCATIONS_FORMAT = "nemar.store-locations.v1"
 INPUT_DIGEST_V2_FORMAT = "nemar.input-digest.v2"
 INPUT_DIGEST_V3_FORMAT = "nemar.input-digest.v3"
+# The suffix of the file of a dataset's per-store lists (``desc-<label>_inputstores.json``).
+STORES_SUFFIX = "inputstores"
 # The third piece of a version 3 row for a store in scope that was not read, and its code's shape.
 UNREAD = "unread"
 UNREAD_CODE = re.compile(r"[a-z0-9_]{1,40}")
@@ -1502,21 +1504,21 @@ class ZarrSource:
         store = self.index.store(path)
         return next(group.name for group in store.groups if group.modality.upper() == EEG)
 
-    def dataset_extras(self) -> dict[str, Any]:
-        """What the dataset record adds: every store in scope and every byte read (the index's too),
-        what was read by content, and what the reader did with each store's positions.
+    def stores_document(self) -> dict[str, Any]:
+        """The dataset's per-store lists, the content of ``desc-<label>_inputstores.json``
+        (``STORES_SUFFIX``), which the dataset record names by digest (``dataset_extras``) so that the
+        record does not grow with the number of stores.
 
-        ``stores_content`` has a row for every store in scope whose group was read in full (sorted
-        by path), each of four fields (``path``, ``group``, ``content_sha256`` and ``locations``, the
-        locations digest of the positions the store handed eegprep: no row says ``none``, because
-        both Zarr recipes hand positions through ``to_eeg``); ``stores_unread`` lists the stores in
-        scope that have no digest (never read, or not digestable), so that a record that names its
-        whole input says so with an empty list, and ``stores_unread_rows`` gives each of them as
-        ``{"path", "group", "code"}`` (the group the run would have read, from the index, and the
-        recording's failure code). ``input_digest`` is ``nemar.input-digest.v3`` of both lists (the
-        field keeps its name), whether or not anything is unread, and ``input_digest_scheme`` names
-        it. A store in scope with neither a digest nor a code is refused (``Undigestable``): a run
-        gives every store a row, and ``settle`` takes its code from there.
+        ``stores`` is every store in scope, in index order. ``stores_content`` has a row for every
+        store in scope whose group was read in full (sorted by path), each of four fields (``path``,
+        ``group``, ``content_sha256`` and ``locations``, the locations digest of the positions the
+        store handed eegprep: no row says ``none``, because both Zarr recipes hand positions through
+        ``to_eeg``); ``stores_unread`` lists the stores in scope that have no digest (never read, or
+        not digestable), so that a dataset that names its whole input says so with an empty list, and
+        ``stores_unread_rows`` gives each of them as ``{"path", "group", "code"}`` (the group the run
+        would have read, from the index, and the recording's failure code). A store in scope with
+        neither a digest nor a code is refused (``Undigestable``): a run gives every store a row, and
+        ``settle`` takes its code from there.
 
         ``reader_locations`` maps the path of every store this source turned into a dictionary (read,
         and every later step of the load returned) to eegprep-lean's record of its positions,
@@ -1524,7 +1526,6 @@ class ZarrSource:
         in code point order. It is the one place that keeps the reader's ``reason`` for a recording that
         writes no record of its own (nemar-ica's ``iclabel_no_locations`` fails before it writes one).
         """
-        fields = self.input_fields(self.scope, self.transport.bytes_read, self.transport.contacted)
         rows = content_rows(self.contents)
         unread = {}
         for path in self.scope:
@@ -1534,16 +1535,42 @@ class ZarrSource:
                 raise Undigestable("a store in scope has neither a digest nor a code")
             unread[path] = (self.unread_group(path), self.failures[path])
         missing = unread_rows(unread)
-        fields["stores_content"] = rows
-        fields["input_digest"] = input_digest_v3(rows, missing)
-        fields["input_digest_scheme"] = INPUT_DIGEST_V3_FORMAT
-        fields["stores_unread"] = [row["path"] for row in missing]
-        fields["stores_unread_rows"] = missing
-        locations = {
-            path: copy.deepcopy(self.reader_locations[path])
-            for path in sorted(self.reader_locations)
+        return {
+            "stores": list(self.scope),
+            "stores_content": rows,
+            "stores_unread": [row["path"] for row in missing],
+            "stores_unread_rows": missing,
+            "reader_locations": {
+                path: copy.deepcopy(self.reader_locations[path])
+                for path in sorted(self.reader_locations)
+            },
         }
-        return {"input": fields, "reader": reader_string(), "reader_locations": locations}
+
+    def stores_text(self) -> str:
+        """``stores_document`` as the file holds it: RFC 8785 canonical JSON (``determinism.jcs``),
+        written as its UTF-8 bytes with nothing added, so the same run writes the same bytes."""
+        return determinism.jcs(self.stores_document())
+
+    def dataset_extras(self) -> dict[str, Any]:
+        """What the dataset record adds: where the data came from and every byte read (the index's
+        too), the input digest, and the per-store lists' file by digest.
+
+        ``input_digest`` is ``nemar.input-digest.v3`` of the file's ``stores_content`` and
+        ``stores_unread_rows`` (the field keeps its name), whether or not anything is unread, and
+        ``input_digest_scheme`` names it. ``stores_file`` is the SHA-256 (64 lower-case hexadecimal
+        digits) and the size in bytes of ``desc-<label>_inputstores.json`` (``stores_text``), which
+        ``cli.finalize`` writes beside the record; the record holds no list that grows with the stores.
+        """
+        document = self.stores_document()
+        data = determinism.jcs(document).encode("utf-8")
+        fields = self.input_fields(self.scope, self.transport.bytes_read, self.transport.contacted)
+        del fields["stores"]  # in the file, with the other per-store lists
+        fields["input_digest"] = input_digest_v3(
+            document["stores_content"], document["stores_unread_rows"]
+        )
+        fields["input_digest_scheme"] = INPUT_DIGEST_V3_FORMAT
+        fields["stores_file"] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        return {"input": fields, "reader": reader_string()}
 
     # -- a run of several recordings at once
 

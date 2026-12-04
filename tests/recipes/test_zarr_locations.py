@@ -379,10 +379,10 @@ def test_a_root_whose_attributes_are_a_non_empty_list_is_a_failed_read(located):
         "AttributeError",
     )
     assert ATTRIBUTES_FULL_LIST not in source.contents
-    extras = source.dataset_extras()
-    assert extras["input"]["stores_content"] == []
-    assert extras["input"]["stores_unread"] == [ATTRIBUTES_FULL_LIST]
-    assert extras["input"]["stores_unread_rows"] == [
+    extras = z.source_input(source)
+    assert extras["stores_content"] == []
+    assert extras["stores_unread"] == [ATTRIBUTES_FULL_LIST]
+    assert extras["stores_unread_rows"] == [
         {"path": ATTRIBUTES_FULL_LIST, "group": "eeg_250hz", "code": "read_failed"}
     ]
     assert extras["reader_locations"] == {}
@@ -390,7 +390,7 @@ def test_a_root_whose_attributes_are_a_non_empty_list_is_a_failed_read(located):
 
 def only_unread_is(source, path):
     """The dataset record's view of a store that was read in full: it has its row and is not unread."""
-    nemar = source.dataset_extras()["input"]
+    nemar = z.source_input(source)
     assert [row["path"] for row in nemar["stores_content"]] == [path]
     assert nemar["stores_unread"] == []
 
@@ -431,7 +431,7 @@ def test_positions_that_are_no_object_are_refused_under_the_readers_own_name(loc
         "ElectrodePositionsNotAnObject",
     )
     assert NOT_OBJECT not in source.contents
-    nemar = source.dataset_extras()["input"]
+    nemar = z.source_input(source)
     assert nemar["stores_content"] == []
     assert nemar["stores_unread"] == [NOT_OBJECT]
     # its unread row is in the key, written out from the definition: the index's group and the code
@@ -448,7 +448,7 @@ def test_a_store_read_beside_one_that_failed_gives_both_rows_and_the_definitions
     with pytest.raises(RecordingError):
         source.load(NOT_OBJECT)
     source.load(z.EEG_ONE)
-    nemar = source.dataset_extras()["input"]
+    nemar = z.source_input(source)
     content = source.contents[z.EEG_ONE]
     assert nemar["stores"] == [z.EEG_ONE, NOT_OBJECT]
     assert nemar["stores_content"] == [
@@ -567,7 +567,7 @@ def test_nemar_ica_passes_its_precondition_on_a_located_store_and_records_iclabe
     assert nemar["input"]["locations"] == z.reference_locations_sha256(POSITIONS, CAPTRAK, "mm")
     # and the dataset's digest is version 3 of rows that each carry theirs (the store that failed
     # at iclabel was read in full, so it has its row and nothing is unread)
-    dataset = dataset_record(out, "ica")["extensions"]["nemar"]["input"]
+    dataset = z.dataset_input(out, "nemarica")
     rows = dataset["stores_content"]
     assert [row["path"] for row in rows] == [z.EEG_ONE, z.EEG_TWO]
     assert [row["locations"] for row in rows] == [
@@ -620,7 +620,8 @@ def test_the_dataset_record_keeps_the_readers_reason_for_a_store_that_fails_icla
     assert float(standard["frames_per_squared_rank"]) < 20.0
     assert not [p for p in out.rglob("sub-*") if p.is_file()]
     record = dataset_record(out, "ica")
-    nemar = record["extensions"]["nemar"]
+    nemar = z.input_stores(out, "nemarica")
+    assert "reader_locations" not in record["extensions"]["nemar"]
     assert nemar["reader_locations"] == {
         BAD_UNITS: {
             "coordinate_system": CAPTRAK,
@@ -670,7 +671,7 @@ def three_fields(row: dict[str, str]) -> dict[str, str]:
 
 def test_every_row_carries_a_locations_digest_and_none_says_none(floor_run):
     _, _, out = floor_run
-    nemar = dataset_record(out, "floor")["extensions"]["nemar"]["input"]
+    nemar = z.dataset_input(out, "nemarfloor")
     rows = nemar["stores_content"]
     assert [row["path"] for row in rows] == [z.EEG_ONE, z.EEG_TWO]
     for row in rows:
@@ -690,7 +691,7 @@ def test_every_row_carries_a_locations_digest_and_none_says_none(floor_run):
 def test_the_input_digest_is_version_3_of_the_rows_and_not_version_2_or_1(floor_run):
     """Nothing was left unread, and the record still states version 3: the header and the rows read."""
     _, _, out = floor_run
-    nemar = dataset_record(out, "floor")["extensions"]["nemar"]["input"]
+    nemar = z.dataset_input(out, "nemarfloor")
     rows = nemar["stores_content"]
     assert nemar["stores_unread_rows"] == []
     text = "nemar.input-digest.v3\n" + "".join(
@@ -735,7 +736,7 @@ def digests(stand_in) -> tuple[str, str, str]:
     source = opened(stand_in, z.EEG_ONE)
     source.load(z.EEG_ONE)
     content = source.contents[z.EEG_ONE]
-    return content.sha256, content.locations, source.dataset_extras()["input"]["input_digest"]
+    return content.sha256, content.locations, z.source_input(source)["input_digest"]
 
 
 def stated(stand_in, path: str) -> dict:
@@ -772,7 +773,7 @@ def test_the_dataset_record_maps_every_store_turned_into_a_dictionary_to_the_rea
 ):
     """The dataset record's ``reader_locations`` is each recording's own, keyed by its path."""
     _, _, out = floor_run
-    nemar = dataset_record(out, "floor")["extensions"]["nemar"]
+    nemar = z.input_stores(out, "nemarfloor")
     assert list(nemar["reader_locations"]) == [z.EEG_ONE, z.EEG_TWO]
     for path, record in nemar["reader_locations"].items():
         assert record == record_of(out, path, "floor")["extensions"]["nemar"]["reader_locations"]
@@ -782,7 +783,7 @@ def test_a_store_that_failed_its_read_is_not_in_the_dataset_records_reader_locat
     source = opened(located, NOT_OBJECT)
     with pytest.raises(RecordingError):
         source.load(NOT_OBJECT)
-    assert source.dataset_extras()["reader_locations"] == {}
+    assert source.stores_document()["reader_locations"] == {}
 
 
 def test_a_recording_the_source_did_not_read_has_no_reader_record(located):
@@ -794,3 +795,16 @@ def test_a_recording_the_source_did_not_read_has_no_reader_record(located):
     extras = source.recording_extras(z.EEG_ONE)
     assert extras.keys() == {"input", "reader", "reader_locations"}
     assert extras["input"]["locations"] == source.contents[z.EEG_ONE].locations
+
+
+def test_a_store_in_scope_with_neither_a_digest_nor_a_code_is_refused(located):
+    """A run gives every store a row, and ``settle`` takes a code from it; a dataset record asked for
+    before that, with a store the source never tried, is refused rather than guessed."""
+    source = opened(located, z.EEG_ONE, NOT_OBJECT)
+    source.load(z.EEG_ONE)
+    with pytest.raises(zarr_input.Undigestable):
+        source.dataset_extras()
+    source.settle([{"path": NOT_OBJECT, "code": "time_budget"}])
+    assert z.source_input(source)["stores_unread_rows"] == [
+        {"path": NOT_OBJECT, "group": "eeg_250hz", "code": "time_budget"}
+    ]

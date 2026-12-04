@@ -14,6 +14,7 @@ started; a run ended by SIGTERM leaves no worker behind; and a recording an FX2 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import signal
@@ -832,20 +833,103 @@ def test_the_serving_copy_at_width_three_writes_the_product_of_width_one(zarr_ru
     # store digest, and the input digest over the stores in path order
     assert nemar["input"] == single["input"]
     assert nemar["input"]["bytes_read"] > 0
-    # the store with no files fails its read in a worker, which reports its code with the rest
-    assert nemar["input"]["stores_unread"] == [z.MISSING]
-    assert nemar["input"]["stores_unread_rows"] == [
+    # the store with no files fails its read in a worker, which reports its code with the rest;
+    # the per-store lists are the same bytes at both widths
+    stores = z.input_stores(wide, "nemarica")
+    assert stores == z.input_stores(one, "nemarica")
+    assert stores["stores_unread"] == [z.MISSING]
+    assert stores["stores_unread_rows"] == [
         {"path": z.MISSING, "group": "eeg_250hz", "code": "read_failed"}
     ]
     assert nemar["input"]["input_digest"] == zarr_input.input_digest_v3(
-        nemar["input"]["stores_content"], nemar["input"]["stores_unread_rows"]
+        stores["stores_content"], stores["stores_unread_rows"]
     )
-    assert [row["path"] for row in nemar["input"]["stores_content"]] == sorted(STORES)
+    assert [row["path"] for row in stores["stores_content"]] == sorted(STORES)
     assert nemar["counts"]["succeeded"] == 3
     assert nemar["counts"]["failed"] == 1
     assert (nemar["ica_run"]["parallel"]["width"], single["ica_run"]["parallel"]["width"]) == (3, 1)
     # the sizes came from the index: eight channels
     assert nemar["ica_run"]["parallel"]["r_bound"] == z.N_CHANNELS - 1
+
+
+def test_a_zarr_worker_that_dies_mid_recording_leaves_an_internal_error_unread_row(tmp_path):
+    """A worker that read a store in full and then ended reports nothing of its read: the run fails
+    the recording (``internal_error``, ``WorkerExited``), and the dataset record takes the store's code
+    from that row, so the store is an unread row and the digest is version 3 of what was reported."""
+    located = z.root_attributes(z.POSITIONS, "CapTrak", "mm")
+    stand_in = z.Served(tmp_path / "served", attributes=dict.fromkeys(STORES, located))
+    try:
+        nemar_out = tmp_path / "out"
+        nemar_out.mkdir()
+        env = environment(nemar_out)
+        env["PYTHONPATH"] = os.pathsep.join(
+            str(p)
+            for p in (
+                hooked(tmp_path),
+                ROOT / "recipes",
+                ROOT / "tests",
+                ROOT / "tests" / "standin",
+            )
+        )
+        env["GC1_STANDIN_PORT"] = str(stand_in.port)
+        env["GC1_DIE_AFTER_LOAD"] = z.EEG_TWO
+        argv = [
+            sys.executable,
+            "-m",
+            "nemar_process",
+            "run",
+            "nemar-ica",
+            "--input",
+            "zarr",
+            "--zarr-base",
+            z.ORIGIN,
+            "--dataset-id",
+            z.DATASET,
+            "--dataset-version",
+            z.VERSION,
+            "--source-commit",
+            z.SOURCE_COMMIT,
+            "--image-digest",
+            "sha256:" + "0" * 64,
+            "--out",
+            str(nemar_out / "product"),
+            "--ica-max-iter",
+            "5",
+            "--ica-parallel",
+            "3",
+            *(argument for path in STORES for argument in ("--recording", path)),
+        ]
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+        assert done.returncode == 0, done.stderr[-3000:]
+    finally:
+        stand_in.close()
+    product = nemar_out / "product"
+    lines = (product / "desc-nemarica_recordings.tsv").read_text(encoding="utf-8").splitlines()
+    names = lines[0].split("\t")
+    rows = {
+        row["path"]: row
+        for row in (dict(zip(names, line.split("\t"), strict=True)) for line in lines[1:])
+    }
+    assert (rows[z.EEG_TWO]["status"], rows[z.EEG_TWO]["code"], rows[z.EEG_TWO]["detail"]) == (
+        "failed",
+        "internal_error",
+        "WorkerExited",
+    )
+    nemar = json.loads((product / "desc-nemarica_signalJourney.json").read_text())["extensions"][
+        "nemar"
+    ]
+    stores = z.input_stores(product, "nemarica")
+    assert [row["path"] for row in stores["stores_content"]] == [z.EEG_ONE, z.EEG_MU]
+    assert stores["stores_unread_rows"] == [
+        {"path": z.EEG_TWO, "group": "eeg_250hz", "code": "internal_error"}
+    ]
+    lines = {
+        row["path"]: "{path}\t{group}\t{content_sha256}\t{locations}\n".format(**row)
+        for row in stores["stores_content"]
+    }
+    lines[z.EEG_TWO] = "{}\teeg_250hz\tunread\tinternal_error\n".format(z.EEG_TWO)
+    text = "nemar.input-digest.v3\n" + "".join(lines[path] for path in sorted(lines))
+    assert nemar["input"]["input_digest"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
 def test_the_content_digest_leaves_the_width_facts_out_as_it_leaves_the_run_id():

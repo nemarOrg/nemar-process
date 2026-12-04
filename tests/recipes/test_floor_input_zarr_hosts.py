@@ -907,6 +907,7 @@ def test_an_eeg_store_whose_products_cannot_be_named_is_a_skipped_row(
     assert written == [
         "desc-nemarfloor_dataquality.json",
         "desc-nemarfloor_decisions.json",
+        "desc-nemarfloor_inputstores.json",
         "desc-nemarfloor_recordings.tsv",
         "desc-nemarfloor_signalJourney.json",
     ]
@@ -1018,5 +1019,7 @@ def test_the_counters_are_updated_under_the_lock():
     tracked = Tracked()
     vars(guarded)["_lock"] = tracked
     get(guarded)
-    assert tracked.taken == 2  # once for the request, once for the bytes
+    # once for the request, once for the bytes, and twice for the circuit breaker (its state read
+    # before the request, and reset on an answer)
+    assert tracked.taken == 4
     assert (guarded.requests, guarded.bytes_read) == (1, 3)

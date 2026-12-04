@@ -205,8 +205,8 @@ def test_the_floors_files_are_written_under_the_label_for_each_processed_store_o
         for suffix in PRODUCT_SUFFIXES:
             assert product(out, path, suffix).is_file(), (path, suffix)
     written = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
-    # the table, the record, the QC summary and the dataset's decisions file
-    assert len(written) == len(PROCESSED) * len(PRODUCT_SUFFIXES) + 4
+    # the table, the record, the QC summary, the dataset's decisions file and its input stores
+    assert len(written) == len(PROCESSED) * len(PRODUCT_SUFFIXES) + 5
     assert all("desc-nemarfloor" in name for name in written)
     assert all(
         name.endswith((".tsv", ".json")) for name in written
@@ -234,15 +234,25 @@ def test_the_records_validate_and_say_where_the_data_came_from(ran, served):  # 
         "commit_check": "attested_by_caller",
         "index_sha256": served.index_sha256,
         "zarr_engine_version": "3",
-        "stores": IN_INDEX_ORDER,
         "bytes_read": nemar["input"]["bytes_read"],
         "hosts_contacted": BOTH_HOSTS,
-        "stores_content": nemar["input"]["stores_content"],
         "input_digest": nemar["input"]["input_digest"],
         "input_digest_scheme": "nemar.input-digest.v3",
-        "stores_unread": UNREAD,
-        "stores_unread_rows": UNREAD_ROWS,
+        "stores_file": nemar["input"]["stores_file"],
     }
+    # the per-store lists are in their own file, which the record names by digest
+    stores = z.input_stores(out, "nemarfloor")
+    assert sorted(stores) == [
+        "reader_locations",
+        "stores",
+        "stores_content",
+        "stores_unread",
+        "stores_unread_rows",
+    ]
+    assert stores["stores"] == IN_INDEX_ORDER
+    assert stores["stores_unread"] == UNREAD
+    assert stores["stores_unread_rows"] == UNREAD_ROWS
+    assert "reader_locations" not in nemar
     assert nemar["ignored_datatypes"] == {"emg": 1}
     assert re.fullmatch(r"eegprep-lean@\d+\.\d+\.\d+\+[0-9a-f]{40}", nemar["reader"])
     assert nemar["engine"]["package"] == "eegprep"
@@ -355,9 +365,7 @@ def reference_digest(path: str) -> str:
 
 def test_the_dataset_record_names_the_content_of_every_store_read_in_full(ran):
     _, _, out, *_ = ran
-    nemar = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())["extensions"][
-        "nemar"
-    ]["input"]
+    nemar = z.dataset_input(out, "nemarfloor")
     assert nemar["stores_content"] == [
         {
             "path": path,
@@ -376,9 +384,7 @@ def test_the_input_digest_is_the_version_3_digest_of_every_store_read_or_not(ran
     the five read in full: the digest is written out here from the definition alone, from the
     reference content digests and the codes of the table, and not from the record's own lists."""
     _, _, out, *_ = ran
-    nemar = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())["extensions"][
-        "nemar"
-    ]["input"]
+    nemar = z.dataset_input(out, "nemarfloor")
     rows = table(out)
     lines = {
         path: "{}\t{}\t{}\t{}\n".format(path, GROUP, reference_digest(path), BARE_LOCATIONS)
@@ -399,9 +405,7 @@ def test_the_input_digest_is_the_version_3_digest_of_every_store_read_or_not(ran
 
 def test_each_unread_row_is_a_store_of_stores_unread_with_its_rows_code(ran):
     _, _, out, *_ = ran
-    nemar = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())["extensions"][
-        "nemar"
-    ]["input"]
+    nemar = z.dataset_input(out, "nemarfloor")
     rows = table(out)
     unread = nemar["stores_unread_rows"]
     assert [row["path"] for row in unread] == nemar["stores_unread"] == UNREAD
@@ -428,9 +432,7 @@ def test_a_recordings_record_names_the_group_and_content_it_was_made_from(ran):
 def test_the_content_digest_is_not_the_index_digest_and_does_not_move_with_it(ran, served):  # noqa: F811
     """A derivative is keyed on what was read: the index file's digest is a different thing."""
     _, _, out, *_ = ran
-    nemar = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())["extensions"][
-        "nemar"
-    ]["input"]
+    nemar = z.dataset_input(out, "nemarfloor")
     assert served.index_sha256 not in {row["content_sha256"] for row in nemar["stores_content"]}
     assert served.index_sha256 != nemar["input_digest"].removeprefix("sha256:")
 
@@ -602,8 +604,7 @@ def test_recording_names_exactly_the_stores_to_process(
     line = json.loads(stdout.strip().splitlines()[-1])
     assert (line["processed"], line["counts"]["discovered"]) == (1, 1)
     assert list(table(out)) == [z.EEG_TWO]  # named by its store path, keyed by its source path
-    dataset = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())
-    assert dataset["extensions"]["nemar"]["input"]["stores"] == [z.EEG_TWO]
+    assert z.input_stores(out, "nemarfloor")["stores"] == [z.EEG_TWO]
     assert not product(out, z.EEG_ONE, "channels.tsv").exists()
 
 

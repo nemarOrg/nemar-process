@@ -87,7 +87,7 @@ def test_a_store_that_answers_on_a_later_try_is_read_in_full(restore, quick, act
     source.load(z.EEG_ONE)
     assert tries(restore) == 3  # two transient failures, then the answer
     assert z.EEG_ONE in source.contents
-    nemar = source.dataset_extras()["input"]
+    nemar = z.source_input(source)
     assert [row["path"] for row in nemar["stores_content"]] == [z.EEG_ONE]
     assert nemar["stores_unread"] == []
     assert nemar["stores_unread_rows"] == []
@@ -102,7 +102,7 @@ def test_a_store_that_keeps_failing_is_tried_four_times_and_then_is_unavailable(
     assert (raised.value.code, raised.value.detail) == ("read_unavailable", "TransportError")
     assert tries(restore) == 1 + len(NO_WAIT)
     assert source.transport.unavailable == 1
-    nemar = source.dataset_extras()["input"]
+    nemar = z.source_input(source)
     assert nemar["stores_content"] == []
     assert nemar["stores_unread_rows"] == [
         {"path": z.EEG_ONE, "group": "eeg_250hz", "code": "read_unavailable"}
@@ -125,7 +125,7 @@ def test_an_answer_that_will_not_change_is_not_asked_again(restore, quick, statu
     assert raised.value.code == "read_failed"  # a permanent answer is the store's own
     assert source.transport.unavailable == 0
     assert tries(restore) == 1
-    assert source.dataset_extras()["input"]["stores_unread"] == [z.EEG_ONE]
+    assert z.source_input(source)["stores_unread"] == [z.EEG_ONE]
 
 
 def test_every_try_is_a_request_in_the_counts(restore, quick):
