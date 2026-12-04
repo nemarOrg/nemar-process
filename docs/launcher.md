@@ -504,6 +504,20 @@ exec --containall --cleanenv --no-home --no-mount bind-paths --pwd /work
 The entry's standard output and error go to Tapis's `tapisjob.out`; the launcher's own log goes to `launcher/launcher.log` and to standard error.
 `tapisjob.out` is user output: NEMAR must never parse it.
 
+**The end of the entry's standard error is kept in `launcher.log`** (`nemar_launch/entry_tail.py`, nemarOrg/nemar-process#132).
+The entry's standard error reaches the launcher through a pipe; a thread copies every byte to the launcher's own standard error as it comes (so `tapisjob.out` still has it, and a runner, which discards the launcher's standard error, loses nothing it had) and keeps the last 4,096 bytes.
+When the entry exits non-zero, the launcher logs `run: the last N lines of the entry's standard error follow` and then each line as `entry stderr| <line>`, or `run: the entry wrote nothing to its standard error`; a successful entry's standard error is not logged.
+So a recipe's refusal (`the Zarr serving copy was refused: ...`, `internal_error: ...`) is in the job's own records on the runner and the Tapis path alike.
+It is in `launcher.log` and not in `result.json`, whose shape is nemar-cli's (the closed `result` of the launch specification schema, `docs/contracts.md`): a field added here would be refused there.
+The bytes come from the container and are not trusted, so the tail is bounded and sanitized before it is logged:
+at most 20 lines of at most 240 characters each, from the last 4,096 bytes (a line cut at the front is dropped whole);
+the job token, the encoded launch specification and the lease are replaced with `<redacted>` wherever they occur, before any line is cut;
+an address with a query, a fragment or a user name (the shape of a presigned address) becomes `<address withheld>`, while one without them is kept, as the launcher logs host and path;
+a line that names a credential (`token`, `signature`, `x-amz-`, `authoriz`, `bearer`, `credential`, `password`, `secret`, `NEMAR_LAUNCH_SPEC`, in any case) is replaced whole by `<line withheld>`;
+and control characters become `?`, each line written with the fixed prefix through the log, so the entry cannot forge a line of the launcher's own.
+The container never receives the token, the specification or a presigned address (`--cleanenv` and the allowlisted environment), so these rules are a second line.
+The pipe changes how the container's process is started (its standard error), not the `apptainer exec` arguments; `tests/launcher/test_entry_stderr.py` fails when the capture, the redaction or the non-zero condition is removed.
+
 Before anything is downloaded, in this order: the runtime and the image (`no_container_runtime`, `image_missing`), the bundle and the entry (`entry_not_found`), the PID namespace check, then the datasets, so a missing entry wastes no download and a staging failure never masks `entry_not_found`.
 
 ## Bundle
