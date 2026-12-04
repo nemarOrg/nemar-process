@@ -32,14 +32,14 @@ from __future__ import annotations
 
 import math
 import os
-import re
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from nemar_process.common import device, headers, io
+from nemar_process.common import device
+from nemar_process.common import width as width_rules
 from nemar_process.common.recipe import Option
 
 # The most recordings a job decomposes at once on one GPU.
@@ -52,21 +52,13 @@ MARGIN = 1.25
 BYTES_PER_VALUE = 8
 # What a job leaves of the GPU's memory when the launcher passed no cap.
 GPU_RESERVE_MIB = 1024
-# What ``--ica-parallel`` takes: ``auto`` or a width from 1 to MAX_REQUESTED.
-AUTO = "auto"
-MAX_REQUESTED = 8
-WHOLE = re.compile(r"[1-9][0-9]{0,2}")
-# The header check's own limit: a recording above it fails at its load, and does not size the rule.
-MAX_VALUES = io.MAX_CHANNEL_SAMPLES
-
-
-def requested_width(text: str) -> str | int:
-    """``auto``, or a whole number from 1 to ``MAX_REQUESTED`` (``ValueError`` is a usage error)."""
-    if text == AUTO:
-        return AUTO
-    if not WHOLE.fullmatch(text) or not 1 <= int(text) <= MAX_REQUESTED:
-        raise ValueError("auto or a whole number from 1 to {}".format(MAX_REQUESTED))
-    return int(text)
+# What ``--ica-parallel`` takes (``width.requested_width``): ``auto`` or a width from 1 to 8.
+AUTO = width_rules.AUTO
+MAX_REQUESTED = width_rules.MAX_REQUESTED
+requested_width = width_rules.requested_width
+# A recording's size before any sample is read is the common reader's (``common/width.py``).
+dimensions = width_rules.dimensions
+store_dimensions = width_rules.store_dimensions
 
 
 PARALLEL = Option(
@@ -163,71 +155,6 @@ def plan_for(
     chosen = min(most, chosen)
     limit = device.share_limit_mb(cap_mb, chosen) if chosen > 1 and cap_mb is not None else None
     return Plan(requested, chosen, limit, rank, r)
-
-
-# ---- what is read before any fit -------------------------------------------------------------
-
-
-def _channels(recording: io.Recording) -> int:
-    """The channel count a recording's header declares (``ValueError`` when it declares none)."""
-    path = recording.abs_path
-    extension = recording.extension.lower()
-    if extension in (".edf", ".bdf"):
-        with path.open("rb") as handle:
-            fixed = handle.read(256)
-        if len(fixed) < 256:
-            raise ValueError("an EDF or BDF file starts with a header of 256 bytes")
-        return int(fixed[252:256].decode("ascii").strip())
-    if extension == ".vhdr":
-        text = path.read_bytes().decode("utf-8-sig", errors="replace")
-        section = None
-        for raw in text.splitlines():
-            line = raw.strip()
-            if line.startswith("[") and line.endswith("]"):
-                section = line[1:-1].strip().casefold()
-            elif section == "common infos" and "=" in line:
-                key, value = line.split("=", 1)
-                if key.strip().casefold() == "numberofchannels":
-                    return int(value.strip())
-        raise ValueError("a BrainVision header declares NumberOfChannels")
-    if extension == ".set":
-        import numpy as np
-        import scipy.io
-
-        found = scipy.io.loadmat(str(path), variable_names=["nbchan"], appendmat=False)
-        if "nbchan" not in found:
-            eeg = scipy.io.loadmat(
-                str(path), variable_names=["EEG"], struct_as_record=False, appendmat=False
-            )["EEG"][0, 0]
-            found = {"nbchan": eeg.nbchan}
-        return int(np.asarray(found["nbchan"]).reshape(-1)[0])
-    raise ValueError("no header reader for this format")
-
-
-def store_dimensions(store: Any) -> tuple[int, int] | None:
-    """A store of the serving copy's index: the channel and sample counts its one EEG group lists, or
-    None when it lists no EEG group or more than one (the Zarr input reads only such a store)."""
-    groups = [group for group in store.groups if group.modality.upper() == "EEG"]
-    if len(groups) != 1:
-        return None
-    return int(groups[0].n_channels), int(groups[0].n_samples)
-
-
-def dimensions(recording: Any) -> tuple[int, int] | None:
-    """A recording's channel count and sample count before any sample is read, or None when they are
-    not known: for a store of the serving copy's index, what the index lists (``store_dimensions``);
-    for a recording of a dataset directory, the count of values the header check works out
-    (``headers.read``) divided by the channels its header declares."""
-    if not isinstance(recording, io.Recording):
-        return store_dimensions(recording)
-    try:
-        values = headers.read(recording.abs_path, MAX_VALUES).values
-        channels = _channels(recording)
-    except Exception:  # noqa: BLE001  an unread size only keeps the run at width one
-        return None
-    if values is None or channels < 1:
-        return None
-    return channels, values // channels
 
 
 # The probe: the GPU's memory, printed by a process of this interpreter that exits at once.

@@ -19,10 +19,10 @@ components the chunk removes, as ``zapline_plus`` reports them in ``report["filt
 them itself while fitting. The stored form is named by ``projectorEncoding``, and ``ENCODINGS`` holds
 the one this layer reads, ``lowrank_factors_float64le_base64``: per chunk ``factorComponents``
 (``k``) and the two factors as float64, little-endian, row-major, base64, null for a chunk that
-removed nothing. A stored object of another encoding is refused (b3 is unpublished, so there is no
-earlier encoding to read). The factors are ``16 * C * k`` bytes a chunk where the whole matrix would be
-``8 * C * C``, and the recipe makes neither: it encodes and decodes eegprep's report, no numerics
-(``test_upstream_first.py``).
+removed nothing. A stored object of another encoding is refused (every published 1.0.0-b3 record uses
+this encoding, and no earlier version stored factors). The factors are ``16 * C * k`` bytes a chunk
+where the whole matrix would be ``8 * C * C``, and the recipe makes neither: it encodes and decodes
+eegprep's report, no numerics (``test_upstream_first.py``).
 
 ``zapline_plus_apply`` applies factors the way the fit does, so on one host and one CPU the samples the
 floor hands on are the bytes ``zapline_plus`` computed while fitting, and two runs store the same bytes

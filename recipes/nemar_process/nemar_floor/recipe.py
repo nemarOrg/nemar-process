@@ -20,7 +20,7 @@ from nemar_process.common.recipe import (
     RunContext,
     distributions_of,
 )
-from nemar_process.nemar_floor import decisions, outputs, steps
+from nemar_process.nemar_floor import decisions, outputs, parallel, steps
 
 COLUMNS = (
     Column("path", "text"),
@@ -128,7 +128,8 @@ BIDS_RECIPE = Recipe(
     distributions=DISTRIBUTIONS,
     dataset_steps=dataset_steps,
     run_recording=outputs.run_recording,
-    options=(INPUT_OPTION,),
+    options=(INPUT_OPTION, parallel.PARALLEL),
     checkpoints=steps.CHECKPOINTS,
     dataset_documents=(DECISIONS,),
+    width=parallel.width,
 )

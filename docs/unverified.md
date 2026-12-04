@@ -107,8 +107,8 @@ None of this has been observed on the node's runtime, which may be a commercial 
 CI builds the image, builds a SIF from it and smoke-tests both, with the community Apptainer 1.5.5.
 These are the facts that nothing has confirmed yet, and what the release runs observed.
 
-- **The release attachment has not run.** The push and sign path ran on two dispatches from `main`, run 46053848809 (image 0.1.2) and run 46236280912 (image 0.1.4).
-  The job that attaches the digest record to a release runs only on a tag, and was skipped on both, so no release carries a digest record yet.
+- **The release attachment has not run.** The push and sign path ran on three dispatches from `main`, run 46053848809 (image 0.1.2), run 46236280912 (image 0.1.4) and run 47167758844 (image 0.1.6).
+  The job that attaches the digest record to a release runs only on a tag, and was skipped on all three, so no release carries a digest record yet.
 - **SIF compatibility with the cluster's Apptainer variant is unverified.** The cluster may run a commercial Singularity; a SIF from this image has not been run there. It is the operator's test, with `--containall --cleanenv --no-home --no-mount bind-paths` and the smoke test.
 - **The image's environment under `--cleanenv`: observed once, with a limited scope.** The Dockerfile sets `PATH` (the virtual environment first), the thread counts and `PYTHONHASHSEED`; the launcher runs the entry with `python` from the image's `PATH`, so the launcher depends on them surviving `apptainer exec --containall --cleanenv`. The `test` job of run 41909394410 (pull request 8) passed that check: the community Apptainer 1.5.5 on a hosted runner, with a SIF built from a local image archive, not from the pushed digest, and not the cluster's variant.
 - **A SIF's content hash is not verified by the launcher** (see above); the release's digest file records the file's SHA-256, but it is an unsigned release asset, so it guards only against a corrupted copy.
@@ -123,14 +123,14 @@ These are the facts that nothing has confirmed yet, and what the release runs ob
 ### Owner items for the image
 
 Each needs a repository setting, not a code change.
-The protection below is not in place; release images 0.1.2 and 0.1.4 have been published, and whether each GHCR item is done is not recorded here ([images.md](images.md)).
+The protection below is not in place; release images 0.1.2, 0.1.4 and 0.1.6 have been published, and whether each GHCR item is done is not recorded here ([images.md](images.md)).
 
 - **Protect publication.** The workflow refuses a commit that is not reachable from `main`, but that check lives in a file the tagged commit supplies.
   A tag ruleset on `image-nemar-python-v*`, branch protection or a ruleset on `main`, or an environment with required reviewers on the `publish` and `sign` jobs (which the workflow does not name today) would stop a person with write access who edits the file and pushes a tag.
   Until one exists, a signature that passes the documented check does not mean the commit was reviewed.
-- **GHCR.** Publishing is enabled for the repository (runs 46053848809 and 46236280912 pushed both images); set `nemar-python` and `nemar-python-sif` public (a new GHCR package starts private) so a node can pull without credentials.
+- **GHCR.** Publishing is enabled for the repository (runs 46053848809, 46236280912 and 47167758844 pushed both images); set `nemar-python` and `nemar-python-sif` public (a new GHCR package starts private) so a node can pull without credentials.
 - **The SIF package.** `apptainer push` creates `nemar-python-sif`, and it cannot set `org.opencontainers.image.source`, so GHCR does not link the package to this repository by itself.
-  The first release image created it with the workflow's token: on run 46053848809 both legs pushed to it, and on run 46236280912 (image 0.1.4) both legs pushed to it again with the workflow's token, so the access held then.
+  The first release image created it with the workflow's token: on run 46053848809 both legs pushed to it, on run 46236280912 (image 0.1.4) both legs pushed to it again with the workflow's token, and on run 47167758844 (image 0.1.6) both legs pushed to it once more (`SIF push (cpu)` and `SIF push (cuda)` in its log), so the access held then.
   Whether the package's settings changed between the two runs is not recorded; a later push needs the package linked to the repository with write access for the workflow, and [images.md](images.md) says what to do when a run fails after the image was pushed (re-run only the failed jobs, never use an unsigned tag, publish a new version if the SIF tag already exists).
 
 ## The recipes (`nemar-floor`)

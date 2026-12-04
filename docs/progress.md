@@ -61,7 +61,7 @@ Its `quality` checkpoint is its quality plugins', `nemar-quality` then `nemar-sp
 
 A pre-check is a check or a measurement made early, under its own step id, so a recording it refuses is counted where it stopped: the floor's `qc_amplitude` (the robust amplitude, measured before bad channels go) and nemar-ica's `floor_decisions` (the stored floor's decisions for the recording can be used, `floor_refused` otherwise; before the floor's steps), `ica_eligibility` (enough to decompose: a rank of at least 2, `rank_too_low` otherwise; at least 20 frames per squared rank, K = frames / rank², `insufficient_data` otherwise; a line the floor left in is not refused here but warned of in the record, `line_noise_beyond_floor`) and `iclabel_locations` (a scalp map is possible), the last two before ASR.
 A dataset whose every recording (apart from those skipped for their format) ends at `ica_eligibility` with `insufficient_data` or `rank_too_low` ends the job with the entry's exit 17 (`ica_data_gated`);
-once nemarOrg/nemar-cli#2586 merges (it has taken nemarOrg/nemar-cli#2704), nemar-cli records that exit once and never retries it.
+since nemarOrg/nemar-cli#2586 landed (`5e64cf6a`, with nemarOrg/nemar-cli#2704), nemar-cli records that exit once and never retries it.
 The counts are what the table says, and the gate document `desc-nemarica_datagate.json` holds each recording's frames, rank and K and whether concatenation can help it ([recipes.md](recipes.md), "A dataset the gate rules out").
 Each counts at `preprocess`, and none is a step of the record: they are `PRE_CHECKS` beside `STEP_ORDER` in the recipe's `steps.py`, not part of it, so a recording that ends at one never counts as having passed `quality`, `ica` or `iclabel`.
 
@@ -73,7 +73,7 @@ The shared recipe layer therefore also writes a small local progress file: the r
 This is one change in the shared layer, not one per recipe.
 The launcher reads that file and the recordings table, so a recipe adds no network code and its no-network fence is unchanged.
 The file names at most one running recording, and the launcher's reader refuses one that names more.
-A run that decomposes several recordings at once (`nemar-ica` on a GPU, [recipes.md](recipes.md), "Recordings at once") keeps that: it names the earliest started of the recordings still running, with that recording's current step, which the worker running it sends to the run's own process, the one writer of the file.
+A run of several recordings at once (`nemar-floor` on the CPU, `nemar-ica` on a GPU, [recipes.md](recipes.md), "Recordings at once on the CPU" and "Recordings at once") keeps that: it names the earliest started of the recordings still running, with that recording's current step, which the worker running it sends to the run's own process, the one writer of the file.
 The current checkpoint is then the earliest running recording's; the counts come from the table, whose rows the run writes in discovery order, so they are what a run of one recording at a time reports once each row is written.
 
 The report is one closed object, declared once in nemar-cli's `shared/contract/` and pinned here as the launch specification is ([contracts.md](contracts.md)).
