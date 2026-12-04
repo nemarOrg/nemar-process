@@ -11,10 +11,14 @@ and a control group too. So:
 * ``job_cores``: the CPUs this process may run on (``os.sched_getaffinity``, where the platform has
   it, else ``os.cpu_count``), at most the whole CPUs of the tightest CPU quota of the process's own
   control group and every group above it (``cpu.max``; ``cpu.cfs_quota_us`` over ``cpu.cfs_period_us``
-  on cgroup v1), and at least one;
+  on cgroup v1), and at least one; None when neither a quota nor the CPU set grants fewer than the
+  machine's CPUs;
 * ``job_memory_mib``: the tightest memory limit of the same groups (``memory.max``;
-  ``memory.limit_in_bytes`` on cgroup v1), at most the machine's physical memory, or None when
-  neither can be read.
+  ``memory.limit_in_bytes`` on cgroup v1), at most the machine's physical memory; None when no group
+  sets one.
+
+None is a job that was given no limit (a runner that did not enforce limits, a manual run), and a
+width rule then runs one recording at a time rather than size itself against the whole machine.
 
 The control group is the one ``/proc/self/cgroup`` names, looked up under ``/sys/fs/cgroup``: with a
 private cgroup namespace (Docker, Podman) that is ``/`` and the mount is the container's own group;
@@ -28,6 +32,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -139,15 +144,31 @@ def _memory_limit(level: Path, v1: bool) -> float | None:
     return float(limit)
 
 
-def job_cores(root: Path | None = None) -> int:
-    """The whole CPUs the job may use, at least one (the module's docstring says from where)."""
-    root = ROOT if root is None else root
+def cpu_quota(root: Path | None = None) -> float | None:
+    """The CPUs the tightest quota of the process's control group and the groups above it allows,
+    or None when no group sets one."""
+    return _tightest(ROOT if root is None else root, "cpu", _cpu_limit)
+
+
+def memory_limit_bytes(root: Path | None = None) -> int | None:
+    """The tightest memory limit of the process's control group and the groups above it, in bytes,
+    or None when no group sets one."""
+    found = _tightest(ROOT if root is None else root, "memory", _memory_limit)
+    return None if found is None else int(found)
+
+
+def job_cores(root: Path | None = None) -> int | None:
+    """The whole CPUs the job was granted, at least one: its CPU set, at most the whole CPUs of its
+    control groups' tightest quota. None when nothing grants it fewer than the machine's (no quota,
+    and a CPU set of every CPU): the job was given no limit, and a rule never sizes itself against
+    the whole machine."""
     affinity = getattr(os, "sched_getaffinity", None)
-    cores = len(affinity(0)) if affinity is not None else (os.cpu_count() or 1)
-    quota = _tightest(root, "cpu", _cpu_limit)
-    if quota is not None:
-        cores = min(cores, math.floor(quota))
-    return max(1, cores)
+    machine = os.cpu_count() or 1
+    allowed = len(affinity(0)) if affinity is not None else machine
+    quota = cpu_quota(root)
+    if quota is None:
+        return allowed if allowed < machine else None
+    return max(1, min(allowed, math.floor(quota)))
 
 
 def physical_memory_bytes() -> int | None:
@@ -158,14 +179,14 @@ def physical_memory_bytes() -> int | None:
 
 
 def job_memory_mib(root: Path | None = None, physical: int | None = None) -> int | None:
-    """The job's memory limit in whole mebibytes (rounded down): the tightest control group limit,
-    at most ``physical`` bytes (the machine's memory by default), or None when neither is known."""
-    root = ROOT if root is None else root
-    physical = physical_memory_bytes() if physical is None else physical
-    limits = [value for value in (_tightest(root, "memory", _memory_limit), physical) if value]
-    if not limits:
+    """The job's memory limit in whole mebibytes (rounded down): its control groups' tightest limit,
+    at most ``physical`` bytes (the machine's memory by default). None when no group sets one: the
+    job was given no limit, and a rule never sizes itself against the whole machine."""
+    limit = memory_limit_bytes(root)
+    if limit is None:
         return None
-    return int(min(limits)) // MIB
+    physical = physical_memory_bytes() if physical is None else physical
+    return min(limit, physical or limit) // MIB
 
 
 # ---- each recording's size ---------------------------------------------------------------------
@@ -220,11 +241,19 @@ def dimensions(recording: Any) -> tuple[int, int] | None:
     """A recording's channel count and sample count before any sample is read, or None when they are
     not known: for a store of the serving copy's index, what the index lists (``store_dimensions``);
     for a recording of a dataset directory, the count of values the header check works out
-    (``headers.read``) divided by the channels its header declares."""
+    (``headers.read``) divided by the channels its header declares, read only from a regular file
+    inside the dataset directory that passes the loader's header check (``headers.check``), so a
+    link out of the directory, a pipe or a device is never opened and sizes nothing."""
     if not isinstance(recording, io.Recording):
         return store_dimensions(recording)
+    path = recording.abs_path
     try:
-        values = headers.read(recording.abs_path, MAX_VALUES).values
+        # nothing is opened before the recording is known to be a regular file inside the dataset
+        # directory, whose header names only its own companions inside it (the loader's own check)
+        if not headers.inside(path, recording.root) or not stat.S_ISREG(path.stat().st_mode):
+            return None
+        headers.check(path, MAX_VALUES, recording.root)
+        values = headers.read(path, MAX_VALUES).values
         channels = _channels(recording)
     except Exception:  # noqa: BLE001  an unread size only keeps the run at width one
         return None

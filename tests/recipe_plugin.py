@@ -102,9 +102,11 @@ def multi(tmp_path_factory):
 
 @pytest.fixture(scope="session", autouse=True)
 def one_at_a_time_in_this_process(tmp_path_factory):
-    """A run in the test session's own process is a job granted one CPU and 512 MiB (the command's
-    process and one worker, ``nemar_floor/parallel.py``), laid out as ``/proc/self/cgroup`` and
-    ``/sys/fs/cgroup`` are, so ``auto`` runs one recording at a time there: the workers of a wider run
+    """A run in the test session's own process is a job granted one CPU and 512 MiB, laid out as
+    ``/proc/self/cgroup`` and ``/sys/fs/cgroup`` are, so ``auto`` runs one recording at a time there
+    (``nemar_floor/parallel.py``). The memory is what forces it: one CPU keeps three Zarr readers busy,
+    and 512 MiB holds the command's process (256) and less than one worker (at least 320); the test
+    ``test_a_run_in_the_tests_own_process_is_a_job_of_one_worker`` holds it. The workers of a wider run
     are processes of their own, which neither a recipe a test registers nor anything a test changes in
     this process (a stand-in, a clock) reaches. Session-wide, so module fixtures that run the command
     see it too. A run a test starts as a process of its own reads the machine's cores and memory, and

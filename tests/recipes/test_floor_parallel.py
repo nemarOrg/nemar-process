@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -69,25 +70,51 @@ def test_cgroup_v2_the_tightest_quota_and_limit_of_the_group_and_those_above_it(
             "user.slice/job.scope/memory.max": str(16 * GIB),  # --memory 16384m
         },
     )
+    assert width_rules.cpu_quota(root) == 4.0
+    assert width_rules.memory_limit_bytes(root) == 16 * GIB
     assert width_rules.job_cores(root) == min(machine_cores(), 4)
     assert width_rules.job_memory_mib(root, physical=128 * GIB) == 16 * 1024
     # the machine's memory bounds a limit above it
     assert width_rules.job_memory_mib(root, physical=8 * GIB) == 8 * 1024
 
 
+def test_cgroup_v2_a_group_above_the_jobs_own_can_be_the_tighter(tmp_path):
+    root = lay_out(
+        tmp_path,
+        "0::/user.slice/runner.slice/job.scope\n",
+        {
+            "user.slice/cpu.max": "200000 100000",  # two CPUs for everything under it
+            "user.slice/memory.max": str(3 * GIB),
+            "user.slice/runner.slice/cpu.max": "max 100000",
+            "user.slice/runner.slice/memory.max": "max",
+            "user.slice/runner.slice/job.scope/cpu.max": "600000 100000",
+            "user.slice/runner.slice/job.scope/memory.max": str(16 * GIB),
+        },
+    )
+    assert width_rules.cpu_quota(root) == 2.0
+    assert width_rules.memory_limit_bytes(root) == 3 * GIB
+    assert width_rules.job_memory_mib(root, physical=128 * GIB) == 3 * 1024
+
+
 def test_a_private_namespace_reads_the_mount_root_and_a_fraction_rounds_down(tmp_path):
     root = lay_out(tmp_path, "0::/\n", {"cpu.max": "150000 100000", "memory.max": str(3 * GIB + 5)})
+    assert width_rules.cpu_quota(root) == 1.5
     assert width_rules.job_cores(root) == 1  # 1.5 CPUs is one whole CPU
     assert width_rules.job_memory_mib(root, physical=128 * GIB) == 3 * 1024  # rounded down
 
 
-def test_no_limit_anywhere_leaves_the_machine(tmp_path):
+def test_no_limit_anywhere_is_no_limit_and_never_the_machine(tmp_path):
     root = lay_out(tmp_path, "0::/job\n", {"job/cpu.max": "max 100000", "job/memory.max": "max"})
-    assert width_rules.job_cores(root) == machine_cores()
-    assert width_rules.job_memory_mib(root, physical=32 * GIB) == 32 * 1024
-    # nothing readable at all: the machine's CPUs, and its memory
-    assert width_rules.job_cores(tmp_path / "nothing") == machine_cores()
-    assert width_rules.job_memory_mib(tmp_path / "nothing", physical=2 * GIB) == 2 * 1024
+    assert width_rules.cpu_quota(root) is None
+    assert width_rules.memory_limit_bytes(root) is None
+    assert width_rules.job_memory_mib(root, physical=32 * GIB) is None
+    # nothing readable at all
+    assert width_rules.cpu_quota(tmp_path / "nothing") is None
+    assert width_rules.job_memory_mib(tmp_path / "nothing", physical=2 * GIB) is None
+    # with no quota the CPUs are limited only by a CPU set narrower than the machine's
+    affinity = getattr(os, "sched_getaffinity", None)
+    narrowed = affinity is not None and len(affinity(0)) < (os.cpu_count() or 1)
+    assert width_rules.job_cores(root) == (machine_cores() if narrowed else None)
 
 
 def test_cgroup_v1_quota_and_limit_and_its_unlimited_values(tmp_path):
@@ -100,6 +127,7 @@ def test_cgroup_v1_quota_and_limit_and_its_unlimited_values(tmp_path):
             "memory/slurm/job_7/memory.limit_in_bytes": str(4 * GIB),
         },
     )
+    assert width_rules.cpu_quota(root) == 2.0
     assert width_rules.job_cores(root) == min(machine_cores(), 2)
     assert width_rules.job_memory_mib(root, physical=128 * GIB) == 4 * 1024
     unlimited = lay_out(
@@ -111,18 +139,85 @@ def test_cgroup_v1_quota_and_limit_and_its_unlimited_values(tmp_path):
             "memory/memory.limit_in_bytes": "9223372036854771712",
         },
     )
-    assert width_rules.job_cores(unlimited) == machine_cores()
-    assert width_rules.job_memory_mib(unlimited, physical=32 * GIB) == 32 * 1024
+    assert width_rules.cpu_quota(unlimited) is None
+    assert width_rules.job_memory_mib(unlimited, physical=32 * GIB) is None
+
+
+def test_cgroup_v1_the_mount_root_applies_where_the_groups_path_is_not_there(tmp_path):
+    # the job's path names directories this mount does not show (a namespace that hides them): the
+    # mount's own root is the group, and its limits apply
+    root = lay_out(
+        tmp_path,
+        "4:memory:/slurm/job_7\n3:cpu,cpuacct:/slurm/job_7\n",
+        {
+            "cpu,cpuacct/cpu.cfs_quota_us": "300000",
+            "cpu,cpuacct/cpu.cfs_period_us": "100000",
+            "memory/memory.limit_in_bytes": str(5 * GIB),
+        },
+    )
+    assert width_rules.cpu_quota(root) == 3.0
+    assert width_rules.memory_limit_bytes(root) == 5 * GIB
+
+
+# ---- what is sized ------------------------------------------------------------------------------
+
+
+def one_recording(root: Path):
+    from nemar_process.common import io
+
+    (recording,) = io.discover(root)
+    return recording
+
+
+def test_a_recording_is_sized_from_its_header_inside_the_dataset(tmp_path):
+    data = correlated_channels(np.random.default_rng(1), 8, 700)
+    write_set(tmp_path / "d" / "sub-01" / "eeg" / "sub-01_task-rest_eeg.set", data, labels=NAMES)
+    assert width_rules.dimensions(one_recording(tmp_path / "d")) == (8, 700)
+
+
+def test_a_recording_linked_out_of_the_dataset_is_never_read_and_sizes_nothing(tmp_path):
+    data = correlated_channels(np.random.default_rng(1), 8, 700)
+    outside = write_set(tmp_path / "elsewhere" / "x_eeg.set", data, labels=NAMES)
+    linked = tmp_path / "d" / "sub-01" / "eeg" / "sub-01_task-rest_eeg.set"
+    linked.parent.mkdir(parents=True)
+    linked.symlink_to(outside)
+    assert width_rules.dimensions(one_recording(tmp_path / "d")) is None
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_header_that_is_a_pipe_is_never_opened_and_sizes_nothing(tmp_path, linked):
+    from nemar_process.common import io
+
+    # discovery hands over regular files only; the sizing holds to it on its own
+    root = tmp_path / "d"
+    header = root / "sub-01" / "eeg" / "sub-01_task-rest_eeg.vhdr"
+    header.parent.mkdir(parents=True)
+    pipe = header.parent / "pipe" if linked else header
+    os.mkfifo(pipe)  # opening it for reading would wait for a writer forever
+    if linked:
+        header.symlink_to(pipe)  # a header inside the dataset that leads to the pipe
+    recording = io.Recording(root, "sub-01/eeg/sub-01_task-rest_eeg.vhdr", ".vhdr", {}, ())
+    found: list = []
+    worker = threading.Thread(target=lambda: found.append(width_rules.dimensions(recording)))
+    worker.daemon = True
+    worker.start()
+    worker.join(timeout=20)
+    assert not worker.is_alive(), "sizing a pipe hung"
+    assert found == [None]
 
 
 # ---- the rule ------------------------------------------------------------------------------------
 
 
 def test_the_measured_values_are_the_rule():
+    from eegprep_lean.recording import PEAK_BYTES_PER_SAMPLE
+
     assert parallel.MAX_WIDTH == zarr_input.MAX_CONCURRENT_READS == 8
     assert parallel.CPU_PERCENT == {"zarr": 31, "bids": 100}
     assert (parallel.BASE_MIB, parallel.BYTES_PER_CHANNEL_SAMPLE) == (256, 88)
     assert (parallel.MARGIN, parallel.PARENT_MIB) == (1.25, 256)
+    assert parallel.largest("zarr") == zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE
+    assert parallel.largest("bids") == 10**9  # the header check's limit
 
 
 def test_the_width_never_takes_the_job_past_its_read_budget():
@@ -132,6 +227,11 @@ def test_the_width_never_takes_the_job_past_its_read_budget():
     assert (parallel.MAX_WIDTH + 1) * zarr_input.reads_per_worker(parallel.MAX_WIDTH + 1) > (
         zarr_input.MAX_CONCURRENT_READS
     )
+    # a number asked for is held to the budget too, whatever the option's parser admits
+    for asked in (8, 9, 12, 100):
+        width = parallel.plan_for(asked, None, None, sized(SMALL), "zarr", 72).width
+        assert width == parallel.MAX_WIDTH
+        assert width * zarr_input.reads_per_worker(width) <= zarr_input.MAX_CONCURRENT_READS
 
 
 @pytest.mark.parametrize(
@@ -161,39 +261,63 @@ def test_the_memory_fit_and_its_floor_of_one():
 SMALL = [(8, 17_500)] * 72  # the production job's shape: many short recordings
 
 
+def sized(dimensions):
+    return lambda: dimensions
+
+
+def never_sized():
+    raise AssertionError("the recordings were sized")
+
+
 def test_auto_is_the_smallest_of_the_read_budget_the_cores_and_the_memory():
     # four cores and 16 GiB: the cores keep 12 busy, the memory holds dozens, the budget is 8
-    plan = parallel.plan_for("auto", 4, 16_384, SMALL, "zarr", len(SMALL))
+    plan = parallel.plan_for("auto", 4, 16_384, sized(SMALL), "zarr", len(SMALL))
     assert (plan.width, plan.r_mib) == (8, parallel.worker_mib(8 * 17_500))
     assert plan.line() == "parallel width=8 requested=auto cores=4 memory_mib=16384 worker_mib=335"
     # one core keeps three busy on the Zarr input, and one on a dataset directory
-    assert parallel.plan_for("auto", 1, 16_384, SMALL, "zarr", 72).width == 3
-    assert parallel.plan_for("auto", 1, 16_384, SMALL, "bids", 72).width == 1
-    assert parallel.plan_for("auto", 4, 16_384, SMALL, "bids", 72).width == 4
+    assert parallel.plan_for("auto", 1, 16_384, sized(SMALL), "zarr", 72).width == 3
+    assert parallel.plan_for("auto", 4, 16_384, sized(SMALL), "bids", 72).width == 4
     # the memory: an hour at 64 channels needs 6363 MiB a worker; 16 GiB holds two beside the parent
     hour = [(64, 900_000), *SMALL]
-    assert parallel.plan_for("auto", 4, 16_384, hour, "zarr", 73).width == 2
-    assert parallel.plan_for("auto", 4, 6_000, hour, "zarr", 73).width == 1  # the floor of one
+    assert parallel.plan_for("auto", 4, 16_384, sized(hour), "zarr", 73).width == 2
+    assert parallel.plan_for("auto", 4, 6_000, sized(hour), "zarr", 73).width == 1  # floor of one
     # the recordings the run will run
-    assert parallel.plan_for("auto", 4, 16_384, SMALL[:3], "zarr", 3).width == 3
-    assert parallel.plan_for("auto", 4, 16_384, [], "zarr", 0).width == 1
+    assert parallel.plan_for("auto", 4, 16_384, sized(SMALL[:3]), "zarr", 3).width == 3
 
 
-def test_a_size_or_a_memory_not_known_keeps_auto_at_one_and_a_number_is_taken_as_asked():
-    assert parallel.plan_for("auto", 4, 16_384, [None, *SMALL], "zarr", 73).width == 1
-    assert parallel.plan_for("auto", 4, None, SMALL, "zarr", 72).width == 1
-    assert parallel.plan_for(5, 1, None, [], "zarr", 72).width == 5
-    assert parallel.plan_for(5, 1, None, [], "zarr", 2).width == 2  # at most the recordings
+def test_nothing_is_sized_when_the_other_bounds_leave_one():
+    one_core = parallel.plan_for("auto", 1, 16_384, never_sized, "bids", 72)
+    assert (one_core.width, one_core.r_mib) == (1, None)
+    assert one_core.line().endswith("worker_mib=unknown")
+    assert parallel.plan_for("auto", 4, 16_384, never_sized, "zarr", 1).width == 1
+    assert parallel.plan_for("auto", 4, 16_384, never_sized, "zarr", 0).width == 1
+    assert parallel.plan_for("auto", 4, None, never_sized, "zarr", 72).width == 1
+    assert parallel.plan_for(3, 4, 16_384, never_sized, "zarr", 72).width == 3
+
+
+def test_a_job_given_no_limit_runs_one_at_a_time():
+    # no quota and a CPU set of every CPU, or no memory limit: a runner that enforced none
+    unlimited_cores = parallel.plan_for("auto", None, 16_384, never_sized, "zarr", 72)
+    assert unlimited_cores.width == 1
+    assert unlimited_cores.line() == (
+        "parallel width=1 requested=auto cores=unknown memory_mib=16384 worker_mib=unknown"
+    )
+    assert parallel.plan_for("auto", 4, None, never_sized, "zarr", 72).width == 1
+
+
+def test_a_size_not_known_keeps_auto_at_one_and_a_number_is_taken_as_asked():
+    assert parallel.plan_for("auto", 4, 16_384, sized([None, *SMALL]), "zarr", 73).width == 1
+    assert parallel.plan_for(5, 1, None, never_sized, "zarr", 72).width == 5
+    assert parallel.plan_for(5, 1, None, never_sized, "zarr", 2).width == 2  # at most the count
 
 
 def test_a_recording_the_input_refuses_before_its_read_does_not_size_the_rule():
     # a store over the Zarr input's bound is skipped before any read: it sizes nothing
-    largest = parallel.LARGEST["zarr"]
-    assert largest == zarr_input.DEFAULT_MAX_BYTES // 24
-    assert parallel.LARGEST["bids"] == 10**9  # the header check's limit
+    largest = parallel.largest("zarr")
     huge = [(z.HUGE_CHANNELS, z.HUGE_SAMPLES), *SMALL]
-    assert parallel.plan_for("auto", 4, 16_384, huge, "zarr", 73).width == 8
-    assert parallel.plan_for("auto", 4, 16_384, [(1, largest), *SMALL], "zarr", 73).width < 8
+    assert parallel.plan_for("auto", 4, 16_384, sized(huge), "zarr", 73).width == 8
+    at_bound = [(1, largest), *SMALL]
+    assert parallel.plan_for("auto", 4, 16_384, sized(at_bound), "zarr", 73).width < 8
 
 
 def test_floor_parallel_is_auto_or_a_number_from_1_to_8():
@@ -250,6 +374,26 @@ def test_the_hook_runs_a_multi_core_job_wider_and_states_its_plan(
     assert hook({"floor_parallel": "auto"}, {}, stores) == 1
     # a number is taken as asked
     assert hook({"floor_parallel": 2}, {}, stores) == 2
+    # a job given no limit runs one at a time
+    (tmp_path / "sys" / "fs" / "cgroup" / "memory.max").write_text("max")
+    assert hook({"floor_parallel": "auto"}, {}, stores) == 1
+
+
+def test_a_run_in_the_tests_own_process_is_a_job_of_one_worker(served):  # noqa: F811
+    # the session's fixture (tests/recipe_plugin.py): one CPU and 512 MiB, whose memory holds the
+    # command's process and less than one worker, so auto is one there on either input
+    source = zarr_input.ZarrSource(
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        fetch=z.StandIn(served.port).fetch,
+    )
+    source.open()
+    stores = [source.index.store(path) for path in STORES]
+    assert width_rules.job_cores() == 1
+    assert width_rules.job_memory_mib() == 512
+    assert parallel.width({"floor_parallel": "auto"}, {}, stores) == 1
 
 
 # ---- runs of the command -------------------------------------------------------------------------
