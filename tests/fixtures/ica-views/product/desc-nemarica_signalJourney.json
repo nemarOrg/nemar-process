@@ -62,6 +62,7 @@
         "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
       },
       "fallbacks": [],
+      "fallbacks_truncated": 0,
       "floor": {
         "recipe": {
           "id": "nemar-floor",
@@ -93,6 +94,7 @@
       "plan_hashes": {
         "sha256:04d2d89858f86eb118dda8bd532a6d6be172a984ddf52e7c1b5f38fd1c0df0a5": 1
       },
+      "plan_hashes_truncated": 0,
       "process": {
         "build": "source",
         "commit": null,
@@ -180,13 +182,13 @@
         "discovered_count": 1,
         "engine_version": "nemar-ica@1.0.0-b4/eegprep==0.5.0+172b4d483ba64782a42a27fcc928162a39708db7/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-04T17:44:11Z",
+        "finished_utc": "2026-12-04T18:20:12Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-04T17:44:02Z",
+        "started_utc": "2026-12-04T18:20:04Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -197,7 +199,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-04T17:44:11Z",
+    "executionDate": "2026-12-04T18:20:12Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b4"

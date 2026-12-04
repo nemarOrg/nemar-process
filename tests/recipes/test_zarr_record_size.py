@@ -12,13 +12,17 @@ whole record fits under the cap with the rows the budget keeps.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 
 import pytest
 import zarr_support as z
-from nemar_process.common import records, zarr_input
+from nemar_process.common import device, records, zarr_input
 from nemar_process.nemar_floor import RECIPE
+from nemar_process.nemar_ica import RECIPE as ICA_RECIPE
+from nemar_process.nemar_ica import recipe as ica_recipe
+from nemar_process.nemar_ica import tally
 from recipe_support import make_context
 from test_dataset_record import TABLE, succeeded
 
@@ -126,3 +130,85 @@ def test_nothing_else_of_the_record_grows_past_the_rows_the_budget_keeps(records
         sizes[count] = records.size_of(dict(record, extensions={"nemar": nemar}))
     assert abs(sizes[10000] - sizes[5000]) < 200
     assert sizes[10000] < records.RECORD_BYTES_BUDGET // 2
+
+
+# ---- nemar-ica: the device events and the plan variants -----------------------------------------
+
+
+@pytest.fixture
+def fresh_tally():
+    tally.reset()
+    yield
+    tally.reset()
+
+
+def ica_record(count: int, events: int, plans: int):
+    """nemar-ica's dataset record of ``count`` stores where ``events`` recordings ran out of GPU
+    memory (each a real move through the job's lane, ``Lane.take``) and the rows carry ``plans`` plan
+    variants, through the recipe's own run facts and record builder."""
+    source, rows = product_of(count)
+    rows = [dict(row, plan_hash="sha256:" + hexa(str(i % plans))) for i, row in enumerate(rows)]
+    device.lane().take({}, [{"event": "cuda_oom", "path": path_of(i)} for i in range(events)])
+    context = dataclasses.replace(make_context(), options=ICA_RECIPE.option_values({}))
+    extras = {**source.dataset_extras(), **ica_recipe.run_facts(context)}
+    return records.build_dataset_record(
+        ICA_RECIPE.reading("zarr"),
+        rows=rows,
+        table_info=TABLE,
+        context=context,
+        ignored_datatypes={},
+        started_utc="2026-12-04T02:00:00Z",
+        finished_utc="2026-12-04T09:00:00Z",
+        nemar_extra=extras,
+    )
+
+
+def test_thousands_of_device_events_are_listed_up_to_the_cap_and_counted(fresh_tally):
+    record = ica_record(5000, 4000, 1)
+    nemar = record["extensions"]["nemar"]
+    assert len(nemar["fallbacks"]) == tally.FALLBACKS_CAP == 200
+    assert nemar["fallbacks_truncated"] == 4000 - 200
+    # the first events made, as the lane holds them
+    assert [entry["path"] for entry in nemar["fallbacks"]] == [path_of(i) for i in range(200)]
+    assert records.size_of(record) <= records.RECORD_BYTES_BUDGET
+
+
+def test_a_run_with_few_device_events_lists_them_all(fresh_tally):
+    nemar = ica_record(700, 3, 1)["extensions"]["nemar"]
+    assert len(nemar["fallbacks"]) == 3
+    assert nemar["fallbacks_truncated"] == 0
+
+
+def test_thousands_of_plan_variants_are_listed_up_to_the_cap_and_counted(fresh_tally):
+    """Every recording of its own plan: the record lists the most frequent 200 (ties by hash) and
+    counts the rest, and with thousands of device events too it stays under its budget."""
+    record = ica_record(5000, 4000, 5000)
+    nemar = record["extensions"]["nemar"]
+    assert len(nemar["plan_hashes"]) == records.PLAN_HASHES_CAP == 200
+    # only the recordings that succeeded name a plan: nine in ten of 5000
+    assert nemar["plan_hashes_truncated"] == 4500 - 200
+    assert list(nemar["plan_hashes"]) == sorted(nemar["plan_hashes"])
+    assert records.size_of(record) <= records.RECORD_BYTES_BUDGET
+
+
+def test_the_most_frequent_plans_are_the_ones_listed():
+    rows = [
+        succeeded(
+            i, plan_hash="sha256:" + ("a" if i < 300 else "{:064x}".format(i))[:64].ljust(64, "0")
+        )
+        for i in range(600)
+    ]
+    record = records.build_dataset_record(
+        RECIPE,
+        rows=rows,
+        table_info=TABLE,
+        context=make_context(),
+        ignored_datatypes={},
+        started_utc="2026-12-04T02:00:00Z",
+        finished_utc="2026-12-04T09:00:00Z",
+    )
+    nemar = record["extensions"]["nemar"]
+    top = "sha256:" + "a" + "0" * 63
+    assert nemar["plan_hashes"][top] == 300
+    assert len(nemar["plan_hashes"]) == 200
+    assert nemar["plan_hashes_truncated"] == 301 - 200

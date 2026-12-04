@@ -215,8 +215,9 @@ def preflight(given: Mapping[str, Any]) -> None:
 
 def run_facts(context: RunContext) -> dict[str, Any]:
     """What the dataset record says of the run: its settings (with the plan of its width,
-    ``parallel.facts``), per device its products, every device event with the job's width before
-    and after it (``fallbacks``) and the growth of the GPU memory outside this process's
+    ``parallel.facts``), per device its products, the device events with the job's width before
+    and after each (``fallbacks``, the first ``tally.FALLBACKS_CAP``, the rest counted in
+    ``fallbacks_truncated``) and the growth of the GPU memory outside this process's
     torch allocator that counts as contention (``gpu_contention_mib``).
 
     A merge of product directories (``aggregate``) has no options and ran no recording: it states
@@ -228,11 +229,13 @@ def run_facts(context: RunContext) -> dict[str, Any]:
         return {} if floor is None else {"floor": floor}
     settings = Settings.from_options(context.options)
     stored = context.options.get(options.FLOOR_DECISIONS.name)
+    listed, more = tally.listed_fallbacks()
     return {
         # where the run's floor came from: the stored floor's file, or the floor run in the job
         "floor": floor_source.in_job_facts() if stored is None else stored.facts(),
         "devices": tally.devices(),
-        "fallbacks": tally.fallbacks(),
+        "fallbacks": listed,
+        "fallbacks_truncated": more,
         "gpu_contention_mib": device.CONTENTION_MIB,
         "ica_run": {
             "engine": settings.engine,
