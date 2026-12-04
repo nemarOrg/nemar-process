@@ -37,9 +37,30 @@ LOG_BUFFER_LIMIT = 16 * 1024 * 1024
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
+def visible(text: str) -> str:
+    """``text`` with every character that is not printable (``str.isprintable``: C0 and C1 controls,
+    tab included, U+2028 and U+2029, no-break and other spaces than U+0020, format characters such as
+    U+202E, unassigned code points, and the lone surrogates ``os.fsdecode`` makes of bytes that are
+    not UTF-8) written as a visible escape: ``\\xNN``, ``\\uNNNN`` or ``\\UNNNNNNNN``. An escape holds no
+    line break, so a message stays one line under any reader's notion of one, and the code point
+    can be read back from it."""
+    out = []
+    for c in text:
+        if c.isprintable():
+            out.append(c)
+            continue
+        point = ord(c)
+        if point < 0x100:
+            out.append("\\x{:02x}".format(point))
+        elif point < 0x10000:
+            out.append("\\u{:04x}".format(point))
+        else:
+            out.append("\\U{:08x}".format(point))
+    return "".join(out)
+
+
 def _clean(message: str) -> str:
-    # not printable is "?": control characters, U+2028 and U+2029, and format characters (U+202E)
-    return "".join(c if c.isprintable() else "?" for c in message)
+    return visible(message)
 
 
 class Log:

@@ -54,6 +54,7 @@ def test_a_refusal_on_standard_error_reaches_the_log_and_result_json_keeps_its_s
         "entry_exit_code": 6,
     }
     assert tail_lines(launch.log) == ["reading the index", REFUSAL]
+    assert "run: the last 2 lines of the entry's standard error follow\n" in launch.log
     # after the exit line, so the log reads in order
     lines = launch.log.splitlines()
     exited = next(i for i, line in enumerate(lines) if "the container exited with 6" in line)
@@ -93,14 +94,15 @@ def test_the_tail_is_bounded_in_lines_and_characters_and_keeps_the_end(rig):
     assert kept[-2] == "0" * (entry_tail.TAIL_LINE_CHARS - 3) + "..."
     assert all(len(line) <= entry_tail.TAIL_LINE_CHARS for line in kept)
     assert sum(len(line) for line in kept) <= entry_tail.TAIL_BYTES
-    assert "(what came before them was cut)" in launch.log
+    assert "(what came before was cut)" in launch.log
 
 
 def test_one_line_longer_than_the_tail_is_named_not_logged(rig):
     launch = rig.launch(rig.script_spec("printf '%010000d' 0 >&2\nexit 1\n"))
     assert launch.exit == 13
     assert tail_lines(launch.log) == [entry_tail.LAST_LINE_TOO_LONG]
-    assert "(what came before them was cut)" in launch.log
+    assert "run: the last line of the entry's standard error follows (what came" in launch.log
+    assert "(what came before was cut)" in launch.log
     assert "wrote nothing" not in launch.log
 
 
@@ -222,10 +224,21 @@ def test_a_standard_error_that_cannot_be_duplicated_is_not_forwarded_and_the_tai
 # ---- the sanitizer on its own -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("character", ["\u2028", "\u2029", "\u202e", "\x85", "\x1b", "\t"])
-def test_a_character_that_is_not_printable_becomes_a_question_mark(character):
+@pytest.mark.parametrize(
+    ("character", "escape"),
+    [
+        ("\u2028", "\\u2028"),
+        ("\u2029", "\\u2029"),
+        ("\u202e", "\\u202e"),
+        ("\x85", "\\x85"),
+        ("\x1b", "\\x1b"),
+        ("\t", "\\x09"),
+        ("\xa0", "\\xa0"),
+    ],
+)
+def test_a_character_that_is_not_printable_is_written_as_its_escape(character, escape):
     lines = entry_tail.sanitize("a{}b\n".format(character).encode(), [], cut_at_front=False)
-    assert lines == ["a?b"]
+    assert lines == ["a{}b".format(escape)]
 
 
 def test_the_copy_writes_to_its_own_duplicate_of_the_forward_target():
@@ -267,11 +280,11 @@ def test_a_line_that_names_a_credential_is_withheld(text):
     assert entry_tail.sanitize(text.encode(), [], cut_at_front=False) == [entry_tail.LINE_WITHHELD]
 
 
-def test_bytes_that_are_not_utf8_are_replaced_not_fatal():
-    assert entry_tail.sanitize(b"bad \xff byte\n", [], cut_at_front=False) == ["bad � byte"]
+def test_bytes_that_are_not_utf8_are_kept_as_their_escapes():
+    assert entry_tail.sanitize(b"bad \xff byte\n", [], cut_at_front=False) == ["bad \\udcff byte"]
 
 
-@pytest.mark.parametrize("character", ["\u2028", "\u2029", "\u202e", "\x85", "\x1b"])
+@pytest.mark.parametrize("character", ["\u2028", "\u2029", "\u202e", "\x85", "\x1b", "\x0a"])
 def test_the_log_writes_one_line_whatever_a_message_holds(tmp_path, character):
     from nemar_launch.provenance import Log
 
@@ -280,7 +293,19 @@ def test_the_log_writes_one_line_whatever_a_message_holds(tmp_path, character):
     log.close()
     text = (tmp_path / "launcher.log").read_text(encoding="utf-8")
     assert len(text.splitlines()) == 1
-    assert character not in text
+    assert character not in text[:-1]  # the line's own newline aside
+    assert "a\\" in text  # the escape, not a lost character
+
+
+def test_a_path_that_is_not_utf8_is_logged_as_the_escape_of_its_byte(tmp_path):
+    from nemar_launch.provenance import Log
+
+    name = os.fsdecode(b"/path/to/caf\xe9")  # a lone surrogate, as os.fsdecode gives it
+    log = Log(str(tmp_path / "launcher.log"))
+    log.info("staged {}".format(name))
+    log.close()
+    text = (tmp_path / "launcher.log").read_text(encoding="utf-8")
+    assert text.rstrip("\n").endswith("staged /path/to/caf\\udce9")
 
 
 def test_a_container_that_cannot_be_started_leaves_no_descriptor_open(tmp_path):

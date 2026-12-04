@@ -21,10 +21,11 @@ The bytes come from the container, which is not trusted, so the tail is bounded 
 * a line that names a credential (``token``, ``signature``, ``x-amz-``, ``authorization``,
   ``bearer``, ``credential``, ``password``, ``secret``, the specification's variable) is withheld
   whole;
-* every character that is not printable (``str.isprintable``: control characters, the line and
-  paragraph separators U+2028 and U+2029, and format characters such as U+202E) becomes ``?``, and
-  every line is written with a fixed prefix through ``Log``, so the entry cannot forge a line of the
-  launcher's own, under any reader's notion of a line break.
+* every character that is not printable (``provenance.visible``: controls, tab included, U+2028
+  and U+2029, format characters such as U+202E, and the lone surrogate each byte that is not UTF-8
+  is decoded to) is written as a visible escape (``\\x1b``, ``\\u2028``, ``\\udcff``) that holds no
+  line break, and every line is written with a fixed prefix through ``Log``, so the entry cannot
+  forge a line of the launcher's own, under any reader's notion of a line break.
 
 The container never receives the token, the specification or a presigned address (``--cleanenv``
 and the allowlisted environment), so these rules are a second line, not the first.
@@ -39,6 +40,8 @@ import re
 import threading
 from collections.abc import Iterable
 from typing import NamedTuple
+
+from .provenance import visible
 
 TAIL_BYTES = 4096
 TAIL_LINES = 20
@@ -70,7 +73,7 @@ def _address(match: re.Match[str]) -> str:
 
 
 def _control(text: str) -> str:
-    return "".join(c if c.isprintable() else "?" for c in text)
+    return visible(text)
 
 
 def sanitize(data: bytes, secrets: Iterable[str], *, cut_at_front: bool) -> list[str]:
@@ -78,7 +81,8 @@ def sanitize(data: bytes, secrets: Iterable[str], *, cut_at_front: bool) -> list
 
     ``cut_at_front`` says the bytes are the end of a longer stream, so the first line is a piece of
     one and is dropped; when it is the only line, ``LAST_LINE_TOO_LONG`` takes its place."""
-    text = data.decode("utf-8", "replace")
+    # bytes that are not UTF-8 stay recoverable: a lone surrogate each, written as its escape
+    text = data.decode("utf-8", "surrogateescape")
     for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
         text = text.replace(secret, REDACTED)
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")

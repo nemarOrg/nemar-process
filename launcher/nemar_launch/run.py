@@ -1049,8 +1049,11 @@ def log_entry_tail(stderr: entry_tail.EntryStderr, secrets: tuple[str, ...], log
         log.info("run: the entry wrote nothing to its standard error")
         return
     log.info(
-        "run: the last {} lines of the entry's standard error follow{}".format(
-            len(tail.lines), " (what came before them was cut)" if tail.cut else ""
+        "run: the last {}{}".format(
+            "line of the entry's standard error follows"
+            if len(tail.lines) == 1
+            else "{} lines of the entry's standard error follow".format(len(tail.lines)),
+            " (what came before was cut)" if tail.cut else "",
         )
     )
     for line in tail.lines:
