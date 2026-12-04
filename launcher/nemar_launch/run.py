@@ -989,9 +989,12 @@ def run_container(
         child = start_container(
             argv, env, work, log, environment, None if stderr is None else stderr.write_end
         )
-    finally:
+    except BaseException:
         if stderr is not None:
-            stderr.close_write_end()  # the child holds its own copy; EOF comes when it is gone
+            stderr.finish()  # no child holds the write end: the copy ends and the read end closes
+        raise
+    if stderr is not None:
+        stderr.close_write_end()  # the child holds its own copy; EOF comes when it is gone
     terminator.attach(child)
     ends = end_time(env)
     killed = False
@@ -1041,12 +1044,16 @@ def run_container(
 
 def log_entry_tail(stderr: entry_tail.EntryStderr, secrets: tuple[str, ...], log: Log) -> None:
     """Write the end of the entry's standard error into the log, one prefixed line each."""
-    lines = stderr.lines(secrets)
-    if not lines:
+    tail = stderr.tail(secrets)
+    if not tail.lines:
         log.info("run: the entry wrote nothing to its standard error")
         return
-    log.info("run: the last {} lines of the entry's standard error follow".format(len(lines)))
-    for line in lines:
+    log.info(
+        "run: the last {} lines of the entry's standard error follow{}".format(
+            len(tail.lines), " (what came before them was cut)" if tail.cut else ""
+        )
+    )
+    for line in tail.lines:
         log.info(entry_tail.PREFIX + line)
 
 

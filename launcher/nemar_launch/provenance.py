@@ -38,7 +38,8 @@ _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 def _clean(message: str) -> str:
-    return "".join(c if " " <= c <= "~" or ord(c) > 0x9F else "?" for c in message)
+    # not printable is "?": control characters, U+2028 and U+2029, and format characters (U+202E)
+    return "".join(c if c.isprintable() else "?" for c in message)
 
 
 class Log:

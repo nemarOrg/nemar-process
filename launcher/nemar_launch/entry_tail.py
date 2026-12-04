@@ -12,7 +12,8 @@ runner and the Tapis path. ``result.json`` stays as it is: its shape is nemar-cl
 The bytes come from the container, which is not trusted, so the tail is bounded and sanitized:
 
 * at most ``TAIL_BYTES`` are kept, at most ``TAIL_LINES`` lines are written, each at most
-  ``TAIL_LINE_CHARS`` characters; a line cut by the bound at the front is dropped whole;
+  ``TAIL_LINE_CHARS`` characters; a line cut by the bound at the front is dropped whole, and when
+  that was the only line (one line longer than the tail) a fixed line says so in its place;
 * every exact value the caller names as secret (the job token, the encoded launch specification, the
   lease) is replaced with ``<redacted>`` before any line is cut, so no cut can leave a piece of one;
 * an address with a query, a fragment or a user name (the shape of a presigned address) is replaced
@@ -20,8 +21,10 @@ The bytes come from the container, which is not trusted, so the tail is bounded 
 * a line that names a credential (``token``, ``signature``, ``x-amz-``, ``authorization``,
   ``bearer``, ``credential``, ``password``, ``secret``, the specification's variable) is withheld
   whole;
-* control characters become ``?`` and every line is written with a fixed prefix through ``Log``, so
-  the entry cannot forge a line of the launcher's own.
+* every character that is not printable (``str.isprintable``: control characters, the line and
+  paragraph separators U+2028 and U+2029, and format characters such as U+202E) becomes ``?``, and
+  every line is written with a fixed prefix through ``Log``, so the entry cannot forge a line of the
+  launcher's own, under any reader's notion of a line break.
 
 The container never receives the token, the specification or a presigned address (``--cleanenv``
 and the allowlisted environment), so these rules are a second line, not the first.
@@ -35,6 +38,7 @@ import os
 import re
 import threading
 from collections.abc import Iterable
+from typing import NamedTuple
 
 TAIL_BYTES = 4096
 TAIL_LINES = 20
@@ -47,6 +51,7 @@ JOIN_SECONDS = 2.0
 REDACTED = "<redacted>"
 ADDRESS_WITHHELD = "<address withheld>"
 LINE_WITHHELD = "<line withheld>"
+LAST_LINE_TOO_LONG = "<the last line was longer than the tail and is not logged>"
 PREFIX = "entry stderr| "
 
 _ADDRESS = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
@@ -65,19 +70,21 @@ def _address(match: re.Match[str]) -> str:
 
 
 def _control(text: str) -> str:
-    return "".join(c if " " <= c <= "~" or ord(c) > 0x9F else "?" for c in text)
+    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def sanitize(data: bytes, secrets: Iterable[str], *, cut_at_front: bool) -> list[str]:
     """The lines of ``data`` as they may be logged: redacted, withheld, bounded (module docstring).
 
     ``cut_at_front`` says the bytes are the end of a longer stream, so the first line is a piece of
-    one and is dropped."""
+    one and is dropped; when it is the only line, ``LAST_LINE_TOO_LONG`` takes its place."""
     text = data.decode("utf-8", "replace")
     for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
         text = text.replace(secret, REDACTED)
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    if cut_at_front and lines:
+    if cut_at_front:
+        if not any(line.strip() for line in lines[1:]):
+            return [LAST_LINE_TOO_LONG]
         lines = lines[1:]
     kept: list[str] = []
     for line in lines:
@@ -89,9 +96,14 @@ def sanitize(data: bytes, secrets: Iterable[str], *, cut_at_front: bool) -> list
             continue
         line = _ADDRESS.sub(_address, line)
         if len(line) > TAIL_LINE_CHARS:
-            line = line[:TAIL_LINE_CHARS] + "..."
+            line = line[: TAIL_LINE_CHARS - 3] + "..."
         kept.append(line)
     return kept[-TAIL_LINES:]
+
+
+class Tail(NamedTuple):
+    lines: list[str]
+    cut: bool  # the entry wrote more than ``TAIL_BYTES``: what came before the tail is not logged
 
 
 class EntryStderr:
@@ -104,7 +116,11 @@ class EntryStderr:
     is started, so the copy ends when the last process holding it is gone."""
 
     def __init__(self, forward: int | None = 2) -> None:
-        self._forward = forward
+        self._forward_source = forward
+        # a duplicate of ``forward`` made by ``start``, closed by ``finish``: the copy never writes to
+        # a descriptor number the launcher may have closed and reused for something else
+        self._forward_fd: int | None = None
+        self._forward: int | None = None
         self._read_end: int | None = None
         self.write_end: int | None = None
         self._tail: collections.deque[bytes] = collections.deque()
@@ -114,15 +130,32 @@ class EntryStderr:
         self._thread = threading.Thread(target=self._copy, name="entry-stderr", daemon=True)
 
     def start(self) -> None:
-        """Make the pipe and start the copy; ``OSError`` or ``RuntimeError`` leave nothing open."""
+        """Make the pipe and start the copy; ``OSError`` or ``RuntimeError`` leave nothing open.
+
+        The forward target is a duplicate of ``forward``; when it cannot be duplicated nothing is
+        forwarded and the tail is still kept."""
         self._read_end, self.write_end = os.pipe()
+        if self._forward_source is not None:
+            try:
+                self._forward_fd = os.dup(self._forward_source)
+            except OSError:
+                self._forward_fd = None
+        self._forward = self._forward_fd
         try:
             self._thread.start()
         except RuntimeError:
             self.close_write_end()
             os.close(self._read_end)
             self._read_end = None
+            self._close_forward()
             raise
+
+    def _close_forward(self) -> None:
+        self._forward = None
+        if self._forward_fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(self._forward_fd)
+            self._forward_fd = None
 
     def close_write_end(self) -> None:
         if self.write_end is not None:
@@ -157,21 +190,34 @@ class EntryStderr:
 
     def finish(self) -> None:
         """Wait (at most ``JOIN_SECONDS``) for the copy to reach the end of the stream; close the
-        read end once it has (a process that left the group may still hold the write end, and the
-        thread, a daemon, then ends with the launcher)."""
+        read end and the forward target once it has (a process that left the group may still hold
+        the write end, and the thread, a daemon, then ends with the launcher). Also what a caller
+        calls when the container could not be started: the copy then ends at once."""
         self.close_write_end()
         self._thread.join(JOIN_SECONDS)
-        if not self._thread.is_alive() and self._read_end is not None:
-            with contextlib.suppress(OSError):
-                os.close(self._read_end)
-            self._read_end = None
+        if not self._thread.is_alive():
+            if self._read_end is not None:
+                with contextlib.suppress(OSError):
+                    os.close(self._read_end)
+                self._read_end = None
+            self._close_forward()
 
-    def lines(self, secrets: Iterable[str]) -> list[str]:
-        """The kept end, sanitized and bounded (``sanitize``)."""
+    def kept_bytes(self) -> int:
+        """How many bytes are held in memory now (at most ``TAIL_BYTES`` plus one ``READ_CHUNK``)."""
+        with self._lock:
+            return self._size
+
+    def tail(self, secrets: Iterable[str]) -> Tail:
+        """The kept end, sanitized and bounded (``sanitize``), and whether earlier output was cut."""
+        data, dropped = self.kept_data()
+        return Tail(sanitize(data, secrets, cut_at_front=dropped), dropped)
+
+    def kept_data(self) -> tuple[bytes, bool]:
+        """The last ``TAIL_BYTES`` bytes at most, and whether anything before them was dropped."""
         with self._lock:
             data = b"".join(self._tail)
             dropped = self._dropped
         if len(data) > TAIL_BYTES:
             data = data[-TAIL_BYTES:]
             dropped = True
-        return sanitize(data, secrets, cut_at_front=dropped)
+        return data, dropped

@@ -9,13 +9,14 @@ the copy thread, the bounds and the redaction are the launcher's own code.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 import time
 
 import pytest
 from callbacks import PRESIGN_SIGNATURE
-from harness import TOKEN
+from harness import TOKEN, encode_spec
 from nemar_launch import entry_tail
 
 FORBIDDEN = [TOKEN, TOKEN[:16], PRESIGN_SIGNATURE, "X-Amz", "job_token", "NEMAR_LAUNCH_SPEC"]
@@ -89,9 +90,18 @@ def test_the_tail_is_bounded_in_lines_and_characters_and_keeps_the_end(rig):
     kept = tail_lines(launch.log)
     assert len(kept) == entry_tail.TAIL_LINES
     assert kept[-1] == "the last word"
-    assert kept[-2] == "0" * entry_tail.TAIL_LINE_CHARS + "..."
-    assert all(len(line) <= entry_tail.TAIL_LINE_CHARS + 3 for line in kept)
+    assert kept[-2] == "0" * (entry_tail.TAIL_LINE_CHARS - 3) + "..."
+    assert all(len(line) <= entry_tail.TAIL_LINE_CHARS for line in kept)
     assert sum(len(line) for line in kept) <= entry_tail.TAIL_BYTES
+    assert "(what came before them was cut)" in launch.log
+
+
+def test_one_line_longer_than_the_tail_is_named_not_logged(rig):
+    launch = rig.launch(rig.script_spec("printf '%010000d' 0 >&2\nexit 1\n"))
+    assert launch.exit == 13
+    assert tail_lines(launch.log) == [entry_tail.LAST_LINE_TOO_LONG]
+    assert "(what came before them was cut)" in launch.log
+    assert "wrote nothing" not in launch.log
 
 
 def test_no_secret_or_presigned_address_reaches_the_records(rig):
@@ -124,30 +134,112 @@ def test_no_secret_or_presigned_address_reaches_the_records(rig):
     ]
 
 
-def test_the_entry_cannot_forge_a_line_of_the_launchers_own(rig):
-    script = "printf 'x\\r2026-01-01T00:00:00Z INFO run: forged\\033[31m\\n' >&2\nexit 1\n"
+@pytest.mark.parametrize(
+    "separator",
+    ["\\r", "\\342\\200\\250", "\\342\\200\\251", "\\342\\200\\256"],
+    ids=["carriage return", "U+2028", "U+2029", "U+202E"],
+)
+def test_the_entry_cannot_forge_a_line_of_the_launchers_own(rig, separator):
+    script = ("printf 'x{}2026-01-01T00:00:00Z INFO run: forged\\033[31m\\n' >&2\nexit 1\n").format(
+        separator
+    )
     launch = rig.launch(rig.script_spec(script))
-    for line in launch.log.splitlines():
-        if "forged" in line:
-            assert re.match(r"\S+ INFO " + re.escape(entry_tail.PREFIX), line), line
-            assert "\x1b" not in line
+    forged = [line for line in launch.log.splitlines() if "forged" in line]
+    assert forged
+    for line in forged:
+        # str.splitlines breaks at U+2028 and U+2029 too: none of them may start a line here
+        assert re.match(r"\S+ INFO " + re.escape(entry_tail.PREFIX), line), line
+        assert "\x1b" not in line
+        assert "\u202e" not in line
 
 
 def test_a_process_that_leaves_the_group_holding_the_pipe_does_not_hold_the_launcher(rig):
     # It leaves the container's session (setsid), so the group kill misses it, and it keeps the
     # write end of the pipe: the launcher waits at most JOIN_SECONDS for the copy, then goes on.
     script = (
-        "{} -c 'import os, time; os.setsid(); time.sleep(8)' &\n"
+        "{} -c 'import os, time; os.setsid(); time.sleep(60)' &\n"
+        "sleep 1\n"  # the sleeper is out of the group before the entry exits and the group is killed
         "echo 'refused: the reason' >&2\nexit 6\n"
     ).format(sys.executable)
     started = time.monotonic()
     launch = rig.launch(rig.script_spec(script))
-    assert time.monotonic() - started < 20
+    assert time.monotonic() - started < 15
     assert launch.exit == 13
     assert tail_lines(launch.log) == ["refused: the reason"]
 
 
+def test_the_encoded_specification_and_the_lease_never_reach_the_records(rig, tmp_path):
+    # The value depends on the bundle, which holds the script, so the entry reads it from a file
+    # written after the specification is made (the stand-in runtime runs the script on the host).
+    values = tmp_path / "values"
+    lease = "0123456789abcdef" * 2
+    spec = rig.script_spec("cat '{}' >&2\nexit 6\n".format(values))
+    value = encode_spec(spec).decode()
+    values.write_text("spec {}\nlease {}\n".format(value, lease), encoding="ascii")
+    launch = rig.launch(spec, NEMAR_LEASE_ID=lease)
+    assert launch.exit == 13
+    text = launch.launcher_text()
+    assert value not in text
+    assert lease not in text
+    assert tail_lines(launch.log) == ["spec " + entry_tail.REDACTED, "lease " + entry_tail.REDACTED]
+
+
+# ---- the copy on its own --------------------------------------------------------------------------
+
+
+def test_a_megabyte_through_a_real_pipe_keeps_at_most_twice_the_tail():
+    stderr = entry_tail.EntryStderr(forward=None)
+    stderr.start()
+    assert stderr.write_end is not None
+    line = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n"  # 64 bytes
+    total = 0
+    while total < 1 << 20:
+        os.write(stderr.write_end, line * 64)
+        total += len(line) * 64
+        assert stderr.kept_bytes() <= 2 * entry_tail.TAIL_BYTES
+    os.write(stderr.write_end, b"the end\n")
+    stderr.finish()
+    assert stderr.kept_bytes() <= 2 * entry_tail.TAIL_BYTES
+    data, dropped = stderr.kept_data()
+    assert dropped
+    assert len(data) == entry_tail.TAIL_BYTES
+    assert data.endswith(b"the end\n")
+    tail = stderr.tail([])
+    assert tail.cut
+    assert tail.lines[-1] == "the end"
+    assert len(tail.lines) == entry_tail.TAIL_LINES
+
+
+def test_a_standard_error_that_cannot_be_duplicated_is_not_forwarded_and_the_tail_is_kept():
+    stderr = entry_tail.EntryStderr(forward=10_000)  # no such descriptor
+    stderr.start()
+    assert stderr.write_end is not None
+    os.write(stderr.write_end, b"kept\n")
+    stderr.finish()
+    assert stderr.tail([]).lines == ["kept"]
+
+
 # ---- the sanitizer on its own -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("character", ["\u2028", "\u2029", "\u202e", "\x85", "\x1b", "\t"])
+def test_a_character_that_is_not_printable_becomes_a_question_mark(character):
+    lines = entry_tail.sanitize("a{}b\n".format(character).encode(), [], cut_at_front=False)
+    assert lines == ["a?b"]
+
+
+def test_the_copy_writes_to_its_own_duplicate_of_the_forward_target():
+    # the launcher's descriptor closed (and its number free for reuse) after the copy started: the
+    # copy still writes where the descriptor pointed, never to whatever takes its number
+    read_end, write_end = os.pipe()
+    stderr = entry_tail.EntryStderr(forward=write_end)
+    stderr.start()
+    os.close(write_end)
+    assert stderr.write_end is not None
+    os.write(stderr.write_end, b"forwarded\n")
+    stderr.finish()
+    assert os.read(read_end, 100) == b"forwarded\n"
+    os.close(read_end)
 
 
 def test_a_secret_is_redacted_before_a_line_is_cut():
@@ -177,3 +269,35 @@ def test_a_line_that_names_a_credential_is_withheld(text):
 
 def test_bytes_that_are_not_utf8_are_replaced_not_fatal():
     assert entry_tail.sanitize(b"bad \xff byte\n", [], cut_at_front=False) == ["bad � byte"]
+
+
+@pytest.mark.parametrize("character", ["\u2028", "\u2029", "\u202e", "\x85", "\x1b"])
+def test_the_log_writes_one_line_whatever_a_message_holds(tmp_path, character):
+    from nemar_launch.provenance import Log
+
+    log = Log(str(tmp_path / "launcher.log"))
+    log.info("a" + character + "2026-01-01T00:00:00Z ERROR forged")
+    log.close()
+    text = (tmp_path / "launcher.log").read_text(encoding="utf-8")
+    assert len(text.splitlines()) == 1
+    assert character not in text
+
+
+def test_a_container_that_cannot_be_started_leaves_no_descriptor_open(tmp_path):
+    # start_container raises (no such runtime binary): the pipe and the forward duplicate are closed
+    from nemar_launch import codes, run
+    from nemar_launch.provenance import Log
+
+    def open_descriptors() -> int:
+        return len(os.listdir("/dev/fd"))
+
+    log = Log(str(tmp_path / "launcher.log"))
+    terminator = run.Terminator()
+    before = open_descriptors()
+    with pytest.raises(codes.Failure) as caught:
+        run.run_container(
+            [str(tmp_path / "no-such-runtime")], codes.Env({}), str(tmp_path), terminator, log
+        )
+    assert caught.value.detail == "runtime_unusable"
+    assert open_descriptors() == before
+    log.close()
