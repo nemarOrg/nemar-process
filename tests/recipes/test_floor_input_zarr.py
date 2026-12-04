@@ -239,7 +239,9 @@ def test_the_records_validate_and_say_where_the_data_came_from(ran, served):  # 
         "hosts_contacted": BOTH_HOSTS,
         "stores_content": nemar["input"]["stores_content"],
         "input_digest": nemar["input"]["input_digest"],
+        "input_digest_scheme": "nemar.input-digest.v3",
         "stores_unread": UNREAD,
+        "stores_unread_rows": UNREAD_ROWS,
     }
     assert nemar["ignored_datatypes"] == {"emg": 1}
     assert re.fullmatch(r"eegprep-lean@\d+\.\d+\.\d+\+[0-9a-f]{40}", nemar["reader"])
@@ -332,6 +334,14 @@ CONTENT = {
 READ_IN_FULL = sorted(CONTENT)
 UNREAD = sorted([z.HUGE, z.MISSING, z.NON_FINITE])
 GROUP = "eeg_250hz"
+# each store that was not read, with the group the run would have read (the index's) and the code its
+# row carries: skipped before any read, a read that failed (a store with no files), and a store whose
+# values have no digest
+UNREAD_ROWS = [
+    {"path": z.HUGE, "group": GROUP, "code": "too_large"},
+    {"path": z.MISSING, "group": GROUP, "code": "read_failed"},
+    {"path": z.NON_FINITE, "group": GROUP, "code": "convert_failed"},
+]
 # the stand-in's stores carry no root attributes: each is a store that declares no positions, whose
 # locations digest is the text of eight channels with every position alone
 BARE_LOCATIONS = z.reference_locations_sha256()
@@ -361,20 +371,42 @@ def test_the_dataset_record_names_the_content_of_every_store_read_in_full(ran):
     assert set(nemar["stores"]) == {row["path"] for row in nemar["stores_content"]} | set(UNREAD)
 
 
-def test_the_input_digest_is_the_version_2_digest_of_the_rows_the_record_lists(ran):
+def test_the_input_digest_is_the_version_3_digest_of_every_store_read_or_not(ran):
+    """The three stores that were not read are in the key, each with its group and its code, beside
+    the five read in full: the digest is written out here from the definition alone, from the
+    reference content digests and the codes of the table, and not from the record's own lists."""
     _, _, out, *_ = ran
     nemar = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())["extensions"][
         "nemar"
     ]["input"]
-    text = "nemar.input-digest.v2\n" + "".join(
-        "{}\t{}\t{}\t{}\n".format(
-            row["path"], row["group"], row["content_sha256"], row["locations"]
-        )
-        for row in sorted(nemar["stores_content"], key=lambda row: row["path"])
-    )
-    assert re.fullmatch(r"sha256:[0-9a-f]{64}", nemar["input_digest"])
+    rows = table(out)
+    lines = {
+        path: "{}\t{}\t{}\t{}\n".format(path, GROUP, reference_digest(path), BARE_LOCATIONS)
+        for path in READ_IN_FULL
+    }
+    for path in UNREAD:
+        lines[path] = "{}\t{}\tunread\t{}\n".format(path, GROUP, rows[path]["code"])
+    text = "nemar.input-digest.v3\n" + "".join(lines[path] for path in sorted(lines))
+    assert sorted(lines) == sorted(IN_INDEX_ORDER)  # every store in scope, once
+    assert nemar["input_digest_scheme"] == "nemar.input-digest.v3"
     assert nemar["input_digest"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
-    assert nemar["input_digest"] == zarr_input.input_digest_v2(nemar["stores_content"])
+    assert nemar["input_digest"] == zarr_input.input_digest_v3(
+        nemar["stores_content"], nemar["stores_unread_rows"]
+    )
+    # the version 2 digest of the rows read names less than the run's input, and is not stated
+    assert nemar["input_digest"] != zarr_input.input_digest_v2(nemar["stores_content"])
+
+
+def test_each_unread_row_is_a_store_of_stores_unread_with_its_rows_code(ran):
+    _, _, out, *_ = ran
+    nemar = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())["extensions"][
+        "nemar"
+    ]["input"]
+    rows = table(out)
+    unread = nemar["stores_unread_rows"]
+    assert [row["path"] for row in unread] == nemar["stores_unread"] == UNREAD
+    assert [set(row) for row in unread] == [{"path", "group", "code"}] * len(UNREAD)
+    assert [row["code"] for row in unread] == [rows[row["path"]]["code"] for row in unread]
 
 
 def test_a_recordings_record_names_the_group_and_content_it_was_made_from(ran):

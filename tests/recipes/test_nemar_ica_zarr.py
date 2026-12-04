@@ -15,6 +15,7 @@ for.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io as stdlib_io
 import json
 from pathlib import Path
@@ -96,8 +97,12 @@ def test_the_dataset_record_still_says_what_was_read_and_what_was_asked_for(ran)
     assert nemar["input"]["profile"] == "serving"
     assert nemar["input"]["stores"] == [z.EEG_ONE]
     assert nemar["input"]["stores_unread"] == []  # the store was read in full: it has a digest
+    assert nemar["input"]["stores_unread_rows"] == []
     assert [row["path"] for row in nemar["input"]["stores_content"]] == [z.EEG_ONE]
-    assert nemar["input"]["input_digest"].startswith("sha256:")
+    assert nemar["input"]["input_digest_scheme"] == "nemar.input-digest.v3"
+    assert nemar["input"]["input_digest"] == zarr_input.input_digest_v3(
+        nemar["input"]["stores_content"], []
+    )
     assert nemar["reader"].startswith("eegprep-lean@")
     # the store wrote no record of its own: the dataset record keeps the reader's (no positions)
     assert nemar["reader_locations"] == {z.EEG_ONE: None}
@@ -118,3 +123,55 @@ def test_the_zarr_input_is_a_variant_of_the_same_recipe_with_the_same_steps():
     assert bids_steps == zarr_steps
     assert zarr.dataset_steps()[0].function == "eegprep_lean.load_recording"
     assert RECIPE.dataset_steps()[0].function == "eegprep.pop_load_frombids"
+
+
+def test_stores_the_time_budget_left_out_are_unread_rows_with_the_code_time_budget(
+    served,  # noqa: F811
+    tmp_path,
+):
+    """A budget of a nanosecond starts no recording: no store is loaded, so each takes its code from
+    its row of the table (``time_budget``) and its group from the index, and the digest is of those
+    two unread lines alone, written out here from the definition."""
+    out = tmp_path / "product"
+    stand_in = z.StandIn(served.port)
+    served.policy = z.default_policy
+    patch = pytest.MonkeyPatch()
+    patch.setattr(zarr_input, "fetch_https", stand_in.fetch)
+    patch.setattr(zarr_hosts, "fence", contextlib.nullcontext)
+    patch.delenv("NEMAR_DEVICE", raising=False)
+    patch.delenv("NEMAR_DEVICE_REASON", raising=False)
+    try:
+        with contextlib.redirect_stdout(stdlib_io.StringIO()):
+            code = command.main(
+                [
+                    "run",
+                    "nemar-ica",
+                    "--input",
+                    "zarr",
+                    "--out",
+                    str(out),
+                    *ARGS,
+                    "--recording",
+                    z.EEG_TWO,
+                    "--time-budget-s",
+                    "1e-9",
+                ]
+            )
+    finally:
+        patch.undo()
+    assert code == 9  # the budget left recordings out
+    assert [(row["status"], row["code"]) for row in rows_of(out)] == [
+        ("skipped", "time_budget")
+    ] * 2
+    record = json.loads((out / "desc-nemarica_signalJourney.json").read_text(encoding="utf-8"))
+    nemar = record["extensions"]["nemar"]["input"]
+    assert nemar["stores_content"] == []
+    assert nemar["stores_unread_rows"] == [
+        {"path": z.EEG_ONE, "group": "eeg_250hz", "code": "time_budget"},
+        {"path": z.EEG_TWO, "group": "eeg_250hz", "code": "time_budget"},
+    ]
+    text = "nemar.input-digest.v3\n" + "".join(
+        "{}\teeg_250hz\tunread\ttime_budget\n".format(path) for path in (z.EEG_ONE, z.EEG_TWO)
+    )
+    assert nemar["input_digest"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    assert records.check(record, sj.validator()) == []

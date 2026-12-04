@@ -382,6 +382,9 @@ def test_a_root_whose_attributes_are_a_non_empty_list_is_a_failed_read(located):
     extras = source.dataset_extras()
     assert extras["input"]["stores_content"] == []
     assert extras["input"]["stores_unread"] == [ATTRIBUTES_FULL_LIST]
+    assert extras["input"]["stores_unread_rows"] == [
+        {"path": ATTRIBUTES_FULL_LIST, "group": "eeg_250hz", "code": "read_failed"}
+    ]
     assert extras["reader_locations"] == {}
 
 
@@ -431,6 +434,44 @@ def test_positions_that_are_no_object_are_refused_under_the_readers_own_name(loc
     nemar = source.dataset_extras()["input"]
     assert nemar["stores_content"] == []
     assert nemar["stores_unread"] == [NOT_OBJECT]
+    # its unread row is in the key, written out from the definition: the index's group and the code
+    text = "nemar.input-digest.v3\n{}\teeg_250hz\tunread\tread_failed\n".format(NOT_OBJECT)
+    assert nemar["input_digest"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_a_store_read_beside_one_that_failed_gives_both_rows_and_the_definitions_digest(located):
+    """One real store read in full and one real store whose read fails (its position map is no
+    object): the dataset's input names both, the read one by its content and the other as unread
+    with the group the run would have read and its code, and the digest is the one the definition
+    gives for those two lines, whatever order the stores were read in."""
+    source = opened(located, z.EEG_ONE, NOT_OBJECT)
+    with pytest.raises(RecordingError):
+        source.load(NOT_OBJECT)
+    source.load(z.EEG_ONE)
+    nemar = source.dataset_extras()["input"]
+    content = source.contents[z.EEG_ONE]
+    assert nemar["stores"] == [z.EEG_ONE, NOT_OBJECT]
+    assert nemar["stores_content"] == [
+        {
+            "path": z.EEG_ONE,
+            "group": "eeg_250hz",
+            "content_sha256": content.sha256,
+            "locations": content.locations,
+        }
+    ]
+    assert nemar["stores_unread"] == [NOT_OBJECT]
+    assert nemar["stores_unread_rows"] == [
+        {"path": NOT_OBJECT, "group": "eeg_250hz", "code": "read_failed"}
+    ]
+    assert nemar["input_digest_scheme"] == "nemar.input-digest.v3"
+    lines = sorted(
+        [
+            "{}\teeg_250hz\t{}\t{}\n".format(z.EEG_ONE, content.sha256, content.locations),
+            "{}\teeg_250hz\tunread\tread_failed\n".format(NOT_OBJECT),
+        ]
+    )
+    text = "nemar.input-digest.v3\n" + "".join(lines)
+    assert nemar["input_digest"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
 def chanloc_bits(chanlocs) -> list[tuple[str, str]]:
@@ -524,8 +565,8 @@ def test_nemar_ica_passes_its_precondition_on_a_located_store_and_records_iclabe
         "located": 8,
     }
     assert nemar["input"]["locations"] == z.reference_locations_sha256(POSITIONS, CAPTRAK, "mm")
-    # and the dataset's digest is version 2 of rows that each carry theirs (the store that failed
-    # at iclabel was read in full, so it has its row)
+    # and the dataset's digest is version 3 of rows that each carry theirs (the store that failed
+    # at iclabel was read in full, so it has its row and nothing is unread)
     dataset = dataset_record(out, "ica")["extensions"]["nemar"]["input"]
     rows = dataset["stores_content"]
     assert [row["path"] for row in rows] == [z.EEG_ONE, z.EEG_TWO]
@@ -534,10 +575,10 @@ def test_nemar_ica_passes_its_precondition_on_a_located_store_and_records_iclabe
         z.reference_locations_sha256(),
     ]
     assert dataset["stores_unread"] == []
-    assert dataset["input_digest"] == zarr_input.input_digest_v2(rows)
-    assert dataset["input_digest"] != zarr_input.input_digest(
-        [{key: row[key] for key in ("path", "group", "content_sha256")} for row in rows]
-    )
+    assert dataset["stores_unread_rows"] == []
+    assert dataset["input_digest_scheme"] == "nemar.input-digest.v3"
+    assert dataset["input_digest"] == zarr_input.input_digest_v3(rows, [])
+    assert dataset["input_digest"] != zarr_input.input_digest_v2(rows)
 
 
 @pytest.fixture(scope="module")
@@ -646,15 +687,18 @@ def test_every_row_carries_a_locations_digest_and_none_says_none(floor_run):
         assert mine["content_sha256"] == row["content_sha256"]
 
 
-def test_the_input_digest_is_version_2_of_the_rows_and_not_version_1(floor_run):
+def test_the_input_digest_is_version_3_of_the_rows_and_not_version_2_or_1(floor_run):
+    """Nothing was left unread, and the record still states version 3: the header and the rows read."""
     _, _, out = floor_run
     nemar = dataset_record(out, "floor")["extensions"]["nemar"]["input"]
     rows = nemar["stores_content"]
-    text = "nemar.input-digest.v2\n" + "".join(
+    assert nemar["stores_unread_rows"] == []
+    text = "nemar.input-digest.v3\n" + "".join(
         "{path}\t{group}\t{content_sha256}\t{locations}\n".format(**row) for row in rows
     )
     assert nemar["input_digest"] == "sha256:" + hashlib.sha256(text.encode()).hexdigest()
-    assert nemar["input_digest"] == zarr_input.input_digest_v2(rows)
+    assert nemar["input_digest_scheme"] == "nemar.input-digest.v3"
+    assert nemar["input_digest"] != zarr_input.input_digest_v2(rows)
     assert nemar["input_digest"] != zarr_input.input_digest([three_fields(row) for row in rows])
 
 

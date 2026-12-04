@@ -540,6 +540,9 @@ def finalize(
     rows = table.read_rows(table_path, recipe.columns)
     size, digest = files.size_and_sha256(table_path)
     table_info = {"location": table_path.name, "sha256": digest, "size": size}
+    if context.source is not None:
+        # every store in scope has a row: a store the run did not read takes its code from it
+        context.source.settle(rows)
     extras = recipe.dataset_extras(context)
     written = write_dataset_documents(recipe, out, rows, context, table_info)
     if written:

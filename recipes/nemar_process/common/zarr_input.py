@@ -29,7 +29,12 @@ needs around it:
   is the digest of a dataset's stores by path, group, content and locations
   (``nemar.input-digest.v2``), so a derivative can be keyed on what was read and not on the index
   file, whose bytes change when any one store of the dataset is converted again, and on everything
-  the recipe was handed, positions included.
+  the recipe was handed, positions included. ``input_digest_v3`` adds a row for each store in scope
+  that was not read, with its group and its failure code (``nemar.input-digest.v3``), so that a run
+  that could not read one store still names its whole input, and is what a dataset record states.
+* a request that fails for a reason that can pass (a timeout, a reset connection, an answer of 429 or
+  5xx) is tried again after a bounded backoff (``RETRY_DELAYS_S``) before the store is called
+  ``read_failed``, so only a store that cannot be read is listed as unread.
 
 ``eegprep_lean`` and ``eegprep`` are imported where they are used, so this module (and the tests of
 the attestation) import without them.
@@ -510,6 +515,10 @@ def validate_document(document: Any) -> None:
 STORE_CONTENT_FORMAT = "nemar.store-content.v1"
 STORE_LOCATIONS_FORMAT = "nemar.store-locations.v1"
 INPUT_DIGEST_V2_FORMAT = "nemar.input-digest.v2"
+INPUT_DIGEST_V3_FORMAT = "nemar.input-digest.v3"
+# The third piece of a version 3 row for a store in scope that was not read, and its code's shape.
+UNREAD = "unread"
+UNREAD_CODE = re.compile(r"[a-z0-9_]{1,40}")
 # The `locations` of a version 2 row when a recipe by design hands eegprep no positions from the store.
 # It never means that the store has none (that is a digest, of a text with every position alone), and
 # no recipe of this repository writes it: both Zarr recipes hand positions through ``to_eeg``.
@@ -868,6 +877,54 @@ def input_digest_v2(rows: Iterable[Mapping[str, str]]) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def unread_rows(unread: Mapping[str, tuple[str, str]]) -> list[dict[str, str]]:
+    """The rows of a dataset record's ``stores_unread_rows``: ``{"path", "group", "code"}`` for each
+    store in scope that was not read, sorted by path in code point order. ``unread`` maps a path to
+    the group the run would have read and the recording's failure code."""
+    return [
+        {"path": path, "group": unread[path][0], "code": unread[path][1]} for path in sorted(unread)
+    ]
+
+
+def _unread_fields(row: Any) -> tuple[Any, Any, Any]:
+    if not isinstance(row, Mapping):
+        raise Undigestable("a row is not an object")
+    try:
+        return row["path"], row["group"], row["code"]
+    except KeyError as error:
+        raise Undigestable("a row has no {}".format(error.args[0])) from error
+
+
+def input_digest_v3(read: Iterable[Mapping[str, str]], unread: Iterable[Mapping[str, str]]) -> str:
+    """``nemar.input-digest.v3``: ``sha256:`` and the SHA-256 of the line ``nemar.input-digest.v3``
+    and then one line per store in scope, all sorted together by path in code point order: a store
+    read in full is the version 2 line ``path TAB group TAB content_sha256 TAB locations LF`` (a row
+    of ``read``, a ``stores_content`` row), and a store that was not read is
+    ``path TAB group TAB unread TAB code LF`` (a row of ``unread``, ``{"path", "group", "code"}``,
+    a ``stores_unread_rows`` row), ``unread`` being that word and ``code`` the recording's failure
+    code, which matches ``^[a-z0-9_]{1,40}$``.
+
+    Every refusal of ``input_digest_v2`` holds for the rows of ``read``; an unread row is refused
+    when it is not an object, lacks a path, a group or a code, has an empty path or group or one with
+    a tab, line feed, carriage return or lone surrogate, or a code of another shape; and a path that
+    is in both lists, or twice in one, is refused (``Undigestable``). No rows at all is the digest of
+    the header alone, not refused here.
+    """
+    lines = [
+        (fields[0], "{}\t{}\t{}\t{}\n".format(*fields)) for fields in _checked_rows(read, True)
+    ]
+    for raw_path, raw_group, code in (_unread_fields(row) for row in unread):
+        path, group = _row_text("path", raw_path), _row_text("group", raw_group)
+        if not isinstance(code, str) or not UNREAD_CODE.fullmatch(code):
+            raise Undigestable("a code is not 1 to 40 lower-case letters, digits or underscores")
+        lines.append((path, "{}\t{}\t{}\t{}\n".format(path, group, UNREAD, code)))
+    paths = [path for path, _ in lines]
+    if len(set(paths)) != len(paths):
+        raise Undigestable("a path is repeated")
+    text = INPUT_DIGEST_V3_FORMAT + "\n" + "".join(line for _, line in sorted(lines))
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 # ---- the source -------------------------------------------------------------------------------
 
 
@@ -958,6 +1015,9 @@ class ZarrSource:
         # what each store read in full was, by content and by the positions it was handed (a store
         # with none is in ``stores_unread``)
         self.contents: dict[str, StoreContent] = {}
+        # the failure code of each store in scope that was not read in full: from its load when the
+        # load failed (``load``), else from its row in the run's table (``settle``)
+        self.failures: dict[str, str] = {}
         # what eegprep-lean says it did with each store's positions (``etc["nemar"]["locations"]``,
         # copied as written), or None for a store that declares none, for each recording it turned
         # into a dictionary
@@ -1111,6 +1171,16 @@ class ZarrSource:
     # -- the reads
 
     def load(self, path: str) -> io.Loaded:
+        """Read one whole recording (``_load``); a store that was not read in full keeps the code it
+        failed with, for its unread row (``failures``)."""
+        try:
+            return self._load(path)
+        except RecordingError as error:
+            if path not in self.contents:
+                self.failures[path] = error.code
+            raise
+
+    def _load(self, path: str) -> io.Loaded:
         """Read one whole recording (level 0, physical units) as a loaded EEGLAB dictionary.
 
         A store whose read would pass ``max_bytes`` is skipped as ``too_large`` before any signal
@@ -1298,6 +1368,23 @@ class ZarrSource:
             extras["reader_locations"] = copy.deepcopy(self.reader_locations[path])
         return extras
 
+    def settle(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Take the code of every store in scope that was not read and has none yet from its row of
+        the run's table: a store the run never loaded (the time budget left it out, its products
+        could not be named) or whose worker ended before it reported. A code the load recorded is
+        kept."""
+        scope = set(self.scope)
+        for row in rows:
+            path = row["path"]
+            if path in scope and path not in self.contents and path not in self.failures:
+                self.failures[path] = row["code"]
+
+    def unread_group(self, path: str) -> str:
+        """The channel group the run reads from a store, from the index: its one EEG group (the first
+        in index order when it has several, which the read refuses to choose between)."""
+        store = self.index.store(path)
+        return next(group.name for group in store.groups if group.modality.upper() == EEG)
+
     def dataset_extras(self) -> dict[str, Any]:
         """What the dataset record adds: every store in scope and every byte read (the index's too),
         what was read by content, and what the reader did with each store's positions.
@@ -1305,10 +1392,14 @@ class ZarrSource:
         ``stores_content`` has a row for every store in scope whose group was read in full (sorted
         by path), each of four fields (``path``, ``group``, ``content_sha256`` and ``locations``, the
         locations digest of the positions the store handed eegprep: no row says ``none``, because
-        both Zarr recipes hand positions through ``to_eeg``), ``input_digest`` is
-        ``nemar.input-digest.v2`` of exactly those rows (the field keeps its name), and
-        ``stores_unread`` lists the stores in scope that have no digest (never read, or not
-        digestable), so that a record that names its whole input says so with an empty list.
+        both Zarr recipes hand positions through ``to_eeg``); ``stores_unread`` lists the stores in
+        scope that have no digest (never read, or not digestable), so that a record that names its
+        whole input says so with an empty list, and ``stores_unread_rows`` gives each of them as
+        ``{"path", "group", "code"}`` (the group the run would have read, from the index, and the
+        recording's failure code). ``input_digest`` is ``nemar.input-digest.v3`` of both lists (the
+        field keeps its name), whether or not anything is unread, and ``input_digest_scheme`` names
+        it. A store in scope with neither a digest nor a code is refused (``Undigestable``): a run
+        gives every store a row, and ``settle`` takes its code from there.
 
         ``reader_locations`` maps the path of every store this source turned into a dictionary (read,
         and every later step of the load returned) to eegprep-lean's record of its positions,
@@ -1318,9 +1409,19 @@ class ZarrSource:
         """
         fields = self.input_fields(self.scope, self.transport.bytes_read, self.transport.contacted)
         rows = content_rows(self.contents)
+        unread = {}
+        for path in self.scope:
+            if path in self.contents:
+                continue
+            if path not in self.failures:
+                raise Undigestable("a store in scope has neither a digest nor a code")
+            unread[path] = (self.unread_group(path), self.failures[path])
+        missing = unread_rows(unread)
         fields["stores_content"] = rows
-        fields["input_digest"] = input_digest_v2(rows)
-        fields["stores_unread"] = sorted(path for path in self.scope if path not in self.contents)
+        fields["input_digest"] = input_digest_v3(rows, missing)
+        fields["input_digest_scheme"] = INPUT_DIGEST_V3_FORMAT
+        fields["stores_unread"] = [row["path"] for row in missing]
+        fields["stores_unread_rows"] = missing
         locations = {
             path: copy.deepcopy(self.reader_locations[path])
             for path in sorted(self.reader_locations)
@@ -1371,8 +1472,9 @@ class ZarrSource:
 
     def report(self, path: str, since: tuple[int, int, dict[str, int]]) -> dict[str, Any]:
         """What a worker's source read for the recording at ``path`` since ``since`` (``mark``): its
-        store's bytes and hosts, its content and locations digests, the reader's record of its
-        positions, and the transport's counts, which the run's source takes in (``take``)."""
+        store's bytes and hosts, its content and locations digests or the code it failed with, the
+        reader's record of its positions, and the transport's counts, which the run's source takes
+        in (``take``)."""
         bytes_read, requests, by_host = since
         transport = self.transport
         return {
@@ -1380,6 +1482,7 @@ class ZarrSource:
             "store_bytes": self.store_bytes.get(path),
             "store_hosts": None if path not in self.store_hosts else list(self.store_hosts[path]),
             "content": None if path not in self.contents else tuple(self.contents[path]),
+            "failure": self.failures.get(path),
             "reader_locations": (
                 path in self.reader_locations,
                 copy.deepcopy(self.reader_locations.get(path)),
@@ -1395,8 +1498,9 @@ class ZarrSource:
 
     def take(self, read: Mapping[str, Any]) -> None:
         """Take what a worker read for one recording (``report``) into this source, so that the
-        dataset record states every byte and host and computes ``input_digest_v2`` over every store
-        in path order, as a run of one recording at a time does."""
+        dataset record states every byte and host and computes ``input_digest_v3`` over every store
+        in path order, with the code of each store the worker could not read, as a run of one
+        recording at a time does."""
         path = read["path"]
         if read["store_bytes"] is not None:
             self.store_bytes[path] = int(read["store_bytes"])
@@ -1404,6 +1508,8 @@ class ZarrSource:
             self.store_hosts[path] = sorted(read["store_hosts"])
         if read["content"] is not None:
             self.contents[path] = StoreContent(*read["content"])
+        if read["failure"] is not None:
+            self.failures[path] = str(read["failure"])
         has_locations, locations = read["reader_locations"]
         if has_locations:
             self.reader_locations[path] = copy.deepcopy(locations)

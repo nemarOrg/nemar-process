@@ -27,7 +27,7 @@ import numpy as np
 import pytest
 import torch
 import zarr_support as z
-from nemar_process.common import device, progress
+from nemar_process.common import device, progress, zarr_input
 from nemar_process.common.device import Resolution
 from nemar_process.nemar_ica import RECIPE, parallel, tally
 from parallel_support import hooked
@@ -809,7 +809,7 @@ def zarr_runs(tmp_path_factory):
                 "5",
                 "--ica-parallel",
                 str(width),
-                *(argument for path in STORES for argument in ("--recording", path)),
+                *(argument for path in (*STORES, z.MISSING) for argument in ("--recording", path)),
             ]
             done = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
             assert done.returncode == 0, done.stderr[-3000:]
@@ -832,9 +832,17 @@ def test_the_serving_copy_at_width_three_writes_the_product_of_width_one(zarr_ru
     # store digest, and the input digest over the stores in path order
     assert nemar["input"] == single["input"]
     assert nemar["input"]["bytes_read"] > 0
-    assert nemar["input"]["stores_unread"] == []
+    # the store with no files fails its read in a worker, which reports its code with the rest
+    assert nemar["input"]["stores_unread"] == [z.MISSING]
+    assert nemar["input"]["stores_unread_rows"] == [
+        {"path": z.MISSING, "group": "eeg_250hz", "code": "read_failed"}
+    ]
+    assert nemar["input"]["input_digest"] == zarr_input.input_digest_v3(
+        nemar["input"]["stores_content"], nemar["input"]["stores_unread_rows"]
+    )
     assert [row["path"] for row in nemar["input"]["stores_content"]] == sorted(STORES)
     assert nemar["counts"]["succeeded"] == 3
+    assert nemar["counts"]["failed"] == 1
     assert (nemar["ica_run"]["parallel"]["width"], single["ica_run"]["parallel"]["width"]) == (3, 1)
     # the sizes came from the index: eight channels
     assert nemar["ica_run"]["parallel"]["r_bound"] == z.N_CHANNELS - 1
