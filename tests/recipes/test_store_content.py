@@ -619,10 +619,12 @@ def test_the_rows_of_a_record_sort_by_code_point_too():
 
 # ---- the locations digest: nemar.store-locations.v1 -------------------------------------------
 
-# the commit of nemar-cli `dev` whose `shared/contract/derivatives-vectors.json` is the fixture below
-VECTORS_COMMIT = "ed9cfefa756213ce92146aadaa4c5b7507dc23cb"
+# the commit of nemar-cli whose `shared/contract/derivatives-vectors.json` is the fixture below: on the
+# branch `feat/input-digest-v3` (nemarOrg/nemar-cli#2864, the version 3 vectors), to be moved to that
+# pull request's merge commit on `dev` once it lands (the file there must be these bytes)
+VECTORS_COMMIT = "d80736f4ba8e2ccf0374ef0eb3680d4ccd26f515"
 VECTORS = Path(__file__).resolve().parent.parent / "fixtures" / "derivatives-vectors.json"
-VECTORS_SHA256 = "f1c98048efecc998bdb79439040f9a47eaa108f7297fc7065648c83252d1f25d"
+VECTORS_SHA256 = "eaba4bed23f0bfedb17d4467e18d946a76866fa09b6c1e52a77facfdacde239d"
 HUGE = "an integer too large for binary64"
 # what stands for each refused locations vector: the reader (eegprep-lean refuses the attribute), this
 # module (the group or the text has no digest), or neither because the vector is about the platform's
@@ -708,7 +710,7 @@ def production_locations(labels, attributes) -> tuple[str, str]:
 
 
 def test_the_vectors_are_the_platforms_file_at_its_merge_commit_and_were_never_edited():
-    # `git hash-object` of the file in nemar-cli at VECTORS_COMMIT is 0783ae69ec9a590cd849382cc02c5fdd31e0f72b
+    # `git hash-object` of the file in nemar-cli at VECTORS_COMMIT is 0ee9a96444a55dc0585b69cbe2fd3860a3b981dc
     assert hashlib.sha256(VECTORS.read_bytes()).hexdigest() == VECTORS_SHA256
     assert vectors()["format"] == "nemar.derivative-vectors.v1"
     assert len(VECTORS_COMMIT) == 40
@@ -1258,10 +1260,55 @@ def test_every_refusal_of_version_1_holds_in_version_2_too(rows):
 
 # ---- the input digest of version 3: nemar.input-digest.v3 ------------------------------------
 #
-# Written from the definition of nemarOrg/nemar-cli#2861 alone, until the platform's vectors file
-# holds version 3 vectors: one line per store in scope, a version 2 line for a store read in full and
-# `path TAB group TAB unread TAB code LF` for one that was not, all sorted together by path in code
-# point order, under the header line `nemar.input-digest.v3`.
+# The platform's vectors (`input_digest_v3`, `refused.input_digest_v3`, nemarOrg/nemar-cli#2861), and
+# the definition written out here as well: one line per store in scope, a version 2 line for a store read
+# in full and `path TAB group TAB unread TAB code LF` for one that was not, all sorted together by path in
+# code point order, under the header line `nemar.input-digest.v3`.
+
+
+@pytest.mark.parametrize(
+    "vector", vectors()["input_digest_v3"], ids=[v["name"] for v in vectors()["input_digest_v3"]]
+)
+def test_every_input_digest_v3_vector_gives_the_platforms_digest(vector):
+    read, unread_rows = vector["read"], vector["unread"]
+    assert z.input_digest_v3(read, unread_rows) == vector["digest"]
+    assert z.input_digest_v3(read[::-1], unread_rows[::-1]) == vector["digest"]
+    # and written out from the definition alone: both kinds of line, sorted together by code point
+    lines = {
+        r["path"]: "{path}\t{group}\t{content_sha256}\t{locations}\n".format(**r) for r in read
+    }
+    for r in unread_rows:
+        lines[r["path"]] = "{path}\t{group}\tunread\t{code}\n".format(**r)
+    text = "nemar.input-digest.v3\n" + "".join(lines[path] for path in sorted(lines))
+    assert text == vector["text"]
+    assert "sha256:" + sha(text) == vector["digest"]
+
+
+def test_the_platforms_v3_vectors_cover_both_kinds_and_both_orders():
+    names = [v["name"] for v in vectors()["input_digest_v3"]]
+    assert names == [
+        "all read",
+        "one unread among reads",
+        "an unread row before a read row in code point order",
+        "an unread row after a read row in code point order",
+        "all unread",
+        "no rows",
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    vectors()["refused"]["input_digest_v3"],
+    ids=[case["name"] for case in vectors()["refused"]["input_digest_v3"]],
+)
+def test_every_refused_input_digest_v3_vector_is_refused(case):
+    with pytest.raises(z.Undigestable):
+        z.input_digest_v3(case["read"], case["unread"])
+
+
+def test_the_platform_refuses_twenty_v3_cases():
+    assert len(vectors()["refused"]["input_digest_v3"]) == 20
+
 
 UNREAD_PATH = "sub-02/eeg/sub-02_task-rest_eeg.edf"
 

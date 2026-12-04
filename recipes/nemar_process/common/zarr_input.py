@@ -939,7 +939,7 @@ def _unread_fields(row: Any) -> tuple[Any, Any, Any]:
         raise Undigestable("a row has no {}".format(error.args[0])) from error
 
 
-def input_digest_v3(read: Iterable[Mapping[str, str]], unread: Iterable[Mapping[str, str]]) -> str:
+def input_digest_v3(read: Sequence[Mapping[str, str]], unread: Sequence[Mapping[str, str]]) -> str:
     """``nemar.input-digest.v3``: ``sha256:`` and the SHA-256 of the line ``nemar.input-digest.v3``
     and then one line per store in scope, all sorted together by path in code point order: a store
     read in full is the version 2 line ``path TAB group TAB content_sha256 TAB locations LF`` (a row
@@ -952,8 +952,11 @@ def input_digest_v3(read: Iterable[Mapping[str, str]], unread: Iterable[Mapping[
     when it is not an object, lacks a path, a group or a code, has an empty path or group or one with
     a tab, line feed, carriage return or lone surrogate, or a code of another shape; and a path that
     is in both lists, or twice in one, is refused (``Undigestable``). No rows at all is the digest of
-    the header alone, not refused here.
+    the header alone, not refused here. Either list that is not a list (or a tuple) is refused.
     """
+    for name, rows in (("read", read), ("unread", unread)):
+        if not isinstance(rows, (list, tuple)):
+            raise Undigestable("the {} rows are not a list".format(name))
     lines = [
         (fields[0], "{}\t{}\t{}\t{}\n".format(*fields)) for fields in _checked_rows(read, True)
     ]
