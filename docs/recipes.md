@@ -65,7 +65,7 @@ nemar-recipe version
   It sums each input's `ignored_datatypes`, and runs that split a dataset count each file once (see discovery above); with `--resume` the remainder of a cut run is the one input that is left out of the sum (below).
 - A recipe can declare options of its own (`Recipe.options`), such as `--time-budget-s N` or the choice of a decomposition engine.
   The command accepts a flag only for a recipe that declares it (exit 2 for any other), fills in the default of one that is not given, and hands the values to the recipe's hooks and to `run_recording` (`RunContext.options`).
-  The floor declares `--input`, and its Zarr input four more (below); a flag of the Zarr input is refused with `--input bids` (exit 2), as it would be for a recipe that never declared it.
+  The floor declares `--input` and `--floor-parallel` ("Recordings at once on the CPU" below), and its Zarr input four more (below); a flag of the Zarr input is refused with `--input bids` (exit 2), as it would be for a recipe that never declared it.
   An option can be repeatable (`Option.repeatable`): its value is the tuple of what was given.
 - `--time-budget-s N` (a recipe lists it in `options`) keeps a run inside a number of seconds.
   The clock starts when the command starts.
@@ -534,6 +534,24 @@ Equality across hosts is claimed only as far as it was observed.
 The fixture's decisions (masks, channel statuses, segment rows, applied filters, the plan hash) were generated on macOS arm64 and reproduced by continuous integration on a hosted Linux x86-64 runner (`tests/recipes/test_golden_decisions.py`, in the `recipes` job).
 Since Zapline-plus (1.0.0-b3) the line-noise step's eigendecompositions sit before RANSAC and the windows, so that reproduction is a fresh observation each time the job runs, and a difference there is a finding to record (O6), not a reason to loosen the comparison.
 Floats were not compared across hosts, and no other architecture was run.
+
+### Recordings at once on the CPU
+
+The floor runs several recordings at once on the CPU, each in a worker process of its own, by the same machinery as `nemar-ica` ("Recordings at once" under `nemar-ica`): the workers, the order of the table, the progress file and a worker that ends are as described there.
+The floor is bound by its reads on the Zarr input: a production job of 72 recordings, one at a time, took 311 s of wall time and 97 s of CPU time on a CPU runner that granted it 4 cores, so one recording kept about 0.31 of a core busy.
+Running several at once overlaps one recording's reads with another's arithmetic.
+
+- **The rule** (`nemar_floor/parallel.py`). `--floor-parallel auto` gives the smallest of: 8, the job's read budget (a worker of a run of W reads with `max(1, 8 // W)` requests in flight, so the job keeps the 8 of a run of one recording at a time); `floor(C / F)`, with C the job's whole CPUs and F the share of a core one recording keeps busy (0.31 on the Zarr input, the measurement above, and 1 on a dataset directory, whose reads are local: one recording took 33.4 s of CPU over 33.6 s); the memory fit, the largest w with `256 + w * R <= M` MiB; and the number of recordings the run will run, at least one.
+  `R = 1.25 * (256 + 88 * channels * samples / 2^20)` MiB, rounded up, for the largest recording the run will read (the index's sizes on the serving copy, the headers' on a dataset directory; a store the Zarr input refuses before its read sizes nothing); the floor's peak was measured at 370 MiB for 32 channels by 75,000 samples and 2,510 MiB for 64 by 450,000.
+  A recording whose size is not known, or a job whose memory is not known, gives one.
+  At 4 cores and 16 GiB the production job above runs at 8; an hour of 64 channels at 250 Hz needs 6,363 MiB a worker, so the same job runs two at once.
+- **The job's cores and memory** (`common/width.py`) are read from the kernel, because the launcher keeps `NEMAR_CPUS` and `NEMAR_MEMORY_MB` outside the container and hands them to the runtime as `--cpus` and `--memory`: C is the process's CPU set (`os.sched_getaffinity`) at most the tightest CPU quota of its control group and the groups above it (`cpu.max`, or cgroup v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`), and M the tightest memory limit of the same groups (`memory.max`, or `memory.limit_in_bytes`) at most the machine's memory.
+- **Threads.** Each worker pins its threads to the recipe's one, as a run of one recording at a time does, so W is also the number of busy threads.
+- **The same product.** A run at any width writes the bytes of a run at width one, the clock aside: the table's rows, the dataset record's rows and the decisions file are in discovery order, the record's input block on the serving copy is merged from the workers' reads, and the floor's records state nothing about the width.
+  The width is the one line `parallel width=W requested=auto cores=C memory_mib=M worker_mib=R` on standard error.
+  Stating it in the dataset record would add a field to the record of `nemar-floor` `1.0.0-b3`, which source release `v0.1.6` published, so it would be a new recipe version (the version rule under "For the next recipe"); it is left out until a version moves for another reason.
+- `--floor-parallel N` (1 to 8) takes N as asked, at most the recordings the run will run, for manual and test runs; the registry never passes it.
+  The tests (`tests/recipes/test_floor_parallel.py`) hold the rule at its boundaries, read the cores and memory from real files laid out as the control groups are, and run the command at width three and one on a dataset directory and on the serving copy's stand-in, the first recording held until the others are placed, and compare every file.
 
 ### The local progress file
 
