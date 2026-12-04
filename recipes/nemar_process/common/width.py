@@ -237,23 +237,25 @@ def store_dimensions(store: Any) -> tuple[int, int] | None:
     return int(groups[0].n_channels), int(groups[0].n_samples)
 
 
-def dimensions(recording: Any) -> tuple[int, int] | None:
+def dimensions(recording: Any, max_values: int = MAX_VALUES) -> tuple[int, int] | None:
     """A recording's channel count and sample count before any sample is read, or None when they are
     not known: for a store of the serving copy's index, what the index lists (``store_dimensions``);
     for a recording of a dataset directory, the count of values the header check works out
     (``headers.read``) divided by the channels its header declares, read only from a regular file
-    inside the dataset directory that passes the loader's header check (``headers.check``), so a
-    link out of the directory, a pipe or a device is never opened and sizes nothing."""
+    inside the dataset directory whose header names only its own companions inside it (the loader's
+    own check, ``headers.vetted``), so a link out of the directory, a pipe or a device is never
+    opened and sizes nothing. Its size is not judged: a recording above the loader's limit
+    (``max_values``) still states its size, and a width rule leaves out a recording its loader will
+    refuse, so one such recording does not keep the run at width one."""
     if not isinstance(recording, io.Recording):
         return store_dimensions(recording)
     path = recording.abs_path
     try:
         # nothing is opened before the recording is known to be a regular file inside the dataset
-        # directory, whose header names only its own companions inside it (the loader's own check)
+        # directory; its header must name only its own companions inside it (the loader's check)
         if not headers.inside(path, recording.root) or not stat.S_ISREG(path.stat().st_mode):
             return None
-        headers.check(path, MAX_VALUES, recording.root)
-        values = headers.read(path, MAX_VALUES).values
+        values = headers.vetted(path, max_values, recording.root).values
         channels = _channels(recording)
     except Exception:  # noqa: BLE001  an unread size only keeps the run at width one
         return None

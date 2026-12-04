@@ -28,7 +28,7 @@ from nemar_process.common import width as width_rules
 from nemar_process.common import zarr_input
 from nemar_process.nemar_floor import RECIPE, parallel
 from parallel_support import hooked
-from recipe_support import ROOT, correlated_channels, sphere_positions, write_set
+from recipe_support import ROOT, correlated_channels, edf_bytes, sphere_positions, write_set
 from zarr_support import served  # noqa: F401  fixture
 
 GIB = 1 << 30
@@ -182,6 +182,37 @@ def test_a_recording_linked_out_of_the_dataset_is_never_read_and_sizes_nothing(t
     linked.parent.mkdir(parents=True)
     linked.symlink_to(outside)
     assert width_rules.dimensions(one_recording(tmp_path / "d")) is None
+
+
+def edf_dataset(root: Path, records: dict[str, int]) -> list:
+    """A dataset directory of 4-channel EDF recordings at 250 samples a record, with the number of
+    records each header states (no data written: only headers are read here)."""
+    from nemar_process.common import io
+
+    for subject, count in records.items():
+        path = root / subject / "eeg" / "{}_task-rest_eeg.edf".format(subject)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(edf_bytes(4, count, 250, with_data=False))
+    return list(io.discover(root))
+
+
+def test_a_recording_above_the_loaders_limit_still_states_its_size(tmp_path):
+    (recording,) = edf_dataset(tmp_path / "d", {"sub-01": 10})
+    # 4 channels by 2,500 samples is 10,000 values, over a limit of 100: the loader refuses it, and
+    # the size is still the header's
+    assert width_rules.dimensions(recording, max_values=100) == (4, 2_500)
+    assert width_rules.dimensions(recording) == (4, 2_500)
+
+
+def test_a_recording_its_loader_refuses_leaves_a_dataset_directory_wide(tmp_path):
+    # one recording states 4 x 2.5 billion samples, over the header check's limit (it fails at its
+    # load); the other two are small: the run is sized by them and stays wide
+    recordings = edf_dataset(tmp_path / "d", {"sub-01": 10_000_000, "sub-02": 70, "sub-03": 70})
+    found = [width_rules.dimensions(recording) for recording in recordings]
+    assert found[0] == (4, 2_500_000_000)
+    assert found[0][0] * found[0][1] > parallel.largest("bids")
+    plan = parallel.plan_for("auto", 4, 16_384, sized(found), "bids", 3)
+    assert (plan.width, plan.r_mib) == (3, parallel.worker_mib(4 * 17_500))
 
 
 @pytest.mark.parametrize("linked", [False, True])
