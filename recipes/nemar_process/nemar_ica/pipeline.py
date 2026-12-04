@@ -701,7 +701,9 @@ def process(
     (``floor_source.document_for``): the floor is then replayed from it (``floor_source.replayed``),
     and without one it runs here (``nemar_floor.pipeline.process``), with the floor's own values
     either way, under this recipe's name. ``floor_plan_hash`` is the floor's part of the plan hashed
-    as ``nemar-floor`` at ``steps.FLOOR_VERSION``: the stored floor's own plan hash.
+    as ``nemar-floor`` at the version of the floor it came from (the stored floor's own, one of
+    ``steps.FLOOR_VERSIONS_ACCEPTED``, or ``steps.FLOOR_VERSION`` in the job): that floor's own plan
+    hash.
 
     ``resolution`` is the device the recording starts on (``device.resolve``, then ``tally.begin``).
     With the recording's ``path`` in the run, the run decides right before the fit where it runs
@@ -723,8 +725,11 @@ def process(
         result = floor_source.replayed(loaded, floor_document)
     plan = result.plan
     # the hash of the floor's part of this plan (its steps to qc), named as the floor's recipe at the
-    # version nemar-ica starts from: a nemar-floor product's own plan hash for the same recording
-    floor_plan_hash = plan.hash_as(steps.FLOOR_RECIPE_ID, steps.FLOOR_VERSION, "qc")
+    # version of the floor it came from: a nemar-floor product's own plan hash for the same recording
+    floor_version = (
+        steps.FLOOR_VERSION if floor_document is None else floor_document["recipe"]["version"]
+    )
+    floor_plan_hash = plan.hash_as(steps.FLOOR_RECIPE_ID, floor_version, "qc")
     # The floor's samples are dropped as soon as ASR has them (a long recording is gigabytes a copy);
     # its header stays, because the floor's writer reads it (`pnts` for `mask_grid`).
     eeg, result.work = (
