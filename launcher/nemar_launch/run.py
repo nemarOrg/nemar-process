@@ -54,6 +54,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
@@ -96,6 +97,15 @@ TERM_GRACE_SECONDS = 10
 DEATH_SIGNAL_APPTAINER = int(signal.SIGKILL)
 DEATH_SIGNAL_ENGINE = int(signal.SIGTERM)
 _PR_SET_PDEATHSIG = 1
+# The kernel's count of out-of-memory kills (``oom_kill``, Linux 4.13 and later) is in this file. It
+# is the whole host's, control groups included, and no namespace hides it.
+VMSTAT = "/proc/vmstat"
+# A rise of that count counts for the container only this close to its end (or since it started, if
+# that is closer): the kill of a container's only process ends the container, and the engine's client
+# returns within seconds of it.
+OOM_WINDOW_SECONDS = 10.0
+# How far apart the readings kept while the container runs are.
+OOM_SAMPLE_SECONDS = 1.0
 _CUDA_VALUE = re.compile(r"[A-Za-z0-9,:_.-]{1,128}")
 # What Python runs inside the image for `runtime: python`. The image provides it on its PATH.
 IMAGE_PYTHON = "python"
@@ -944,6 +954,70 @@ def cuda_visible_devices(job: spec.Job, env: Env) -> str | None:
     return None
 
 
+def kernel_oom_kills(path: str | None = None) -> int | None:
+    """The kernel's count of out-of-memory kills since boot (``oom_kill`` in ``VMSTAT``), or None
+    where it cannot be read (not Linux, a kernel before 4.13, a file that is not what it was)."""
+    try:
+        with open(VMSTAT if path is None else path, encoding="ascii") as handle:
+            for line in handle:
+                name, _, value = line.partition(" ")
+                if name == "oom_kill":
+                    count = int(value)
+                    return count if count >= 0 else None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+class KernelOomKills:
+    """Whether the kernel killed a process for memory as the container ended.
+
+    An engine's own word (``State.OOMKilled``) is lost for some containers whose only process the
+    kernel kills: the container is gone before the engine has read the control group's count, and
+    the flag then stays false for good (measured under Docker 29 on cgroup v2: about 2 in 100 such
+    kills, with no ``oom`` event either). The kernel's own count does not depend on the engine.
+
+    ``sample`` is called before the container starts and while it runs; it keeps one reading every
+    ``OOM_SAMPLE_SECONDS``, and none older than it needs. ``rose`` is asked once, when the container
+    has exited: true when the count now is above the newest reading that is at least
+    ``OOM_WINDOW_SECONDS`` old, or above the first reading when the container ran for less. A kill
+    of another process on the host inside that window is counted too, which is why this is asked
+    only for an exit status of 137 (``run_container``). False wherever the count cannot be read, and
+    where the engine's daemon runs under another kernel than the launcher (the count never moves).
+    """
+
+    def __init__(
+        self,
+        read: Callable[[], int | None] = kernel_oom_kills,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._read = read
+        self._clock = clock
+        self._readings: deque[tuple[float, int]] = deque()
+
+    def sample(self) -> None:
+        now = self._clock()
+        if self._readings and now - self._readings[-1][0] < OOM_SAMPLE_SECONDS:
+            return
+        count = self._read()
+        if count is None:
+            return
+        self._readings.append((now, count))
+        self._forget(now)
+
+    def _forget(self, now: float) -> None:
+        """Drop every reading older than the newest one that is at least the window old."""
+        while len(self._readings) > 1 and now - self._readings[1][0] >= OOM_WINDOW_SECONDS:
+            self._readings.popleft()
+
+    def rose(self) -> bool:
+        count = self._read()
+        if count is None or not self._readings:
+            return False
+        self._forget(self._clock())
+        return count > self._readings[0][1]
+
+
 def run_container(
     argv: list[str],
     env: Env,
@@ -953,6 +1027,7 @@ def run_container(
     oom_check: Callable[[], bool] | None = None,
     environment: dict[bytes, bytes] | None = None,
     secrets: tuple[str, ...] = (),
+    kernel_kills: KernelOomKills | None = None,
 ) -> Outcome:
     """Start the container, wait for it, and map how it ended (the first failure wins).
 
@@ -967,7 +1042,10 @@ def run_container(
 
     ``entry_exit_code`` is the entry's own status, with a signal death as 128 + the signal, as a
     shell reports it. 137 (SIGKILL, what the kernel's out-of-memory killer sends) is
-    ``out_of_memory``. Every other non-zero status, 255 included, is ``entry_failed`` and charged:
+    ``out_of_memory``: always under Apptainer (no ``oom_check``), and under an engine when the engine
+    says the kernel killed the container (``oom_check``) or, since an engine loses that for some
+    containers, when the kernel's own count of such kills rose as the container ended
+    (``kernel_kills``). A 137 that neither vouches for is ``entry_failed``. Every other non-zero status, 255 included, is ``entry_failed`` and charged:
     the runtime's own fatal exit (255) and an entry that exits 255 or ``-1`` cannot be told apart
     once user code could have run, and refunding 255 would let any entry end itself that way.
     ``runtime_unusable`` is only for a runtime that cannot be started at all or whose preflight
@@ -979,6 +1057,8 @@ def run_container(
     (``entry_tail``), so the job's own records say why the entry exited.
     """
     log.info("run: starting the container with {}".format(os.path.basename(argv[0])))
+    if kernel_kills is not None:
+        kernel_kills.sample()  # the first reading: nothing before the container counts for it
     stderr: entry_tail.EntryStderr | None = entry_tail.EntryStderr()
     try:
         stderr.start()
@@ -1000,6 +1080,8 @@ def run_container(
     killed = False
     try:
         while not wait_for_exit(child, 0.2):
+            if kernel_kills is not None:
+                kernel_kills.sample()
             now = time.time()
             if ends is not None and terminator.received is None and now >= ends:
                 # Nobody has signaled the launcher, and the job's time is up: the launcher is what
@@ -1022,9 +1104,11 @@ def run_container(
     # Whatever is left in the group (the entry's own children) goes with it, before the child is
     # reaped (its process id is the group's, and must not be free for a stranger to take).
     status = end_group(child)
+    code = 128 - status if status < 0 else status
+    # read at once: the window is measured back from the container's end, not from the engine's answer
+    counted = code == 137 and kernel_kills is not None and kernel_kills.rose()
     if stderr is not None:
         stderr.finish()
-    code = 128 - status if status < 0 else status
     log.info("run: the container exited with {}".format(code))
     if code != 0 and stderr is not None:
         log_entry_tail(stderr, secrets, log)
@@ -1033,10 +1117,16 @@ def run_container(
     if code == 0:
         return Outcome(code, None)
     # Under Apptainer a 137 is the kernel's out-of-memory killer. A container engine can say whether
-    # it was (`oom_check`); when it says it was not, the entry was killed some other way (a SIGKILL
-    # of its own, an operator) and that is an ordinary `entry_failed`, below.
-    if code == 137 and (oom_check is None or oom_check()):
-        return Outcome(code, Failure("out_of_memory", None, "the entry was killed (exit 137)"))
+    # it was (`oom_check`), and when it does not, the kernel's own count can (`kernel_kills`): an
+    # engine loses the kill of a container's only process now and then. When neither says so, the
+    # entry was killed some other way (a SIGKILL of its own, an operator) and that is an ordinary
+    # `entry_failed`, below.
+    if code == 137:
+        engine_says = oom_check is None or oom_check()
+        if engine_says or counted:
+            if not engine_says:
+                log.info("run: the engine reported no out-of-memory kill; the kernel counted one")
+            return Outcome(code, Failure("out_of_memory", None, "the entry was killed (exit 137)"))
     return Outcome(
         code, Failure("runtime_error", "entry_failed", "the entry exited with {}".format(code))
     )
