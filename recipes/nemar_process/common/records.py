@@ -794,10 +794,10 @@ def build_dataset_record(
 class DatasetRecordTooLarge(ValueError):
     """The dataset record is over ``RECORD_BYTES_LIMIT`` with no row of the table in it: what the
     recipe adds to ``extensions.nemar`` (``Recipe.dataset_extras``) is too large by itself. The Zarr
-    input's lists grow with the stores in scope (``input.stores``, ``input.stores_content`` and
-    ``reader_locations``, about 700 bytes a store as written), so a serving copy of more than about
-    350 stores cannot be recorded (nemarOrg/nemar-process#163). The command ends with exit 1 and the
-    line ``internal_error: DatasetRecordTooLarge <bytes> <limit>``, and writes no dataset record."""
+    input's per-store lists once did this past about 350 stores (nemarOrg/nemar-process#163); they now
+    live in ``desc-<label>_inputstores.json``, so no extra grows with the stores, and this refusal is
+    the guard for one that would. The command ends with exit 1 and the line
+    ``internal_error: DatasetRecordTooLarge <bytes> <limit>``, and writes no dataset record."""
 
     def __init__(self, size: int) -> None:
         super().__init__("{} {}".format(size, RECORD_BYTES_LIMIT))
