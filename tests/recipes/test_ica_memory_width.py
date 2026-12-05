@@ -11,18 +11,19 @@ the command are the recipe's own.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from pathlib import Path
 
 import numpy as np
 import pytest
 import zarr_support as z
-from nemar_process.common import device, zarr_input
+from nemar_process.common import device, io, zarr_input
 from nemar_process.common import width as width_rules
 from nemar_process.common.recipe import RunRefused
 from nemar_process.nemar_floor import parallel as floor_parallel
 from nemar_process.nemar_ica import RECIPE, floor_source, parallel, tally
-from recipe_support import correlated_channels, sphere_positions, write_set
+from recipe_support import correlated_channels, edf_bytes, sphere_positions, write_set
 from zarr_support import served  # noqa: F401  fixture
 
 MIB = 1 << 20
@@ -372,6 +373,61 @@ def test_the_hook_counts_the_stored_floor_of_the_run(
     job_of(tmp_path, str((256 + 2 * worker + 3 * 42) * MIB - 1))
     assert parallel.width(options, RUNNER, stores) == 1
     assert parallel.width({"ica_parallel": "auto"}, RUNNER, stores) == 2  # without it, two again
+
+
+def test_the_hook_sizes_by_the_bound_of_the_runs_own_input(
+    served,  # noqa: F811  fixture
+    tmp_path,
+    monkeypatch,
+    capfd,
+    gpu_seen,
+    fresh_plan,
+):
+    largest = floor_parallel.largest("zarr")
+    samples = largest // z.N_CHANNELS + 1  # one more sample than the Zarr read's bound allows
+    assert z.N_CHANNELS * samples > largest
+    worker = parallel.host_mib(z.N_CHANNELS * z.N_SAMPLES)
+    over_worker = parallel.host_mib(z.N_CHANNELS * samples)
+    # a job that holds exactly one worker of the small recording, and far from one of the large
+    monkeypatch.setattr(width_rules, "ROOT", job_of(tmp_path, str((256 + worker) * MIB)))
+    assert over_worker > 256 + worker
+    # the serving copy: a store above the read's bound is refused at its read and sizes nothing,
+    # so the run is sized by the other store and is not refused
+    small = stores_of(served.port)[0]
+    over = dataclasses.replace(
+        small,
+        groups=tuple(
+            dataclasses.replace(group, n_samples=samples)
+            if group.modality.upper() == "EEG"
+            else group
+            for group in small.groups
+        ),
+    )
+    assert parallel.dimensions(over) == (z.N_CHANNELS, samples)
+    assert parallel.width({"ica_parallel": "auto"}, RUNNER, [over, small]) == 1
+    assert " memory_width=1 memory_mib={} worker_mib={}\n".format(256 + worker, worker) in (
+        capfd.readouterr().err
+    )
+    # a dataset directory: the same size is under the header check's bound, the recording will be
+    # loaded, and it sizes the rule; this job does not hold it and the run is refused
+    data = tmp_path / "data"
+    for subject, records in (("sub-01", samples), ("sub-02", z.N_SAMPLES)):
+        path = data / subject / "eeg" / "{}_task-rest_eeg.edf".format(subject)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(edf_bytes(z.N_CHANNELS, records, 1, with_data=False))
+    recordings = io.discover(data)
+    assert all(isinstance(recording, io.Recording) for recording in recordings)
+    assert [parallel.dimensions(recording) for recording in recordings] == [
+        (z.N_CHANNELS, samples),
+        (z.N_CHANNELS, z.N_SAMPLES),
+    ]
+    assert z.N_CHANNELS * samples <= floor_parallel.largest("bids")
+    with pytest.raises(RunRefused) as refused:
+        parallel.width({"ica_parallel": "auto"}, RUNNER, recordings)
+    assert refused.value.word == "job_memory_short"
+    assert " memory_width=0 memory_mib={} worker_mib={}\n".format(256 + worker, over_worker) in (
+        capfd.readouterr().err
+    )
 
 
 def test_on_the_cpu_the_hook_leaves_a_run_at_width_one_unrefused(
