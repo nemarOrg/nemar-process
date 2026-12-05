@@ -126,7 +126,9 @@ def test_the_limit_is_the_share_of_the_cap_after_the_other_fits_contexts():
 def test_the_plan_takes_a_number_as_asked_and_auto_by_the_rule_only_on_the_gpu():
     # the canary's five good recordings (S2G's stores): its longest and four shorter ones
     canary = [(33, 262_250), (33, 116_750), (33, 143_000), (33, 170_750), (33, 198_250)]
-    on_gpu = parallel.plan_for("auto", True, 11_264, canary)
+    # the job's memory (the registry's 13312 MiB) holds the five and does not bind here; its bound
+    # is tested in test_ica_memory_width.py
+    on_gpu = parallel.plan_for("auto", True, 11_264, canary, memory_mib=13_312)
     assert on_gpu.facts() == {
         "requested": "auto",
         "width": 5,
@@ -143,8 +145,8 @@ def test_the_plan_takes_a_number_as_asked_and_auto_by_the_rule_only_on_the_gpu()
     assert (asked.width, asked.allocator_limit_mb) == (2, device.share_limit_mb(11_264, 2))
     # a recording whose size the headers do not say, or a GPU whose memory could not be read, keeps
     # auto at one; a number is still taken as asked, each worker then working out its own share
-    assert parallel.plan_for("auto", True, 11_264, [*canary, None]).width == 1
-    assert parallel.plan_for("auto", True, None, canary).width == 1
+    assert parallel.plan_for("auto", True, 11_264, [*canary, None], memory_mib=13_312).width == 1
+    assert parallel.plan_for("auto", True, None, canary, memory_mib=13_312).width == 1
     unknown = parallel.plan_for(2, True, None, canary)
     assert (unknown.width, unknown.allocator_limit_mb) == (2, None)
 
@@ -533,7 +535,7 @@ def test_a_run_ended_by_sigterm_leaves_no_worker_alive(tmp_path):
 
 def test_a_run_of_fewer_recordings_than_the_width_runs_at_their_count():
     canary = [(33, 262_250), (33, 116_750)]  # two recordings: the rule alone would give five
-    two = parallel.plan_for("auto", True, 11_264, canary)
+    two = parallel.plan_for("auto", True, 11_264, canary, memory_mib=13_312)
     assert (two.width, two.allocator_limit_mb) == (2, device.share_limit_mb(11_264, 2))
     assert parallel.plan_for(3, False, None, canary).width == 2  # a number too
     assert parallel.plan_for(3, False, None, [], count=1).width == 1

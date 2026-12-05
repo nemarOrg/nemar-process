@@ -38,8 +38,10 @@ numbers 10 to 16 are not used here):
        DatasetDocumentRefused <file> <word>`` and no dataset record is written
     2  usage; a run the recipe's options cannot serve is ``run_refused: <word>`` (nemar-ica's stored
        floor that does not match the run: ``floor_decisions_unusable``, ``floor_version_refused``,
-       ``floor_engine_differs``, ``floor_dataset_differs``, ``floor_input_differs``), and nothing is
-       written
+       ``floor_engine_differs``, ``floor_dataset_differs``, ``floor_input_differs``; and a nemar-ica
+       job on the GPU whose memory limit cannot hold one fit of its largest recording:
+       ``job_memory_short``, decided once the recordings are known, so an empty ``--out`` may
+       remain), and nothing is written
     3  no_recordings: no EEG recording was found (the dataset record is still written)
     4  no_recording_succeeded: recordings were found, at least one was not skipped for its format
        (it failed, or was skipped for another reason), and none succeeded (the record is written);
@@ -946,11 +948,17 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             target for _, target in items if isinstance(target, io.Recording) and target.supported
         ]
         # the serving copy's recordings are its index's stores, whose sizes the index lists
-        width = recipe.width(
-            context.options,
-            os.environ,
-            runnable if source is None else [source.index.store(r.path) for r in runnable],
-        )
+        # a run the job cannot hold at any width is refused here by its word (nemar-ica's
+        # ``job_memory_short``), before the table, the progress file or any recording's file exists
+        try:
+            width = recipe.width(
+                context.options,
+                os.environ,
+                runnable if source is None else [source.index.store(r.path) for r in runnable],
+            )
+        except RunRefused as error:
+            print("run_refused: {}".format(error.word), file=sys.stderr)
+            return EXIT_USAGE
         # the local progress file the launcher reports live progress from (ADR 0134); it stays through
         # finalize (the `finally` below) and is removed once the dataset record is written or refused
         tracker = progress.begin(recipe, out, table_path)
