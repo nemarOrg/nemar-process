@@ -384,7 +384,9 @@ def serving_copy_shaped(subjects: int, sessions: int, unread: int):
     """Rows and the Zarr input's dataset extras for a serving copy shaped like nm000130 v1.0.4: one
     `.set` store a session, 64 channels at 250 Hz, positions from each session's own electrodes file,
     and the last ``unread`` stores `read_failed` at `load`. The extras are made by the Zarr input's own
-    functions (``content_rows``, ``input_digest_v2``) in the shape of ``ZarrSource.dataset_extras``."""
+    functions (``content_rows``, ``input_digest_v2``) in the shape ``ZarrSource.dataset_extras`` had
+    before the per-store lists moved to ``desc-<label>_inputstores.json`` (#164): extras that large
+    still hold the refusal, which ``test_zarr_record_size.py`` shows the current input no longer makes."""
     from nemar_process.common import zarr_input
 
     paths = sorted(
