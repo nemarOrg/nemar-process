@@ -102,8 +102,17 @@ _PR_SET_PDEATHSIG = 1
 VMSTAT = "/proc/vmstat"
 # A rise of that count counts for the container only this close to its end (or since it started, if
 # that is closer): the kill of a container's only process ends the container, and the engine's client
-# returns within seconds of it.
-OOM_WINDOW_SECONDS = 10.0
+# returns soon after. Measured for nemarOrg/nemar-process#168 (GitHub-hosted runners, Docker 29,
+# 768 kills), from the count rising to the client returning: 0.08 to 0.11 s for the 7 kills whose
+# flag the engine lost, at most 0.79 s for any kill, and longer the more memory there is to free
+# (medians of 0.10 s under a 128 MB limit, 0.23 s under 2 GB, 0.51 s under 6 GB, so about 0.07 s
+# for each GB). 3 s is nearly four times the largest delay measured and, by that slope, covers a
+# container of about 35 GB; no larger one was measured, and a kill the engine lost for one that
+# takes longer to end is `entry_failed`, as every such kill was before the count was read. The
+# window is this narrow because the count is the whole host's: on a shared host another process's
+# kill inside it makes a job's own non-memory 137 read as `out_of_memory`. With a reading every
+# OOM_SAMPLE_SECONDS the baseline is between one window and one window plus that spacing old.
+OOM_WINDOW_SECONDS = 3.0
 # How far apart the readings kept while the container runs are.
 OOM_SAMPLE_SECONDS = 1.0
 _CUDA_VALUE = re.compile(r"[A-Za-z0-9,:_.-]{1,128}")
@@ -974,17 +983,34 @@ class KernelOomKills:
 
     An engine's own word (``State.OOMKilled``) is lost for some containers whose only process the
     kernel kills: the container is gone before the engine has read the control group's count, and
-    the flag then stays false for good (measured under Docker 29 on cgroup v2: about 2 in 100 such
-    kills, with no ``oom`` event either). The kernel's own count does not depend on the engine.
+    the flag then stays false for good (measured under Docker 29 on control groups version 2: about
+    2 in 100 such kills, with no ``oom`` event either). The kernel's own count does not depend on
+    the engine.
 
     ``sample`` is called before the container starts and while it runs; it keeps one reading every
     ``OOM_SAMPLE_SECONDS``, and none older than it needs. ``rose`` is asked once, when the container
     has exited: true when the count now is above the newest reading that is at least
     ``OOM_WINDOW_SECONDS`` old, or above the first reading when the container ran for less. A kill
     of another process on the host inside that window is counted too, which is why this is asked
-    only for an exit status of 137 (``run_container``). False wherever the count cannot be read, and
-    where the engine's daemon runs under another kernel than the launcher (the count never moves).
+    only for an exit status of 137 (``run_container``).
+
+    The rule for a launcher that did not read for a while (it was stopped, or the host stalled): a
+    baseline older than twice the window is no baseline, and ``rose`` is false. Without it the
+    newest reading at least one window old could be far older, and the window as wide as the stall.
+
+    False wherever the count cannot be read, and where the engine's daemon runs under another
+    kernel than the launcher (the count never moves). ``blind`` says, after ``rose``, why it could
+    not tell (``COUNT_UNREAD``, ``COUNT_STALE``), and is None when it could.
     """
+
+    COUNT_UNREAD = (
+        "the kernel's count of out-of-memory kills could not be read, so a lost engine flag "
+        "cannot be detected on this host"
+    )
+    COUNT_STALE = (
+        "the kernel's count of out-of-memory kills was not read for too long before the container "
+        "ended, so a lost engine flag could not be detected for it"
+    )
 
     def __init__(
         self,
@@ -994,6 +1020,7 @@ class KernelOomKills:
         self._read = read
         self._clock = clock
         self._readings: deque[tuple[float, int]] = deque()
+        self.blind: str | None = None
 
     def sample(self) -> None:
         now = self._clock()
@@ -1011,11 +1038,19 @@ class KernelOomKills:
             self._readings.popleft()
 
     def rose(self) -> bool:
+        self.blind = None
         count = self._read()
         if count is None or not self._readings:
+            self.blind = self.COUNT_UNREAD
             return False
-        self._forget(self._clock())
-        return count > self._readings[0][1]
+        now = self._clock()
+        self._forget(now)
+        taken, baseline = self._readings[0]
+        # the rule for a launcher that stalled: a baseline older than twice the window is none
+        if now - taken > 2 * OOM_WINDOW_SECONDS:
+            self.blind = self.COUNT_STALE
+            return False
+        return count > baseline
 
 
 def run_container(
@@ -1045,9 +1080,11 @@ def run_container(
     ``out_of_memory``: always under Apptainer (no ``oom_check``), and under an engine when the engine
     says the kernel killed the container (``oom_check``) or, since an engine loses that for some
     containers, when the kernel's own count of such kills rose as the container ended
-    (``kernel_kills``). A 137 that neither vouches for is ``entry_failed``. Every other non-zero status, 255 included, is ``entry_failed`` and charged:
-    the runtime's own fatal exit (255) and an entry that exits 255 or ``-1`` cannot be told apart
-    once user code could have run, and refunding 255 would let any entry end itself that way.
+    (``kernel_kills``). A 137 that neither vouches for is ``entry_failed``, with a warning in the log
+    when the kernel's count could not be used (``KernelOomKills.blind``), since a kill the engine
+    lost cannot be detected then. Every other non-zero status, 255 included, is ``entry_failed`` and
+    charged: the runtime's own fatal exit (255) and an entry that exits 255 or ``-1`` cannot be told
+    apart once user code could have run, and refunding 255 would let any entry end itself that way.
     ``runtime_unusable`` is only for a runtime that cannot be started at all or whose preflight
     failed (before any user code). A SIGTERM received while it ran is ``time_limit`` or
     ``runtime_error`` (detail ``terminated``). ``environment`` is ``start_container``'s.
@@ -1127,6 +1164,9 @@ def run_container(
             if not engine_says:
                 log.info("run: the engine reported no out-of-memory kill; the kernel counted one")
             return Outcome(code, Failure("out_of_memory", None, "the entry was killed (exit 137)"))
+        if kernel_kills is not None and kernel_kills.blind is not None:
+            # said once for the container, not once for each reading that failed
+            log.warning("run: {}".format(kernel_kills.blind))
     return Outcome(
         code, Failure("runtime_error", "entry_failed", "the entry exited with {}".format(code))
     )
