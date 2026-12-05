@@ -87,7 +87,8 @@ THE CONTAINER BOUNDARY, ENGINE SIDE. Every Apptainer isolation flag has a counte
   carries none. Whether the engine can really enforce them is what ``preflight`` checks: an engine
   on a host without the controllers would otherwise drop a flag with a warning.
 * The container is named and labeled by the launcher, and has no ``--rm``: after the run the
-  launcher reads ``State.OOMKilled`` and then removes it by name. A SIGKILL of the engine client does
+  launcher reads ``State.OOMKilled`` and then removes it by name (the flag is lost for some kills,
+  so the kernel's own count is the second witness: ``run.KernelOomKills``). A SIGKILL of the engine client does
   not stop a container, and neither does a SIGKILL of the launcher; ``rm --force`` and, for the
   second case, a sweep by the ``nemar.job`` label do.
 """
@@ -809,7 +810,9 @@ def ensure_image(
 
 def oom_killed(engine: Engine, name: str, env: Env) -> bool:
     """Whether the engine says the kernel killed the (stopped, not yet removed) container for memory:
-    ``State.OOMKilled``. False when the engine will not say."""
+    ``State.OOMKilled``. False when the engine will not say, and false for some containers the
+    kernel did kill: the engine sets the flag from an event it can miss when the kill ends the
+    container, and then never sets it. True is to be believed; false is not proof."""
     args = ["container", "inspect", "--format", "{{.State.OOMKilled}}", name]
     try:
         status, output = _run(engine, args, env, CONTAINER_INSPECT_SECONDS, capture=True)
