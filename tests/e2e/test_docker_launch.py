@@ -5,6 +5,8 @@ real container started from an image pinned by digest. One probe runs inside the
 writes what it can see to ``/work/outputs/facts.json``; the assertions are made here on the host,
 against that file, never against what the launcher asked for. The memory test starts a second
 container that allocates past its limit and checks it is killed and recorded as ``out_of_memory``.
+The engine's ``State.OOMKilled`` is false for about 2 in 100 of those kills (nemarOrg/nemar-process#168);
+the launcher's second witness, the kernel's own count, is what makes the record the same every time.
 
 The image is pulled once per session, before the launches, by the ``docker_image`` fixture
 (``tests/docker_support.py``): a registry that refuses an anonymous pull (a quota per source address,
@@ -257,6 +259,32 @@ def test_a_container_that_outgrows_its_memory_limit_is_killed_and_recorded(tmp_p
         result = launch.result
         assert result is not None
         assert result["failure_code"] == "out_of_memory"
+        assert result["entry_exit_code"] == 137
+        assert containers_left() == ""
+    finally:
+        rig.close()
+
+
+def test_an_entry_that_exits_137_by_itself_is_not_out_of_memory(tmp_path, docker_image):
+    # the other direction of the memory test above: no kernel kill, so neither the engine's flag
+    # nor the kernel's count vouches for the 137, though a kill ended the container before this one
+    rig = Rig(tmp_path, "docker")
+    try:
+        bundle = rig.set_bundle(make_bundle({"quit.py": "raise SystemExit(137)\n"}))
+        spec = image_spec(rig, docker_image, runtime="python", entry="quit.py", bundle=bundle)
+        launch = rig.launch(
+            spec,
+            NEMAR_CONTAINER_RUNTIME=ENGINE,
+            NEMAR_CPUS="1",
+            NEMAR_MEMORY_MB="256",
+            NEMAR_ALLOWED_REGISTRIES=docker_image.registry,
+            NEMAR_RUNNER_LABEL=RUNNER_LABEL,
+        )
+        assert launch.exit == 13, launch.log + launch.stderr
+        result = launch.result
+        assert result is not None
+        assert result["failure_code"] == "runtime_error"
+        assert result["detail"] == "entry_failed"
         assert result["entry_exit_code"] == 137
         assert containers_left() == ""
     finally:
