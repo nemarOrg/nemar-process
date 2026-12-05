@@ -47,6 +47,7 @@ def test_the_script_is_at_the_root_and_executable_and_the_member_list_is_the_lau
             "lib/nemar_launch/checkpoints.py",
             "lib/nemar_launch/codes.py",
             "lib/nemar_launch/derivative_input.py",
+            "lib/nemar_launch/entry_tail.py",
             "lib/nemar_launch/fence.py",
             "lib/nemar_launch/include.py",
             "lib/nemar_launch/local.py",

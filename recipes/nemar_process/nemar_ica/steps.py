@@ -19,16 +19,22 @@ from __future__ import annotations
 from typing import Any
 
 RECIPE_ID = "nemar-ica"
-RECIPE_VERSION = "1.0.0-b3"
+RECIPE_VERSION = "1.0.0-b4"
 
-# The floor nemar-ica starts from: ``nemar-floor`` at this version, with the floor's own values, either
-# replayed from that version's stored decisions (``--floor-decisions``, ``floor_source.py``) or run in the
-# job. A stored floor of another version is refused (``floor_version_refused``), and ``floor_plan_hash`` in
-# each record is the floor's part of the plan hashed under this name and version, which is the stored
-# floor's own plan hash. A move of the floor's version is a move of nemar-ica's
-# (``tests/recipes/test_nemar_ica.py`` holds the two equal).
+# The floor nemar-ica starts from: ``nemar-floor`` with the floor's own values, either run in the job (at
+# ``FLOOR_VERSION``, the floor's current version) or replayed from a stored floor's decisions
+# (``--floor-decisions``, ``floor_source.py``) of a version in ``FLOOR_VERSIONS_ACCEPTED``. A stored floor
+# of any other version is refused (``floor_version_refused``). ``floor_plan_hash`` in each record is the
+# floor's part of the plan hashed under the floor's name and the version of the floor it came from (the
+# stored floor's, or ``FLOOR_VERSION`` in the job), which is that floor's own plan hash.
 FLOOR_RECIPE_ID = "nemar-floor"
-FLOOR_VERSION = "1.0.0-b3"
+FLOOR_VERSION = "1.0.0-b4"
+# The stored floor versions nemar-ica replays, written out (an exact set, never a pattern): versions whose
+# steps, decisions, plan and decisions file are the same. 1.0.0-b4 changed only the Zarr dataset record's
+# input block (the input digest of version 3, nemarOrg/nemar-process#162), so the floor products stored
+# at 1.0.0-b3 stay usable. A floor version that changes a decision is added here only if nemar-ica's
+# version moves with it; ``tests/recipes/test_nemar_ica.py`` holds the set to contain ``FLOOR_VERSION``.
+FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b3", "1.0.0-b4"})
 
 STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 

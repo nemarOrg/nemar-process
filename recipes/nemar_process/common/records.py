@@ -53,6 +53,9 @@ TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 RECORD_BYTES_LIMIT = 262_144
 RECORD_BYTES_BUDGET = 200_000
 REPORT_RECORDS_CAP = 200
+# The most plan variants the dataset record lists in ``plan_hashes``: the most frequent first (ties by
+# hash), the rest counted in ``plan_hashes_truncated``, so the record does not grow with the recordings.
+PLAN_HASHES_CAP = 200
 
 # The most bytes of one recording's record (4 MiB). nemar-cli reads a recording's record at most this far
 # (``QUALITY_RECORD_MAX_BYTES`` in its ``shared/contract/quality-route.ts``, the same 4 MiB as one view
@@ -740,6 +743,7 @@ def build_dataset_record(
         "records_truncated": len(problems) - len(listed),
     }
     cells = [_row_cells(recipe, row) for row in rows]
+    kept_hashes = sorted(hashes.items(), key=lambda item: (-item[1], item[0]))[:PLAN_HASHES_CAP]
     process, tag = provenance() if built_by is None else built_by
     nemar: dict[str, Any] = {
         "profile": "dataset",
@@ -754,7 +758,8 @@ def build_dataset_record(
         "image": {"digest": identity.image_digest, "tag": tag},
         "seeds": context.seeds,
         "counts": counts,
-        "plan_hashes": dict(sorted(hashes.items())),
+        "plan_hashes": dict(sorted(kept_hashes)),
+        "plan_hashes_truncated": len(hashes) - len(kept_hashes),
         "ignored_datatypes": dict(ignored_datatypes),
         "report": report,
         "recordings_table": {
@@ -786,6 +791,19 @@ def build_dataset_record(
     return record
 
 
+class DatasetRecordTooLarge(ValueError):
+    """The dataset record is over ``RECORD_BYTES_LIMIT`` with no row of the table in it: what the
+    recipe adds to ``extensions.nemar`` (``Recipe.dataset_extras``) is too large by itself. The Zarr
+    input's per-store lists once did this past about 350 stores (nemarOrg/nemar-process#163); they now
+    live in ``desc-<label>_inputstores.json``, so no extra grows with the stores, and this refusal is
+    the guard for one that would. The command ends with exit 1 and the line
+    ``internal_error: DatasetRecordTooLarge <bytes> <limit>``, and writes no dataset record."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__("{} {}".format(size, RECORD_BYTES_LIMIT))
+        self.size = size
+
+
 def size_of(record: Mapping[str, Any]) -> int:
     """The bytes of a record as the writer writes it (``files.json_text``, UTF-8)."""
     return len(files.json_text(record).encode("utf-8"))
@@ -811,4 +829,4 @@ def _fit(record: dict[str, Any], cells: list[list[Any]]) -> None:
         else:
             high = middle
     if with_rows(low) > RECORD_BYTES_LIMIT:
-        raise ValueError("the dataset record is over its size limit even with no rows")
+        raise DatasetRecordTooLarge(size_of(record))

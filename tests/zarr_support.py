@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import http.client
 import json
+import socket
 import sys
 import threading
 from collections.abc import Mapping
@@ -277,7 +278,8 @@ def index_bytes(document: dict) -> bytes:
 
 def default_policy(host: str, path: str) -> tuple[str, str | None]:
     """What NEMAR's hosts do: a Zarr host answers the index itself and redirects every other read
-    to the data host of its own pair, which serves it."""
+    to the data host of its own pair, which serves it. Another policy may also answer ``("status",
+    "<code>")`` (that status, no body) or ``("reset", None)`` (the connection closed unanswered)."""
     if host in PAIRS and not path.endswith("/index.json"):
         return "redirect", "https://{}{}".format(PAIRS[host], path)
     if host in PAIRS or host in PAIRS.values():
@@ -300,6 +302,16 @@ class Handler(BaseHTTPRequestHandler):
         )
         type(self).hosts.append(host)
         action, location = type(self).owner.policy(host, self.path)
+        if action == "reset":  # the connection ends with no answer, as a dropped one does
+            self.close_connection = True
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        if action == "status":  # an answer of that status and no body
+            self.send_response(int(str(location)))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if action == "redirect":
             self.send_response(302)
             self.send_header("Location", str(location))
@@ -628,3 +640,29 @@ def routing(served, monkeypatch, no_fence):
     stand_in = StandIn(served.port)
     monkeypatch.setattr(zarr_input, "fetch_https", stand_in.fetch)
     return stand_in
+
+
+def input_stores(out: Path, label: str) -> dict:
+    """The dataset's per-store lists, from ``desc-<label>_inputstores.json`` beside the record, after
+    checking that the record names those bytes (``stores_file``) and that they are the canonical text."""
+    from nemar_process.common import determinism
+
+    record = json.loads((out / "desc-{}_signalJourney.json".format(label)).read_text())
+    data = (out / "desc-{}_inputstores.json".format(label)).read_bytes()
+    named = record["extensions"]["nemar"]["input"]["stores_file"]
+    assert named == {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+    document = json.loads(data)
+    assert determinism.jcs(document).encode("utf-8") == data
+    return document
+
+
+def dataset_input(out: Path, label: str) -> dict:
+    """The record's input block with the per-store lists of its file beside it: what a reader of the
+    product has, in one mapping (``reader_locations`` included)."""
+    record = json.loads((out / "desc-{}_signalJourney.json".format(label)).read_text())
+    return {**record["extensions"]["nemar"]["input"], **input_stores(out, label)}
+
+
+def source_input(source) -> dict:
+    """The same for a source that has not written a product: its record block and its lists."""
+    return {**source.dataset_extras()["input"], **source.stores_document()}

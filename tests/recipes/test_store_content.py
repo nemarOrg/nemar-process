@@ -619,10 +619,13 @@ def test_the_rows_of_a_record_sort_by_code_point_too():
 
 # ---- the locations digest: nemar.store-locations.v1 -------------------------------------------
 
-# the commit of nemar-cli `dev` whose `shared/contract/derivatives-vectors.json` is the fixture below
-VECTORS_COMMIT = "ed9cfefa756213ce92146aadaa4c5b7507dc23cb"
+# the commit of nemar-cli whose `shared/contract/derivatives-vectors.json` is the fixture below: the head of
+# the branch `feat/recipes-b4` (nemarOrg/nemar-cli#2866, stacked on #2864, which added the version 3
+# vectors at d80736f4; the file is the same bytes at both), to be moved to #2866's merge commit on `dev`
+# once it lands (the file there must be these bytes)
+VECTORS_COMMIT = "8d55fcac76eccd10c1007a1f53ff99986dcf43dd"
 VECTORS = Path(__file__).resolve().parent.parent / "fixtures" / "derivatives-vectors.json"
-VECTORS_SHA256 = "f1c98048efecc998bdb79439040f9a47eaa108f7297fc7065648c83252d1f25d"
+VECTORS_SHA256 = "eaba4bed23f0bfedb17d4467e18d946a76866fa09b6c1e52a77facfdacde239d"
 HUGE = "an integer too large for binary64"
 # what stands for each refused locations vector: the reader (eegprep-lean refuses the attribute), this
 # module (the group or the text has no digest), or neither because the vector is about the platform's
@@ -708,7 +711,7 @@ def production_locations(labels, attributes) -> tuple[str, str]:
 
 
 def test_the_vectors_are_the_platforms_file_at_its_merge_commit_and_were_never_edited():
-    # `git hash-object` of the file in nemar-cli at VECTORS_COMMIT is 0783ae69ec9a590cd849382cc02c5fdd31e0f72b
+    # `git hash-object` of the file in nemar-cli at VECTORS_COMMIT is 0ee9a96444a55dc0585b69cbe2fd3860a3b981dc
     assert hashlib.sha256(VECTORS.read_bytes()).hexdigest() == VECTORS_SHA256
     assert vectors()["format"] == "nemar.derivative-vectors.v1"
     assert len(VECTORS_COMMIT) == 40
@@ -1254,3 +1257,208 @@ def test_a_row_without_locations_is_refused_as_a_row_of_version_2_and_not_of_ver
 def test_every_refusal_of_version_1_holds_in_version_2_too(rows):
     with pytest.raises(z.Undigestable):
         z.input_digest_v2(rows)
+
+
+# ---- the input digest of version 3: nemar.input-digest.v3 ------------------------------------
+#
+# The platform's vectors (`input_digest_v3`, `refused.input_digest_v3`, nemarOrg/nemar-cli#2861), and
+# the definition written out here as well: one line per store in scope, a version 2 line for a store read
+# in full and `path TAB group TAB unread TAB code LF` for one that was not, all sorted together by path in
+# code point order, under the header line `nemar.input-digest.v3`.
+
+
+@pytest.mark.parametrize(
+    "vector", vectors()["input_digest_v3"], ids=[v["name"] for v in vectors()["input_digest_v3"]]
+)
+def test_every_input_digest_v3_vector_gives_the_platforms_digest(vector):
+    read, unread_rows = vector["read"], vector["unread"]
+    assert z.input_digest_v3(read, unread_rows) == vector["digest"]
+    assert z.input_digest_v3(read[::-1], unread_rows[::-1]) == vector["digest"]
+    # and written out from the definition alone: both kinds of line, sorted together by code point
+    lines = {
+        r["path"]: "{path}\t{group}\t{content_sha256}\t{locations}\n".format(**r) for r in read
+    }
+    for r in unread_rows:
+        lines[r["path"]] = "{path}\t{group}\tunread\t{code}\n".format(**r)
+    text = "nemar.input-digest.v3\n" + "".join(lines[path] for path in sorted(lines))
+    assert text == vector["text"]
+    assert "sha256:" + sha(text) == vector["digest"]
+
+
+def test_the_platforms_v3_vectors_cover_both_kinds_and_both_orders():
+    names = [v["name"] for v in vectors()["input_digest_v3"]]
+    assert names == [
+        "all read",
+        "one unread among reads",
+        "an unread row before a read row in code point order",
+        "an unread row after a read row in code point order",
+        "all unread",
+        "no rows",
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    vectors()["refused"]["input_digest_v3"],
+    ids=[case["name"] for case in vectors()["refused"]["input_digest_v3"]],
+)
+def test_every_refused_input_digest_v3_vector_is_refused(case):
+    with pytest.raises(z.Undigestable):
+        z.input_digest_v3(case["read"], case["unread"])
+
+
+def test_the_platform_refuses_twenty_v3_cases():
+    assert len(vectors()["refused"]["input_digest_v3"]) == 20
+
+
+UNREAD_PATH = "sub-02/eeg/sub-02_task-rest_eeg.edf"
+
+
+def unread(path: str, group: str, code: str) -> dict[str, str]:
+    return {"path": path, "group": group, "code": code}
+
+
+def v3(lines: list[str]) -> str:
+    return "sha256:" + sha("nemar.input-digest.v3\n" + "".join(lines))
+
+
+def test_the_version_3_digest_of_a_read_store_and_an_unread_one_is_the_definitions():
+    read = [row_v2(*ROW_V2)]
+    missing = [unread(UNREAD_PATH, "eeg", "read_failed")]
+    expected = v3(
+        [
+            "{}\teeg\t{}\t{}\n".format(ROW_V2[0], WITH_METADATA, DECLARED),
+            "{}\teeg\tunread\tread_failed\n".format(UNREAD_PATH),
+        ]
+    )
+    assert z.input_digest_v3(read, missing) == expected
+    assert z.input_digest_v3(read, []) == v3(
+        ["{}\teeg\t{}\t{}\n".format(ROW_V2[0], WITH_METADATA, DECLARED)]
+    )
+    assert z.input_digest_v3([], missing) == v3(
+        ["{}\teeg\tunread\tread_failed\n".format(UNREAD_PATH)]
+    )
+
+
+def test_the_version_3_rows_of_both_kinds_sort_together_by_code_point():
+    """An unread store whose path comes first is the first line, between and after read ones alike,
+    and the order the rows come in is not the order of the text."""
+    read = [
+        row_v2("b/eeg/x_eeg.edf", "eeg", "a" * 64, "none"),
+        row_v2("sub-01/\U0001f600", "eeg", "b" * 64, "1" * 64),
+    ]
+    missing = [
+        unread("a/eeg/x_eeg.edf", "eeg_250hz", "too_large"),
+        unread("sub-01/｡", "eeg", "time_budget"),
+        unread("c/eeg/x_eeg.edf", "eeg", "convert_failed"),
+    ]
+    expected = v3(
+        [
+            "a/eeg/x_eeg.edf\teeg_250hz\tunread\ttoo_large\n",
+            "b/eeg/x_eeg.edf\teeg\t{}\tnone\n".format("a" * 64),
+            "c/eeg/x_eeg.edf\teeg\tunread\tconvert_failed\n",
+            # U+FF61 sorts before U+1F600 by code point, and after it in UTF-16
+            "sub-01/｡\teeg\tunread\ttime_budget\n",
+            "sub-01/\U0001f600\teeg\t{}\t{}\n".format("b" * 64, "1" * 64),
+        ]
+    )
+    assert z.input_digest_v3(read, missing) == expected
+    assert z.input_digest_v3(read[::-1], missing[::-1]) == expected
+
+
+def test_the_version_3_digest_of_no_rows_is_the_digest_of_the_header_alone():
+    assert z.input_digest_v3([], []) == "sha256:" + sha("nemar.input-digest.v3\n")
+    assert z.input_digest_v3([], []) != z.input_digest_v2([])
+
+
+def test_a_version_3_text_is_never_a_version_2_text():
+    read = [row_v2(*ROW_V2)]
+    assert z.input_digest_v3(read, []) != z.input_digest_v2(read)
+
+
+def test_the_version_3_digest_depends_on_each_field_of_an_unread_row():
+    read = [row_v2(*ROW_V2)]
+    base = unread(UNREAD_PATH, "eeg", "read_failed")
+    seen = {z.input_digest_v3(read, [base])}
+    for field, value in (
+        ("path", "sub-03/eeg/sub-03_task-rest_eeg.edf"),
+        ("group", "eeg_250hz"),
+        ("code", "convert_failed"),
+    ):
+        seen.add(z.input_digest_v3(read, [{**base, field: value}]))
+    assert len(seen) == 4
+
+
+def test_the_unread_rows_of_a_record_are_sorted_by_path_with_three_fields():
+    rows = z.unread_rows(
+        {UNREAD_PATH: ("eeg", "read_failed"), "sub-01/eeg/a_eeg.edf": ("eeg", "too_large")}
+    )
+    assert rows == [
+        {"path": "sub-01/eeg/a_eeg.edf", "group": "eeg", "code": "too_large"},
+        {"path": UNREAD_PATH, "group": "eeg", "code": "read_failed"},
+    ]
+    assert list(rows[0]) == ["path", "group", "code"]
+    assert z.unread_rows({}) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["", "a" * 41, "Read_failed", "read-failed", "read failed", "read_failed\n", "é", None, 5],
+    ids=[
+        "empty",
+        "41 characters",
+        "an upper-case letter",
+        "a hyphen",
+        "a space",
+        "a trailing line feed",
+        "a letter outside ASCII",
+        "null",
+        "a number",
+    ],
+)
+def test_an_unread_code_of_another_shape_is_refused(code):
+    with pytest.raises(z.Undigestable):
+        z.input_digest_v3([], [unread(UNREAD_PATH, "eeg", code)])
+
+
+def test_the_codes_of_one_and_of_forty_characters_are_the_bounds():
+    for code in ("a", "a" * 40, "0_9"):
+        assert z.input_digest_v3([], [unread(UNREAD_PATH, "eeg", code)]).startswith("sha256:")
+
+
+@pytest.mark.parametrize(
+    ("read", "missing"),
+    [
+        ([row_v2(UNREAD_PATH, "eeg", "a" * 64, "none")], [unread(UNREAD_PATH, "eeg", "too_large")]),
+        ([], [unread(UNREAD_PATH, "eeg", "too_large"), unread(UNREAD_PATH, "eeg", "read_failed")]),
+        ([], [unread("", "eeg", "read_failed")]),
+        ([], [unread(UNREAD_PATH, "", "read_failed")]),
+        ([], [unread("sub-02/eeg/a\t_eeg.edf", "eeg", "read_failed")]),
+        ([], [unread(UNREAD_PATH, "ee\rg", "read_failed")]),
+        ([], [unread("sub-02/eeg/a\ud800_eeg.edf", "eeg", "read_failed")]),
+        ([], [{"path": UNREAD_PATH, "group": "eeg"}]),
+        ([], [{"path": UNREAD_PATH, "code": "read_failed"}]),
+        ([], [[UNREAD_PATH, "eeg", "read_failed"]]),
+        ([], [None]),
+        ([row_v2(*ROW_V2[:3], "NONE")], []),
+        ([row(*ROW_V2[:3])], []),
+    ],
+    ids=[
+        "a path read and unread",
+        "a path unread twice",
+        "an empty path",
+        "an empty group",
+        "a tab in a path",
+        "a carriage return in a group",
+        "a lone surrogate in a path",
+        "an unread row without a code",
+        "an unread row without a group",
+        "an unread row that is a list",
+        "an unread row that is none",
+        "a read row whose locations is neither shape",
+        "a read row without locations",
+    ],
+)
+def test_every_refusal_of_version_3_is_refused(read, missing):
+    with pytest.raises(z.Undigestable):
+        z.input_digest_v3(read, missing)

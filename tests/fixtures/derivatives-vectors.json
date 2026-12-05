@@ -1,7 +1,9 @@
 {
   "format": "nemar.derivative-vectors.v1",
   "note": "Test vectors for the derivative store contract (ADR 0123), byte-exact and language-neutral: Python and TypeScript must both reproduce every one. Computed from the definition with Python struct, hashlib and NumPy, and again with Bun node:crypto, all equal; computed, not measured on any NEMAR data. Never change a vector to make code pass: the maintainer decides whether the vector or the code is wrong. The key fields are full-string matches, so a Python consumer must use re.fullmatch (its $ also matches before a trailing line feed). In `refused`, the JSON string NaN stands for a NaN number, which JSON cannot hold.",
+  "note_serving_index": "The derivative_key vectors named bids archive, no serving index and bids archive, a serving index, and the refused derivative_key vectors on the serving index (owner ruling of 2026-11-25, nemar-cli #2341): a recipe that reads the serving copy's index on the archive input is keyed under nemar.derivative-key.v2 (ADR 0140): the header nemar.derivative-key.v2, the eight lines of version 1, and a ninth, serving_index and none or sha256: and the 64 hexadecimal digits of the index file. Every other key is version 1, unchanged. Computed with Python hashlib and again with Bun, both equal.",
   "note_locations": "Vectors store_locations and input_digest_v2 (ADR 0123, amendment 2026-11-16), added to the version 1 vectors above, which are unchanged. Computed from the definition with Python json, struct, hashlib and math, and again with Bun, all equal; computed, not measured on any NEMAR data. Read this file with JSON.parse or json.loads, never through an object literal: __proto__ is an own key in the vector named inherited names, and the integer in the vector named an integer too large for binary64 has 400 digits (JSON.parse reads it as Infinity, Python as an int). In each vector the text is exactly what is hashed (the digest of an input digest vector is sha256: and the SHA-256 of its text), and a vector with also_equal_to has the digest of the vector it names. A vector with also_with lists variants that a reader applies as a shallow merge over the case (a variant's labels or attributes replace the case's) and that give the same text. In refused, the field of an input_digest_v2 entry is the DerivativeContractError field.",
+  "note_unread": "Vectors input_digest_v3 and refused input_digest_v3 (ADR 0123, amendment 2026-12-04), added to the vectors above, which are unchanged. nemar.input-digest.v3 is sha256: and the SHA-256 of the text: the line nemar.input-digest.v3, then one line per store in scope, read and unread together, sorted by path in code point order: a store read in full is version 2's row, path TAB group TAB content_sha256 TAB locations; a store not read is path TAB group TAB unread TAB code, unread the literal word and code a full match of [a-z0-9_]{1,40}. Each vector gives the read rows and the unread rows apart, as a record's stores_content and stores_unread_rows; the text is exactly what is hashed. In refused, the field of an input_digest_v3 entry is the DerivativeContractError field. Computed with Bun and again with Python hashlib and json, both equal; computed, not measured on any NEMAR data.",
   "store_content": [
     {
       "name": "labeled with a unit",
@@ -229,6 +231,74 @@
       "digest": "sha256:154bc9af30cf8c8fc5580b37df6a1489aba210833c3fb9b5cef6fbf9dc1ee04c"
     }
   ],
+  "input_digest_v3": [
+    {
+      "name": "all read",
+      "note": "Version 2's vector named one store, every store read: the same row under the version 3 header, so a different digest.",
+      "read": [
+        {"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "cd750c5311b0bb17c8b9221f87fa26fafa40be117a684f6389671b4526fc76b5"}
+      ],
+      "unread": [],
+      "text": "nemar.input-digest.v3\nsub-01/eeg/sub-01_task-rest_eeg.edf\teeg\t0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd\tcd750c5311b0bb17c8b9221f87fa26fafa40be117a684f6389671b4526fc76b5\n",
+      "digest": "sha256:f60514a8f81f5bd90ecbe16686266867f9e85804f41a1b7dd9846880375dafd0"
+    },
+    {
+      "name": "one unread among reads",
+      "note": "Three stores in scope, the middle one not read (read_failed); stored with the unread row last.",
+      "read": [
+        {"path": "sub-03/eeg/sub-03_task-rest_eeg.edf", "group": "eeg", "content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "locations": "none"},
+        {"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "locations": "cd750c5311b0bb17c8b9221f87fa26fafa40be117a684f6389671b4526fc76b5"}
+      ],
+      "unread": [
+        {"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read_failed"}
+      ],
+      "text": "nemar.input-digest.v3\nsub-01/eeg/sub-01_task-rest_eeg.edf\teeg\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tcd750c5311b0bb17c8b9221f87fa26fafa40be117a684f6389671b4526fc76b5\nsub-02/eeg/sub-02_task-rest_eeg.edf\teeg\tunread\tread_failed\nsub-03/eeg/sub-03_task-rest_eeg.edf\teeg\tbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tnone\n",
+      "digest": "sha256:3affaf5b19325a54feb02f7b1d018e0c197cd494415efe014ef5c4182b68509c"
+    },
+    {
+      "name": "an unread row before a read row in code point order",
+      "note": "U+FF61 sorts before U+1F600 by code point (UTF-16 order would put U+1F600 first): the unread store's row comes first.",
+      "read": [
+        {"path": "sub-01/\ud83d\ude00", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}
+      ],
+      "unread": [
+        {"path": "sub-01/\uff61", "group": "eeg", "code": "convert_failed"}
+      ],
+      "text": "nemar.input-digest.v3\nsub-01/\uff61\teeg\tunread\tconvert_failed\nsub-01/\ud83d\ude00\teeg\t0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd\tnone\n",
+      "digest": "sha256:757cdb82be97640e7635de1d67d0edd83526a7f7737821ff1b906403475dea9d"
+    },
+    {
+      "name": "an unread row after a read row in code point order",
+      "note": "The same two paths with the kinds swapped: the read store's row comes first.",
+      "read": [
+        {"path": "sub-01/\uff61", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}
+      ],
+      "unread": [
+        {"path": "sub-01/\ud83d\ude00", "group": "eeg", "code": "convert_failed"}
+      ],
+      "text": "nemar.input-digest.v3\nsub-01/\uff61\teeg\t0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd\tnone\nsub-01/\ud83d\ude00\teeg\tunread\tconvert_failed\n",
+      "digest": "sha256:aaf13687b681f107a0db33e547ae05da0216d42210d8fc6652e1bc63471e3fe3"
+    },
+    {
+      "name": "all unread",
+      "note": "No store read: a digest exists, and the keying check, not the definition, refuses a run with no read row.",
+      "read": [],
+      "unread": [
+        {"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read_failed"},
+        {"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "ieeg", "code": "convert_failed"}
+      ],
+      "text": "nemar.input-digest.v3\nsub-01/eeg/sub-01_task-rest_eeg.edf\tieeg\tunread\tconvert_failed\nsub-02/eeg/sub-02_task-rest_eeg.edf\teeg\tunread\tread_failed\n",
+      "digest": "sha256:55d889486c5acf7d82e3f0799c9401bea72efb9f8fd70d04d189b94feba7b38c"
+    },
+    {
+      "name": "no rows",
+      "note": "No store in scope: the header line alone.",
+      "read": [],
+      "unread": [],
+      "text": "nemar.input-digest.v3\n",
+      "digest": "sha256:eae66e8d348048c0cd7836e3895866ad36b45405ab22c2a021f08ef0bb4b6dc0"
+    }
+  ],
   "derivative_key": [
     {
       "name": "zarr serving",
@@ -259,6 +329,38 @@
       },
       "text": "nemar.derivative-key.v1\ndataset xx099999\nversion v1.0.0\nrecipe nemar-floor\nrecipe_version 1.0.0\nengine eegprep@0.5.0\ninput bids\nprofile archive\ninput_digest git:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
       "key": "da56eaa8eb746589c8bd6cb98114ceb5555db6d14a1092707869526d9aba15e1"
+    },
+    {
+      "name": "bids archive, no serving index",
+      "fields": {
+        "dataset": "xx099999",
+        "version": "v1.0.0",
+        "recipe": "nemar-ica",
+        "recipe_version": "1.0.0-b2",
+        "engine": "eegprep@0.5.0",
+        "input": "bids",
+        "profile": "archive",
+        "input_digest": "git:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "serving_index": "none"
+      },
+      "text": "nemar.derivative-key.v2\ndataset xx099999\nversion v1.0.0\nrecipe nemar-ica\nrecipe_version 1.0.0-b2\nengine eegprep@0.5.0\ninput bids\nprofile archive\ninput_digest git:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nserving_index none\n",
+      "key": "3f787ebb9a84af285e1414f053929e5450efabdf3164b19200a1b077c96e929c"
+    },
+    {
+      "name": "bids archive, a serving index",
+      "fields": {
+        "dataset": "xx099999",
+        "version": "v1.0.0",
+        "recipe": "nemar-ica",
+        "recipe_version": "1.0.0-b2",
+        "engine": "eegprep@0.5.0",
+        "input": "bids",
+        "profile": "archive",
+        "input_digest": "git:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "serving_index": "sha256:fb030cb42dbf97a3e76f3bd890991c95e703fd5a42198b9d0d7adda0e6efcf0c"
+      },
+      "text": "nemar.derivative-key.v2\ndataset xx099999\nversion v1.0.0\nrecipe nemar-ica\nrecipe_version 1.0.0-b2\nengine eegprep@0.5.0\ninput bids\nprofile archive\ninput_digest git:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nserving_index sha256:fb030cb42dbf97a3e76f3bd890991c95e703fd5a42198b9d0d7adda0e6efcf0c\n",
+      "key": "df1ac023be51ab73b837310521ed26b3ff3a995bf9d70f1451f1f17b4d5c10ed"
     }
   ],
   "refused": {
@@ -356,6 +458,128 @@
         "rows": [["sub-01/eeg/sub-01_task-rest_eeg.edf", "eeg", "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "none"]]
       }
     ],
+    "input_digest_v3": [
+      {
+        "name": "a path both read and unread",
+        "field": "path",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "code": "read_failed"}]
+      },
+      {
+        "name": "one path in two unread rows",
+        "field": "path",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read_failed"}, {"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "convert_failed"}]
+      },
+      {
+        "name": "an empty code",
+        "field": "code",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": ""}]
+      },
+      {
+        "name": "a code with a capital letter",
+        "field": "code",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "Read_failed"}]
+      },
+      {
+        "name": "a code with a hyphen",
+        "field": "code",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read-failed"}]
+      },
+      {
+        "name": "a code of 41 characters",
+        "field": "code",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+      },
+      {
+        "name": "a code ending in a line feed",
+        "field": "code",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read_failed\n"}]
+      },
+      {
+        "name": "a code missing",
+        "field": "code",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg"}]
+      },
+      {
+        "name": "a code that is not text",
+        "field": "code",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": 7}]
+      },
+      {
+        "name": "an unread path holding a tab",
+        "field": "path",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg\tx.edf", "group": "eeg", "code": "read_failed"}]
+      },
+      {
+        "name": "an unread path holding a lone surrogate",
+        "field": "path",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/\ud800.edf", "group": "eeg", "code": "read_failed"}]
+      },
+      {
+        "name": "an empty unread path",
+        "field": "path",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "", "group": "eeg", "code": "read_failed"}]
+      },
+      {
+        "name": "an empty unread group",
+        "field": "group",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "", "code": "read_failed"}]
+      },
+      {
+        "name": "an unread group holding a line feed",
+        "field": "group",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "ee\ng", "code": "read_failed"}]
+      },
+      {
+        "name": "an unread row that is a list",
+        "field": "stores_unread_rows",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": [["sub-02/eeg/sub-02_task-rest_eeg.edf", "eeg", "read_failed"]]
+      },
+      {
+        "name": "unread rows that are not a list",
+        "field": "stores_unread_rows",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "none"}],
+        "unread": {}
+      },
+      {
+        "name": "read rows that are not a list",
+        "field": "stores_content",
+        "read": null,
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read_failed"}]
+      },
+      {
+        "name": "a read row that is a list",
+        "field": "stores_content",
+        "read": [["sub-01/eeg/sub-01_task-rest_eeg.edf", "eeg", "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "none"]],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read_failed"}]
+      },
+      {
+        "name": "a read row whose content_sha256 is the unread mark",
+        "field": "content_sha256",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "unread", "locations": "none"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read_failed"}]
+      },
+      {
+        "name": "a read row with locations NONE",
+        "field": "locations",
+        "read": [{"path": "sub-01/eeg/sub-01_task-rest_eeg.edf", "group": "eeg", "content_sha256": "0c268ca3444e5c884afb5475ae13b6bc3170869776b2e4b0118205f2f08f84cd", "locations": "NONE"}],
+        "unread": [{"path": "sub-02/eeg/sub-02_task-rest_eeg.edf", "group": "eeg", "code": "read_failed"}]
+      }
+    ],
     "derivative_key": [
       {
         "name": "a trailing line feed in version",
@@ -368,6 +592,34 @@
           "input": "zarr",
           "profile": "serving",
           "input_digest": "sha256:bea77ea8a233ae2507f192e48548af37b8acf01c8abb0e65143ac3178e44bc0b"
+        }
+      },
+      {
+        "name": "a serving index on the zarr input",
+        "fields": {
+          "dataset": "xx099999",
+          "version": "v1.0.0",
+          "recipe": "nemar-ica",
+          "recipe_version": "1.0.0-b2",
+          "engine": "eegprep@0.5.0",
+          "input": "zarr",
+          "profile": "serving",
+          "input_digest": "sha256:bea77ea8a233ae2507f192e48548af37b8acf01c8abb0e65143ac3178e44bc0b",
+          "serving_index": "none"
+        }
+      },
+      {
+        "name": "a serving index in upper case",
+        "fields": {
+          "dataset": "xx099999",
+          "version": "v1.0.0",
+          "recipe": "nemar-ica",
+          "recipe_version": "1.0.0-b2",
+          "engine": "eegprep@0.5.0",
+          "input": "bids",
+          "profile": "archive",
+          "input_digest": "git:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "serving_index": "sha256:FBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFBFB"
         }
       }
     ]

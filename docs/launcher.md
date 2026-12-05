@@ -504,6 +504,21 @@ exec --containall --cleanenv --no-home --no-mount bind-paths --pwd /work
 The entry's standard output and error go to Tapis's `tapisjob.out`; the launcher's own log goes to `launcher/launcher.log` and to standard error.
 `tapisjob.out` is user output: NEMAR must never parse it.
 
+**The end of the entry's standard error is kept in `launcher.log`** (`nemar_launch/entry_tail.py`, nemarOrg/nemar-process#132).
+The entry's standard error reaches the launcher through a pipe; a thread copies every byte to a duplicate of the launcher's own standard error as it comes (so `tapisjob.out` still has it, and a runner, which discards the launcher's standard error, loses nothing it had) and keeps the last 4,096 bytes.
+The entry's standard error is therefore a pipe, not a terminal, on every path, `nemar-launch-local` included: a program that colors or buffers its output by whether standard error is a terminal (`isatty`) behaves as it does under a scheduler, which is accepted.
+When the entry exits non-zero, the launcher logs `run: the last N lines of the entry's standard error follow` (`run: the last line of the entry's standard error follows` for one, with ` (what came before was cut)` when the entry wrote more than the tail) and then each line as `entry stderr| <line>`, or `run: the entry wrote nothing to its standard error`; a successful entry's standard error is not logged.
+So a recipe's refusal (`the Zarr serving copy was refused: ...`, `internal_error: ...`) is in the job's own records on the runner and the Tapis path alike.
+It is in `launcher.log` and not in `result.json`, whose shape is nemar-cli's (the closed `result` of the launch specification schema, `docs/contracts.md`): a field added here would be refused there.
+The bytes come from the container and are not trusted, so the tail is bounded and sanitized before it is logged:
+at most 20 lines of at most 240 characters each (a longer line is cut to 237 and `...`), from the last 4,096 bytes; a line cut at the front is dropped whole, and when it was the only line (one line longer than the tail) the fixed line `<the last line was longer than the tail and is not logged>` is logged in its place;
+the job token, the encoded launch specification and the lease are replaced with `<redacted>` wherever they occur, before any line is cut;
+an address with a query, a fragment or a user name (the shape of a presigned address) becomes `<address withheld>`, while one without them is kept, as the launcher logs host and path;
+a line that names a credential (`token`, `signature`, `x-amz-`, `authoriz`, `bearer`, `credential`, `password`, `secret`, `NEMAR_LAUNCH_SPEC`, in any case) is replaced whole by `<line withheld>`;
+and every character that is not printable (Python's `str.isprintable`: C0 and C1 controls, tab included, the separators U+2028 and U+2029 that `str.splitlines` breaks at, spaces other than U+0020, format characters such as U+202E, unassigned code points, and the lone surrogates that bytes which are not UTF-8 decode to) is written as a visible escape, `\xNN`, `\uNNNN` or `\UNNNNNNNN` (`\x1b`, `\u2028`, `\udcff`), here and in every message the log writes (`provenance.visible`); an escape holds no line break, so each line is one line with the fixed prefix and the entry cannot forge a line of the launcher's own, and the code point (for a byte that is not UTF-8, the byte: `\udcff` is 0xFF) can be read back.
+The container never receives the token, the specification or a presigned address (`--cleanenv` and the allowlisted environment), so these rules are a second line.
+The pipe changes how the container's process is started (its standard error), not the `apptainer exec` arguments; `tests/launcher/test_entry_stderr.py` fails when the capture, the redaction or the non-zero condition is removed.
+
 Before anything is downloaded, in this order: the runtime and the image (`no_container_runtime`, `image_missing`), the bundle and the entry (`entry_not_found`), the PID namespace check, then the datasets, so a missing entry wastes no download and a staging failure never masks `entry_not_found`.
 
 ## Bundle

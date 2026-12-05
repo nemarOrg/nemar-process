@@ -255,6 +255,7 @@ So Podman's state lives in the account's one rootless store (under the account's
 Seconds are rounded to the nearest whole second and memory up to a whole megabyte.
 Under Docker or Podman the container's processes are the runtime daemon's, not the launcher's children, so `usage_partial` is true and the log has `usage_partial runtime=<runtime>`.
 The completion's `exit_number` is the launcher's exit status (128 plus the signal for a signal death); `launcher_failure_code` and `launcher_detail` are read from `result.json` only when it holds one of the seven codes and a fixed-word detail.
+The runner discards the launcher's standard output and error; why an entry exited is in the launcher's own `launcher.log`, which keeps a bounded, sanitized tail of the entry's standard error when it exits non-zero ([launcher.md](launcher.md#the-container)).
 
 ## The claim
 

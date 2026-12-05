@@ -540,6 +540,14 @@ def finalize(
     rows = table.read_rows(table_path, recipe.columns)
     size, digest = files.size_and_sha256(table_path)
     table_info = {"location": table_path.name, "sha256": digest, "size": size}
+    if context.source is not None:
+        # every store in scope has a row: a store the run did not read takes its code from it; the
+        # per-store lists go to their own file, which the record names by digest
+        context.source.settle(rows)
+        files.write_text(
+            out / naming.dataset_path(label, zarr_input.STORES_SUFFIX, "json"),
+            context.source.stores_text(),
+        )
     extras = recipe.dataset_extras(context)
     written = write_dataset_documents(recipe, out, rows, context, table_info)
     if written:
@@ -1873,6 +1881,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "internal_error: DatasetDocumentRefused {} {}".format(error.location, error.word),
             file=sys.stderr,
         )
+        return EXIT_INTERNAL
+    except records.DatasetRecordTooLarge as error:
+        # two numbers: the record's bytes with no row in it, and the limit (no path, no value)
+        print("internal_error: DatasetRecordTooLarge {}".format(error), file=sys.stderr)
         return EXIT_INTERNAL
     except Exception as error:  # noqa: BLE001  the last boundary: the class name, never a traceback
         print("internal_error: {}".format(type(error).__name__), file=sys.stderr)

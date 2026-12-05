@@ -29,6 +29,7 @@ Code = Literal[
     "all_channels_flagged",
     "too_large",
     "read_failed",
+    "read_unavailable",
     "convert_failed",
     "ica_ineligible",
     "ica_degenerate",
@@ -51,6 +52,10 @@ ALL_CHANNELS_FLAGGED: Final = "all_channels_flagged"
 TOO_LARGE: Final = "too_large"
 # A recipe that reads a remote source (the Zarr serving copy): a recording whose read failed.
 READ_FAILED: Final = "read_failed"
+# ... and one whose read failed only because the host did not answer: a request ran out of its retries
+# on a timeout, a dropped connection or a 429 or 5xx, or the transport's circuit breaker refused it. It
+# may succeed later, so the platform treats it as transient.
+READ_UNAVAILABLE: Final = "read_unavailable"
 # ... and one whose read succeeded but could not be turned into the EEG dictionary the floor takes.
 CONVERT_FAILED: Final = "convert_failed"
 # The decomposition recipe's: a recording too short or of too low a rank is skipped, not failed,

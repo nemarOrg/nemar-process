@@ -29,7 +29,12 @@ needs around it:
   is the digest of a dataset's stores by path, group, content and locations
   (``nemar.input-digest.v2``), so a derivative can be keyed on what was read and not on the index
   file, whose bytes change when any one store of the dataset is converted again, and on everything
-  the recipe was handed, positions included.
+  the recipe was handed, positions included. ``input_digest_v3`` adds a row for each store in scope
+  that was not read, with its group and its failure code (``nemar.input-digest.v3``), so that a run
+  that could not read one store still names its whole input, and is what a dataset record states.
+* a request that fails for a reason that can pass (a timeout, a reset connection, an answer of 429 or
+  5xx) is tried again after a bounded backoff (``RETRY_DELAYS_S``) before the store is called
+  ``read_failed``, so only a store that cannot be read is listed as unread.
 
 ``eegprep_lean`` and ``eegprep`` are imported where they are used, so this module (and the tests of
 the attestation) import without them.
@@ -40,12 +45,16 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import http.client
 import json
 import math
 import posixpath
 import re
+import socket
+import ssl
 import struct
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -56,11 +65,12 @@ from urllib.parse import urljoin
 
 import numpy as np
 
-from nemar_process.common import io, naming, qc, versions, zarr_hosts
+from nemar_process.common import determinism, io, naming, qc, versions, zarr_hosts
 from nemar_process.common.errors import (
     CONVERT_FAILED,
     OUT_OF_MEMORY,
     READ_FAILED,
+    READ_UNAVAILABLE,
     TOO_LARGE,
     RecordingError,
     RecordingSkipped,
@@ -87,6 +97,25 @@ MAX_INDEX_BYTES = 64 * 1024**2
 MAX_OBJECT_BYTES = 256 * 1024**2
 MAX_CONCURRENT_READS = 8
 TIMEOUT_S = 60.0
+# A request that fails for a reason that can pass (``transient``) is tried again after each of these
+# waits in turn, so at most ``1 + len(RETRY_DELAYS_S)`` times and for at most their sum in waits; the
+# last failure is then the request's. A ``Retry-After`` header is not read: the waits are fixed.
+RETRY_DELAYS_S = (1.0, 2.0, 4.0)
+# The answers that can pass: too many requests, and any server error.
+RETRY_STATUSES = frozenset({429, *range(500, 600)})
+# The circuit breaker of a transport, per host. After ``BREAKER_AFTER`` requests in a row that ran out of
+# their retries, the breaker opens: one request at a time is the probe, made once with no retry, at most
+# every ``BREAKER_PROBE_S`` seconds, and every other request to that host waits (holding no slot) for
+# the next probe or the probe's answer instead of being made. An answer that is not a status of
+# ``RETRY_STATUSES`` closes the breaker and the waiting requests go on; a 429 or 5xx, a failure that
+# can pass or any other exception leaves it open. So a short outage delays the run's reads and loses
+# none of them. Only once the breaker has been open for ``BREAKER_OUTAGE_S`` seconds in a row does a
+# request that is not the probe fail at once (``ReadUnavailable``, so ``read_unavailable``), and a
+# host that is down costs ``BREAKER_AFTER`` full rounds of retries, one attempt per probe interval and
+# then nothing, never ``1 + len(RETRY_DELAYS_S)`` timeouts per request for every store of the run.
+BREAKER_AFTER = 3
+BREAKER_PROBE_S = 30.0
+BREAKER_OUTAGE_S = 15 * 60.0
 # The most an index may declare for a store: more channels or samples than any recording has.
 MAX_DECLARED_CHANNELS = 100_000
 MAX_DECLARED_SAMPLES = 10**11
@@ -282,6 +311,40 @@ def fetch_https(url: str, headers: Mapping[str, str], timeout: float, limit: int
 Fetch = Callable[[str, Mapping[str, str], float, int], Reply]
 
 
+def transient(error: BaseException) -> bool:
+    """Whether a request that raised ``error`` may succeed when it is made again: a timeout, a
+    connection refused, reset or closed before an answer, or an answer cut short, also when urllib
+    wrapped it in a ``URLError``; a TLS connection closed before its close was agreed
+    (``SSLEOFError``, ``SSLZeroReturnError``); and a lookup that failed for now (``EAI_AGAIN``).
+    Anything else (a certificate, a name that does not resolve, a reply longer than its limit, a
+    redirect the allowlist refuses, and the network fence's refusal, ``zarr_hosts.NetworkRefused``) is
+    the request's answer."""
+    if isinstance(error, urllib.error.URLError) and not isinstance(error, urllib.error.HTTPError):
+        reason = error.reason
+        if not isinstance(reason, BaseException):
+            return False
+        error = reason
+    if isinstance(error, zarr_hosts.NetworkRefused):  # the fence's refusal is the run's rule
+        return False
+    if isinstance(error, socket.gaierror):  # a lookup that may pass, and no other
+        return error.errno == socket.EAI_AGAIN
+    return isinstance(
+        error,
+        (
+            TimeoutError,
+            ConnectionError,
+            http.client.IncompleteRead,
+            ssl.SSLEOFError,
+            ssl.SSLZeroReturnError,
+        ),
+    )
+
+
+class ReadUnavailable(OSError):
+    """A request the transport's circuit breaker refused without making it: the host's breaker had
+    been open for ``BREAKER_OUTAGE_S``."""
+
+
 def read_cap(start: int | None, end: int | None, limit: int | None) -> int:
     """The most bytes a read may return: its explicit limit, else as many as its range is long (a
     suffix range ``-n`` is ``n``), else ``MAX_OBJECT_BYTES`` for a read with no closed range."""
@@ -307,7 +370,8 @@ class GuardedTransport:
     its range, or than ``MAX_OBJECT_BYTES`` when it has none, is refused, and at most
     ``max_reads`` requests are in flight at once (``MAX_CONCURRENT_READS`` for a run of one recording
     at a time; a worker of a run of W recordings at once takes ``reads_per_worker(W)``, so that the
-    run's total stays at ``MAX_CONCURRENT_READS``).
+    run's total stays at ``MAX_CONCURRENT_READS``). A request that fails for a reason that can pass
+    is made again after a bounded backoff (``_fetch_retrying``); each attempt is counted.
     """
 
     def __init__(
@@ -330,6 +394,15 @@ class GuardedTransport:
         self._lock = threading.Lock()
         self.max_reads = max_reads
         self._slots = threading.BoundedSemaphore(max_reads)
+        # requests that ended unavailable (retries ran out, or the breaker refused them): a store
+        # whose read failed while this grew is ``read_unavailable`` and not ``read_failed``
+        self.unavailable = 0
+        # the circuit breaker's state, under its own condition (requests wait on it for a probe)
+        self._breaker = threading.Condition()
+        self._failing: dict[str, int] = {}  # each host's unavailable requests in a row
+        self._opened: dict[str, float] = {}  # each host whose breaker is open: when it opened
+        self._next_probe: dict[str, float] = {}  # ... and when its next probe may be made
+        self._probing: set[str] = set()  # ... and whether a probe is in flight
 
     def _count_request(self, host: str) -> None:
         with self._lock:
@@ -371,10 +444,7 @@ class GuardedTransport:
             host = zarr_hosts.https_host(current, allowed)
             if host is None:
                 raise TransportError("request refused: not an allowed https host", url=current)
-            self._count_request(host)
-            fetch = self._fetch if self._fetch is not None else fetch_https
-            with self._slots:
-                reply = fetch(current, headers, TIMEOUT_S, cap)
+            reply = self._fetch_retrying(current, host, headers, cap)
             if 300 <= reply.status < 400:
                 if hops:
                     raise TransportError(
@@ -398,6 +468,100 @@ class GuardedTransport:
                 )
             self._count_bytes(len(reply.body))
             return Response(status=reply.status, body=reply.body)
+
+    def _fetch_retrying(self, url: str, host: str, headers: Mapping[str, str], cap: int) -> Reply:
+        """One request to ``url``, made again after each wait of ``RETRY_DELAYS_S`` while it fails
+        for a reason that can pass (``transient``, or a status in ``RETRY_STATUSES``); the last
+        failure is returned or raised as it came, and counted ``unavailable``. Every attempt is a
+        request to ``host`` in the counts, and a wait holds no slot. While the host's breaker is open
+        the request waits for its turn (``_admit``): it goes on once a probe has closed the breaker,
+        or it is the probe, made once; a probe that fails waits for its next turn in the same way, so
+        a request fails during an outage only once the breaker has been open ``BREAKER_OUTAGE_S``."""
+        fetch = self._fetch if self._fetch is not None else fetch_https
+        while True:
+            delays, probe = self._admit(host)
+            waits = iter(delays)
+            try:
+                while True:
+                    self._count_request(host)
+                    try:
+                        with self._slots:
+                            reply = fetch(url, headers, TIMEOUT_S, cap)
+                    except Exception as error:
+                        if not transient(error):
+                            raise
+                        wait = next(waits, None)
+                        if wait is None:
+                            if probe and self._outage_left(host):
+                                break  # the probe failed: wait for the next turn
+                            self._gave_up(host)
+                            raise
+                        time.sleep(wait)
+                        continue
+                    if reply.status in RETRY_STATUSES:
+                        wait = next(waits, None)
+                        if wait is not None:
+                            time.sleep(wait)
+                            continue
+                        if probe and self._outage_left(host):
+                            break
+                        self._gave_up(host)
+                        return reply
+                    self._answered(host)
+                    return reply
+            finally:
+                if probe:  # whatever the probe met, the next one may be made in its time
+                    with self._breaker:
+                        self._probing.discard(host)
+                        self._breaker.notify_all()
+
+    def _outage_left(self, host: str) -> bool:
+        """Whether the host's breaker is open and has not yet been open ``BREAKER_OUTAGE_S``."""
+        with self._breaker:
+            opened = self._opened.get(host)
+            return opened is not None and time.monotonic() - opened < BREAKER_OUTAGE_S
+
+    def _admit(self, host: str) -> tuple[tuple[float, ...], bool]:
+        """A request's turn at ``host``: ``(RETRY_DELAYS_S, False)`` while its breaker is closed;
+        while it is open, ``((), True)`` for the one request that makes a due probe, and for the
+        others a wait (no slot held) until the breaker closes, which then admits them as closed, or
+        until the next probe is due. ``ReadUnavailable`` once the breaker has been open for
+        ``BREAKER_OUTAGE_S`` and the request is not the probe."""
+        with self._breaker:
+            while True:
+                if host not in self._opened:
+                    return tuple(RETRY_DELAYS_S), False
+                now = time.monotonic()
+                due = self._next_probe[host]
+                if host not in self._probing and now >= due:
+                    self._probing.add(host)
+                    self._next_probe[host] = now + BREAKER_PROBE_S
+                    return (), True
+                given_up = self._opened[host] + BREAKER_OUTAGE_S
+                if now >= given_up:
+                    self.unavailable += 1
+                    raise ReadUnavailable("the host's circuit breaker has been open too long")
+                until = given_up if host in self._probing else min(due, given_up)
+                self._breaker.wait(timeout=max(until - now, 0.0))
+
+    def _answered(self, host: str) -> None:
+        """The host answered: its breaker closes, and the requests that wait for it go on."""
+        with self._breaker:
+            self._failing.pop(host, None)
+            if self._opened.pop(host, None) is not None:
+                self._next_probe.pop(host, None)
+                self._breaker.notify_all()
+
+    def _gave_up(self, host: str) -> None:
+        """A request ran out of its retries (or was the probe, and failed): counted unavailable, and
+        the ``BREAKER_AFTER``-th in a row opens the host's breaker."""
+        with self._breaker:
+            self.unavailable += 1
+            self._failing[host] = self._failing.get(host, 0) + 1
+            if self._failing[host] >= BREAKER_AFTER and host not in self._opened:
+                now = time.monotonic()
+                self._opened[host] = now
+                self._next_probe[host] = now + BREAKER_PROBE_S
 
 
 class _Held:
@@ -510,6 +674,12 @@ def validate_document(document: Any) -> None:
 STORE_CONTENT_FORMAT = "nemar.store-content.v1"
 STORE_LOCATIONS_FORMAT = "nemar.store-locations.v1"
 INPUT_DIGEST_V2_FORMAT = "nemar.input-digest.v2"
+INPUT_DIGEST_V3_FORMAT = "nemar.input-digest.v3"
+# The suffix of the file of a dataset's per-store lists (``desc-<label>_inputstores.json``).
+STORES_SUFFIX = "inputstores"
+# The third piece of a version 3 row for a store in scope that was not read, and its code's shape.
+UNREAD = "unread"
+UNREAD_CODE = re.compile(r"[a-z0-9_]{1,40}")
 # The `locations` of a version 2 row when a recipe by design hands eegprep no positions from the store.
 # It never means that the store has none (that is a digest, of a text with every position alone), and
 # no recipe of this repository writes it: both Zarr recipes hand positions through ``to_eeg``.
@@ -868,6 +1038,57 @@ def input_digest_v2(rows: Iterable[Mapping[str, str]]) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def unread_rows(unread: Mapping[str, tuple[str, str]]) -> list[dict[str, str]]:
+    """The rows of a dataset record's ``stores_unread_rows``: ``{"path", "group", "code"}`` for each
+    store in scope that was not read, sorted by path in code point order. ``unread`` maps a path to
+    the group the run would have read and the recording's failure code."""
+    return [
+        {"path": path, "group": unread[path][0], "code": unread[path][1]} for path in sorted(unread)
+    ]
+
+
+def _unread_fields(row: Any) -> tuple[Any, Any, Any]:
+    if not isinstance(row, Mapping):
+        raise Undigestable("a row is not an object")
+    try:
+        return row["path"], row["group"], row["code"]
+    except KeyError as error:
+        raise Undigestable("a row has no {}".format(error.args[0])) from error
+
+
+def input_digest_v3(read: Sequence[Mapping[str, str]], unread: Sequence[Mapping[str, str]]) -> str:
+    """``nemar.input-digest.v3``: ``sha256:`` and the SHA-256 of the line ``nemar.input-digest.v3``
+    and then one line per store in scope, all sorted together by path in code point order: a store
+    read in full is the version 2 line ``path TAB group TAB content_sha256 TAB locations LF`` (a row
+    of ``read``, a ``stores_content`` row), and a store that was not read is
+    ``path TAB group TAB unread TAB code LF`` (a row of ``unread``, ``{"path", "group", "code"}``,
+    a ``stores_unread_rows`` row), ``unread`` being that word and ``code`` the recording's failure
+    code, which matches ``^[a-z0-9_]{1,40}$``.
+
+    Every refusal of ``input_digest_v2`` holds for the rows of ``read``; an unread row is refused
+    when it is not an object, lacks a path, a group or a code, has an empty path or group or one with
+    a tab, line feed, carriage return or lone surrogate, or a code of another shape; and a path that
+    is in both lists, or twice in one, is refused (``Undigestable``). No rows at all is the digest of
+    the header alone, not refused here. Either list that is not a list (or a tuple) is refused.
+    """
+    for name, rows in (("read", read), ("unread", unread)):
+        if not isinstance(rows, (list, tuple)):
+            raise Undigestable("the {} rows are not a list".format(name))
+    lines = [
+        (fields[0], "{}\t{}\t{}\t{}\n".format(*fields)) for fields in _checked_rows(read, True)
+    ]
+    for raw_path, raw_group, code in (_unread_fields(row) for row in unread):
+        path, group = _row_text("path", raw_path), _row_text("group", raw_group)
+        if not isinstance(code, str) or not UNREAD_CODE.fullmatch(code):
+            raise Undigestable("a code is not 1 to 40 lower-case letters, digits or underscores")
+        lines.append((path, "{}\t{}\t{}\t{}\n".format(path, group, UNREAD, code)))
+    paths = [path for path, _ in lines]
+    if len(set(paths)) != len(paths):
+        raise Undigestable("a path is repeated")
+    text = INPUT_DIGEST_V3_FORMAT + "\n" + "".join(line for _, line in sorted(lines))
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 # ---- the source -------------------------------------------------------------------------------
 
 
@@ -958,6 +1179,9 @@ class ZarrSource:
         # what each store read in full was, by content and by the positions it was handed (a store
         # with none is in ``stores_unread``)
         self.contents: dict[str, StoreContent] = {}
+        # the failure code of each store in scope that was not read in full: from its load when the
+        # load failed (``load``), else from its row in the run's table (``settle``)
+        self.failures: dict[str, str] = {}
         # what eegprep-lean says it did with each store's positions (``etc["nemar"]["locations"]``,
         # copied as written), or None for a store that declares none, for each recording it turned
         # into a dictionary
@@ -1111,11 +1335,22 @@ class ZarrSource:
     # -- the reads
 
     def load(self, path: str) -> io.Loaded:
+        """Read one whole recording (``_load``); a store that was not read in full keeps the code it
+        failed with, for its unread row (``failures``)."""
+        try:
+            return self._load(path)
+        except RecordingError as error:
+            if path not in self.contents:
+                self.failures[path] = error.code
+            raise
+
+    def _load(self, path: str) -> io.Loaded:
         """Read one whole recording (level 0, physical units) as a loaded EEGLAB dictionary.
 
         A store whose read would pass ``max_bytes`` is skipped as ``too_large`` before any signal
-        is requested. A failure of the read itself is ``read_failed`` and a failure of turning what
-        was read into a dictionary (the unit, ``eeg_checkset``, the checks of the loader) is
+        is requested. A failure of the read itself is ``read_failed`` (``read_unavailable`` when a
+        request of it ran out of retries or met an open breaker) and a failure of turning what was
+        read into a dictionary (the unit, ``eeg_checkset``, the checks of the loader) is
         ``convert_failed``, each with a class name or a fixed word; running out of memory in either
         is ``out_of_memory``. The unit is passed through as the serving copy states it.
 
@@ -1144,6 +1379,7 @@ class ZarrSource:
                 raise RecordingSkipped(TOO_LARGE, "load", "max_bytes")
         before = self.transport.bytes_read
         before_hosts = dict(self.transport.requests_by_host)
+        unavailable = self.transport.unavailable
         try:
             try:
                 window = load_recording(
@@ -1157,7 +1393,10 @@ class ZarrSource:
             except MemoryError as error:
                 raise RecordingError(OUT_OF_MEMORY, "load", type(error).__name__) from error
             except Exception as error:
-                raise RecordingError(READ_FAILED, "load", type(error).__name__) from error
+                # a read during which a request ran out of retries (or met an open breaker) may
+                # succeed later; any other failed read is the store's own
+                code = READ_UNAVAILABLE if self.transport.unavailable > unavailable else READ_FAILED
+                raise RecordingError(code, "load", type(error).__name__) from error
         finally:
             self.store_bytes[path] = self.transport.bytes_read - before
             after = self.transport.requests_by_host
@@ -1298,17 +1537,38 @@ class ZarrSource:
             extras["reader_locations"] = copy.deepcopy(self.reader_locations[path])
         return extras
 
-    def dataset_extras(self) -> dict[str, Any]:
-        """What the dataset record adds: every store in scope and every byte read (the index's too),
-        what was read by content, and what the reader did with each store's positions.
+    def settle(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Take the code of every store in scope that was not read and has none yet from its row of
+        the run's table: a store the run never loaded (the time budget left it out, its products
+        could not be named) or whose worker ended before it reported. A code the load recorded is
+        kept."""
+        scope = set(self.scope)
+        for row in rows:
+            path = row["path"]
+            if path in scope and path not in self.contents and path not in self.failures:
+                self.failures[path] = row["code"]
 
-        ``stores_content`` has a row for every store in scope whose group was read in full (sorted
-        by path), each of four fields (``path``, ``group``, ``content_sha256`` and ``locations``, the
-        locations digest of the positions the store handed eegprep: no row says ``none``, because
-        both Zarr recipes hand positions through ``to_eeg``), ``input_digest`` is
-        ``nemar.input-digest.v2`` of exactly those rows (the field keeps its name), and
-        ``stores_unread`` lists the stores in scope that have no digest (never read, or not
-        digestable), so that a record that names its whole input says so with an empty list.
+    def unread_group(self, path: str) -> str:
+        """The channel group the run reads from a store, from the index: its one EEG group (the first
+        in index order when it has several, which the read refuses to choose between)."""
+        store = self.index.store(path)
+        return next(group.name for group in store.groups if group.modality.upper() == EEG)
+
+    def stores_document(self) -> dict[str, Any]:
+        """The dataset's per-store lists, the content of ``desc-<label>_inputstores.json``
+        (``STORES_SUFFIX``), which the dataset record names by digest (``dataset_extras``) so that the
+        record does not grow with the number of stores.
+
+        ``stores`` is every store in scope, in index order. ``stores_content`` has a row for every
+        store in scope whose group was read in full (sorted by path), each of four fields (``path``,
+        ``group``, ``content_sha256`` and ``locations``, the locations digest of the positions the
+        store handed eegprep: no row says ``none``, because both Zarr recipes hand positions through
+        ``to_eeg``); ``stores_unread`` lists the stores in scope that have no digest (never read, or
+        not digestable), so that a dataset that names its whole input says so with an empty list, and
+        ``stores_unread_rows`` gives each of them as ``{"path", "group", "code"}`` (the group the run
+        would have read, from the index, and the recording's failure code). A store in scope with
+        neither a digest nor a code is refused (``Undigestable``): a run gives every store a row, and
+        ``settle`` takes its code from there.
 
         ``reader_locations`` maps the path of every store this source turned into a dictionary (read,
         and every later step of the load returned) to eegprep-lean's record of its positions,
@@ -1316,16 +1576,51 @@ class ZarrSource:
         in code point order. It is the one place that keeps the reader's ``reason`` for a recording that
         writes no record of its own (nemar-ica's ``iclabel_no_locations`` fails before it writes one).
         """
-        fields = self.input_fields(self.scope, self.transport.bytes_read, self.transport.contacted)
         rows = content_rows(self.contents)
-        fields["stores_content"] = rows
-        fields["input_digest"] = input_digest_v2(rows)
-        fields["stores_unread"] = sorted(path for path in self.scope if path not in self.contents)
-        locations = {
-            path: copy.deepcopy(self.reader_locations[path])
-            for path in sorted(self.reader_locations)
+        unread = {}
+        for path in self.scope:
+            if path in self.contents:
+                continue
+            if path not in self.failures:
+                raise Undigestable("a store in scope has neither a digest nor a code")
+            unread[path] = (self.unread_group(path), self.failures[path])
+        missing = unread_rows(unread)
+        return {
+            "stores": list(self.scope),
+            "stores_content": rows,
+            "stores_unread": [row["path"] for row in missing],
+            "stores_unread_rows": missing,
+            "reader_locations": {
+                path: copy.deepcopy(self.reader_locations[path])
+                for path in sorted(self.reader_locations)
+            },
         }
-        return {"input": fields, "reader": reader_string(), "reader_locations": locations}
+
+    def stores_text(self) -> str:
+        """``stores_document`` as the file holds it: RFC 8785 canonical JSON (``determinism.jcs``),
+        written as its UTF-8 bytes with nothing added, so the same run writes the same bytes."""
+        return determinism.jcs(self.stores_document())
+
+    def dataset_extras(self) -> dict[str, Any]:
+        """What the dataset record adds: where the data came from and every byte read (the index's
+        too), the input digest, and the per-store lists' file by digest.
+
+        ``input_digest`` is ``nemar.input-digest.v3`` of the file's ``stores_content`` and
+        ``stores_unread_rows`` (the field keeps its name), whether or not anything is unread, and
+        ``input_digest_scheme`` names it. ``stores_file`` is the SHA-256 (64 lower-case hexadecimal
+        digits) and the size in bytes of ``desc-<label>_inputstores.json`` (``stores_text``), which
+        ``cli.finalize`` writes beside the record; the record holds no list that grows with the stores.
+        """
+        document = self.stores_document()
+        data = determinism.jcs(document).encode("utf-8")
+        fields = self.input_fields(self.scope, self.transport.bytes_read, self.transport.contacted)
+        del fields["stores"]  # in the file, with the other per-store lists
+        fields["input_digest"] = input_digest_v3(
+            document["stores_content"], document["stores_unread_rows"]
+        )
+        fields["input_digest_scheme"] = INPUT_DIGEST_V3_FORMAT
+        fields["stores_file"] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        return {"input": fields, "reader": reader_string()}
 
     # -- a run of several recordings at once
 
@@ -1371,8 +1666,9 @@ class ZarrSource:
 
     def report(self, path: str, since: tuple[int, int, dict[str, int]]) -> dict[str, Any]:
         """What a worker's source read for the recording at ``path`` since ``since`` (``mark``): its
-        store's bytes and hosts, its content and locations digests, the reader's record of its
-        positions, and the transport's counts, which the run's source takes in (``take``)."""
+        store's bytes and hosts, its content and locations digests or the code it failed with, the
+        reader's record of its positions, and the transport's counts, which the run's source takes
+        in (``take``)."""
         bytes_read, requests, by_host = since
         transport = self.transport
         return {
@@ -1380,6 +1676,7 @@ class ZarrSource:
             "store_bytes": self.store_bytes.get(path),
             "store_hosts": None if path not in self.store_hosts else list(self.store_hosts[path]),
             "content": None if path not in self.contents else tuple(self.contents[path]),
+            "failure": self.failures.get(path),
             "reader_locations": (
                 path in self.reader_locations,
                 copy.deepcopy(self.reader_locations.get(path)),
@@ -1395,8 +1692,9 @@ class ZarrSource:
 
     def take(self, read: Mapping[str, Any]) -> None:
         """Take what a worker read for one recording (``report``) into this source, so that the
-        dataset record states every byte and host and computes ``input_digest_v2`` over every store
-        in path order, as a run of one recording at a time does."""
+        dataset record states every byte and host and computes ``input_digest_v3`` over every store
+        in path order, with the code of each store the worker could not read, as a run of one
+        recording at a time does."""
         path = read["path"]
         if read["store_bytes"] is not None:
             self.store_bytes[path] = int(read["store_bytes"])
@@ -1404,6 +1702,8 @@ class ZarrSource:
             self.store_hosts[path] = sorted(read["store_hosts"])
         if read["content"] is not None:
             self.contents[path] = StoreContent(*read["content"])
+        if read["failure"] is not None:
+            self.failures[path] = str(read["failure"])
         has_locations, locations = read["reader_locations"]
         if has_locations:
             self.reader_locations[path] = copy.deepcopy(locations)
