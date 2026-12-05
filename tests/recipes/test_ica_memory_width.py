@@ -264,6 +264,13 @@ def test_the_stored_floor_narrows_the_plan():
     assert (four.width, four.memory_width, four.worker_mib) == (4, 4, 2508 + 89)
 
 
+def test_a_stored_floor_of_unknown_size_runs_one_at_a_time_and_is_not_refused():
+    plan = auto(CANARY_FIVE, stored_bytes=None)
+    assert (plan.width, plan.gpu_width, plan.memory_width, plan.worker_mib) == (1, 5, None, None)
+    assert plan.allocator_limit_mb is None
+    assert auto(CANARY_FIVE, memory=1, stored_bytes=None).width == 1  # not refused at any memory
+
+
 def test_the_run_facts_keep_their_seven_keys():
     facts = auto(CANARY_FIVE).facts()
     assert list(facts) == [

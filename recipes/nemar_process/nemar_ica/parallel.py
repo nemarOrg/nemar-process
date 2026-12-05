@@ -43,7 +43,7 @@ width is the smallest of the GPU rule above, the number of recordings, and the l
 
 ``H`` is rounded up and ``M_job`` and the width down, so every rounding is toward fewer fits. A job
 whose limit cannot be read (no control group sets one) runs one recording at a time, and so does a
-run with a recording whose size is not known; neither is refused. When the limit and every size are
+run with a recording, or a stored floor, whose size is not known; none of them is refused. When the limit and every size are
 known and not even one fit is held, the run is refused before anything is fit
 (``RunRefused(REFUSAL)``: ``run_refused: job_memory_short``, exit 2), never left to the kernel's
 out-of-memory kill. The bound does not model a fit moved to the CPU, whose working arrays (at most
@@ -230,18 +230,18 @@ def plan_for(
     *,
     memory_mib: int | None = None,
     input_kind: str = "bids",
-    stored_bytes: int = 0,
+    stored_bytes: int | None = 0,
 ) -> Plan:
     """The run's plan from what was asked, the device, the job's GPU memory ``M`` (None: not known)
     and each recording's (channels, samples); and, for ``auto`` on the GPU, the job's memory limit
     ``memory_mib`` (None: no limit could be read), the input (``bids`` or ``zarr``) and the size of
-    the stored floor's file.
+    the stored floor's file (zero without one, None when its size is not known).
 
     On the CPU ``auto`` is one and a number is taken as asked. On the GPU a number is taken as
     asked, and ``auto`` is the smaller of the GPU rule (``width_for``; one when the GPU's memory is
     not known) and the memory bound (``host_width`` for the largest recording the input will load;
-    not applied when it will load none). ``auto`` is one when a recording's size or the job's
-    memory limit is not known, and nothing is refused then. When both are known and the memory
+    not applied when it will load none). ``auto`` is one when a recording's size, the job's
+    memory limit or the stored floor's size is not known, and nothing is refused then. When both are known and the memory
     holds not even one fit, the run is refused (``JobMemoryShort``, a ``RunRefused``). Either way
     the width is at most ``count``, the recordings the run will run (at least one), so that a run
     of fewer recordings than the width gives each fit the larger share and states the width it ran
@@ -264,11 +264,11 @@ def plan_for(
         most_loaded = floor_parallel.largest(input_kind)
         sizes = (channels * samples for channels, samples in known)
         loaded = [size for size in sizes if size <= most_loaded]
-        if r is not None and loaded:
+        if r is not None and loaded and stored_bytes is not None:
             worker = host_mib(max(loaded), stored_bytes)
             if memory_mib is not None:
                 fits = host_width(memory_mib, max(loaded), stored_bytes)
-        if r is None or memory_mib is None:
+        if r is None or memory_mib is None or stored_bytes is None:
             chosen = 1  # a size or the job's limit is not known: one at a time, never refused
         elif fits is None:
             chosen = gpu or 1  # the input will load no recording: nothing to hold
@@ -338,10 +338,12 @@ def width(options: Mapping[str, Any], environ: Mapping[str, str], recordings: Se
     if on_gpu or requested != AUTO:
         found = [dimensions(recording) for recording in recordings]
     memory = None
-    stored = 0
+    stored: int | None = 0
     if on_gpu and requested == AUTO:
         memory = width_rules.job_memory_mib()
-        stored = getattr(options.get(FLOOR_DECISIONS.name), "size", None) or 0
+        floor = options.get(FLOOR_DECISIONS.name)
+        if floor is not None:
+            stored = floor.size  # None for a file that could not be read: the run is one at a time
     zarr = bool(recordings) and not isinstance(recordings[0], io.Recording)
     try:
         plan = plan_for(
