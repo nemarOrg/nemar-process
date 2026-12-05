@@ -619,11 +619,10 @@ def test_the_rows_of_a_record_sort_by_code_point_too():
 
 # ---- the locations digest: nemar.store-locations.v1 -------------------------------------------
 
-# the commit of nemar-cli whose `shared/contract/derivatives-vectors.json` is the fixture below: the head of
-# the branch `feat/recipes-b4` (nemarOrg/nemar-cli#2866, stacked on #2864, which added the version 3
-# vectors at d80736f4; the file is the same bytes at both), to be moved to #2866's merge commit on `dev`
-# once it lands (the file there must be these bytes)
-VECTORS_COMMIT = "8d55fcac76eccd10c1007a1f53ff99986dcf43dd"
+# the commit of nemar-cli whose `shared/contract/derivatives-vectors.json` is the fixture below: the merge
+# commit of nemarOrg/nemar-cli#2866 on `dev` (stacked on #2864, which added the version 3 vectors at
+# d80736f4; the file is the same bytes at both)
+VECTORS_COMMIT = "5a93b1aebd90b452f382a90777282a634a97e0b0"
 VECTORS = Path(__file__).resolve().parent.parent / "fixtures" / "derivatives-vectors.json"
 VECTORS_SHA256 = "eaba4bed23f0bfedb17d4467e18d946a76866fa09b6c1e52a77facfdacde239d"
 HUGE = "an integer too large for binary64"
