@@ -345,13 +345,17 @@ def test_another_exit_status_with_no_count_to_read_says_nothing_of_it(tmp_path, 
     assert UNREAD not in log
 
 
-def test_the_engine_says_no_and_the_readings_stopped_long_before_the_end(
-    tmp_path, vmstat, monkeypatch
-):
-    # the window shortened, the code the same: one reading a second, so each is over two windows old
-    monkeypatch.setattr(run, "OOM_WINDOW_SECONDS", 0.2)
-    script = "sleep 0.7; " + bump_then(vmstat, 4, KILLED)
-    outcome, log = ended(tmp_path, script, lambda: False, kills_of(vmstat))
+def test_the_engine_says_no_and_the_readings_stopped_long_before_the_end(tmp_path, vmstat):
+    # no real time in it: each look at this clock is over two windows after the last, so whatever
+    # readings the run takes, and however many, the newest is too old when the container has ended
+    clock = Clock()
+
+    def stalled() -> float:
+        clock.now += 2 * run.OOM_WINDOW_SECONDS + 0.5
+        return clock.now
+
+    script = bump_then(vmstat, 4, KILLED)
+    outcome, log = ended(tmp_path, script, lambda: False, kills_of(vmstat, stalled))
     assert kind(outcome) == ENTRY_FAILED
     assert log.count(STALE) == 1
     assert SECOND_WITNESS not in log
