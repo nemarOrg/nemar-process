@@ -43,8 +43,9 @@ width is the smallest of the GPU rule above, the number of recordings, and the l
 
 ``H`` is rounded up and ``M_job`` and the width down, so every rounding is toward fewer fits. A job
 whose limit cannot be read (no control group sets one) runs one recording at a time, and so does a
-run with a recording, or a stored floor, whose size is not known; none of them is refused. When the limit and every size are
-known and not even one fit is held, the run is refused before anything is fit
+run with a recording, or a stored floor, whose size is not known; none of them is refused. When
+the limit and every size are known and not even one fit is held, the run is refused before
+anything is fit
 (``RunRefused(REFUSAL)``: ``run_refused: job_memory_short``, exit 2), never left to the kernel's
 out-of-memory kill. The bound does not model a fit moved to the CPU, whose working arrays (at most
 ``R``) are then on the host: the margin holds that at the sizes measured so far.
@@ -241,8 +242,9 @@ def plan_for(
     asked, and ``auto`` is the smaller of the GPU rule (``width_for``; one when the GPU's memory is
     not known) and the memory bound (``host_width`` for the largest recording the input will load;
     not applied when it will load none). ``auto`` is one when a recording's size, the job's
-    memory limit or the stored floor's size is not known, and nothing is refused then. When both are known and the memory
-    holds not even one fit, the run is refused (``JobMemoryShort``, a ``RunRefused``). Either way
+    memory limit or the stored floor's size is not known, and nothing is refused then. When all
+    are known and the memory holds not even one fit, the run is refused (``JobMemoryShort``, a
+    ``RunRefused``). Either way
     the width is at most ``count``, the recordings the run will run (at least one), so that a run
     of fewer recordings than the width gives each fit the larger share and states the width it ran
     at. The allocator limit is stated when the run splits the GPU between fits and its memory is
