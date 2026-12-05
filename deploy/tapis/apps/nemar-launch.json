@@ -59,7 +59,7 @@
   },
   "tags": ["nemar", "launcher"],
   "notes": {
-    "launcher_sha256": "3b073100fe082587ec5d5a8321c5d2deb06bb505ef383ee5255a3f5ff83d7c37",
+    "launcher_sha256": "026bd520fe656cf88169814d42aff758bcf1ec960717d9ca4c649b87860e7020",
     "source": "https://github.com/nemarOrg/nemar-process"
   }
 }
