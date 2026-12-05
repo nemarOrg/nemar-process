@@ -35,10 +35,11 @@ width is the smallest of the GPU rule above, the number of recordings, and the l
   the floor's steps on the whole recording; ``HOST_BASE_MIB``, the part of a worker that does not
   grow with the recording (the interpreter, eegprep, torch with its CUDA libraries, the labeling
   runtime), is measured on a 24 GiB GPU workstation, 2026-12-05: the smallest whole value at which
-  ``H`` is at least 1.10 times the peak of every run measured there (six peaks, the ``memory.peak``
-  of the job's control group: five fits, one at a time, on recordings of 3,852,750 to 77,040,000
-  channel-samples, and one load of 86,087,500 channel-samples that ended before any fit; nothing
-  larger has been measured). The bound counts every worker at one fit's whole peak on purpose:
+  ``H``, before rounding up, is at least 1.10 times the peak of every run measured there (six
+  peaks, the ``memory.peak`` of the job's control group: five fits, one at a time, on recordings
+  of 3,852,750 to 77,040,000 channel-samples, and one load of 86,087,500 channel-samples that
+  ended before any fit; nothing larger has been measured). The bound counts every worker at one
+  fit's whole peak on purpose:
   five fits at once peaked at 8503 MiB where it counts 14,306, and one measurement does not show
   how much of that difference is held once per job;
 * ``P = PARENT_MIB + S`` is the command's own process, which holds the table and the index and never
@@ -91,9 +92,10 @@ BYTES_PER_VALUE = 8
 # What a job leaves of the GPU's memory when the launcher passed no cap.
 GPU_RESERVE_MIB = 1024
 # One worker's peak on the host: the part that does not grow with the recording (measured on a
-# 24 GiB GPU workstation, 2026-12-05: the smallest whole value at which H is at least 1.10 times
-# every peak measured there), and the bytes per channel-sample of the largest recording the run will load (the floor's figure:
-# a worker runs the floor's steps on the whole recording), under MARGIN.
+# 24 GiB GPU workstation, 2026-12-05: the smallest whole value at which H, before rounding up, is
+# at least 1.10 times every peak measured there), and the bytes per channel-sample of the largest
+# recording the run will load (the floor's figure: a worker runs the floor's steps on the whole
+# recording), under MARGIN.
 HOST_BASE_MIB = 1521
 HOST_BYTES_PER_CHANNEL_SAMPLE = 88
 # The command's own process while the workers run (the floor's figure).
