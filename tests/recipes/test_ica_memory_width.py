@@ -189,6 +189,20 @@ def test_a_job_whose_memory_holds_not_one_fit_is_refused_by_its_word():
         auto(CANARY_FIVE, cap=None, memory=2763)
 
 
+def test_the_largest_recording_sizes_the_memory_wherever_it_is_listed():
+    # the canary's longest recording listed last: one worker is still sized by it (2508 MiB, where
+    # the shorter recording alone would be 2005), and the refusal is at the same mebibyte
+    assert parallel.host_mib(33 * 116_750) == 2005
+    last = [(33, 116_750), (33, 262_250)]
+    plan = auto(last, memory=2764)
+    assert (plan.worker_mib, plan.memory_width, plan.width) == (2508, 1, 1)
+    with pytest.raises(parallel.JobMemoryShort) as short:
+        auto(last, memory=2763)
+    assert short.value.plan.worker_mib == 2508
+    # and in the middle
+    assert auto([(33, 116_750), (33, 262_250), (33, 143_000)], memory=2764).worker_mib == 2508
+
+
 def test_a_limit_not_known_runs_one_at_a_time_and_is_not_refused():
     plan = auto(CANARY_FIVE, memory=None)
     assert (plan.width, plan.gpu_width, plan.memory_width) == (1, 5, None)
