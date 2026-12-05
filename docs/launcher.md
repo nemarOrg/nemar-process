@@ -245,8 +245,11 @@ For Podman that `info` carries the prevention, made in a private temporary direc
   A SIGKILL of the launcher itself can leave a rootful container running, outside the job's own control group, until something removes it; the label is how.
   On Linux the kernel sends the engine's client a SIGTERM at that moment, which the client passes on, so only a container whose entry does not stop on SIGTERM stays (nothing follows the SIGTERM with a SIGKILL).
   The runner's start sweep removes containers by both labels (a container of its own, `nemar.runner`, whose job, `nemar.job`, is no longer running), so one runner never removes another's containers on a shared daemon.
-- An exit status of 137 is `out_of_memory` only when `OOMKilled` is true.
-  When the engine says it is not (a SIGKILL of the entry's own, an operator), it is the ordinary `runtime_error` with detail `entry_failed`, the entry's exit code recorded as 137.
+- An exit status of 137 is `out_of_memory` when `OOMKilled` is true, or when the kernel's own count of out-of-memory kills (`oom_kill` in `/proc/vmstat`) rose as the container ended.
+  The engine's flag alone is not enough: for a container whose only process the kernel kills, the engine sometimes never sets it (measured under Docker 29 on control groups version 2: about 2 in 100 such kills end with `OOMKilled` false, an exit code of 137 and no `oom` event, and the flag does not change later).
+  The launcher reads the count before the container starts and about once a second while it runs, and once more when the container has exited: a rise in the last 10 seconds of the run (or since the start, for a shorter run) counts, and the log then says `run: the engine reported no out-of-memory kill; the kernel counted one`.
+  The count is the whole host's, so a kill of another process in those seconds counts too; it is read only for an exit status of 137, and it never moves where the engine's daemon runs under another kernel than the launcher, which leaves the engine's flag as the only witness there.
+  When neither says so (a SIGKILL of the entry's own, an operator), it is the ordinary `runtime_error` with detail `entry_failed`, the entry's exit code recorded as 137.
   The container's `--oom-score-adj=1000` makes it the kernel's first choice when the host runs out of memory.
 - `CUDA_VISIBLE_DEVICES` is not passed: the engine numbers the GPUs it hands over from zero, so the scheduler's value would name the wrong ones.
   A job with no GPUs gets `NVIDIA_VISIBLE_DEVICES=void`, so a GPU runtime configured as the default on the host hands over none.
