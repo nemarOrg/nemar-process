@@ -110,8 +110,9 @@ VMSTAT = "/proc/vmstat"
 # container of about 35 GB; no larger one was measured, and a kill the engine lost for one that
 # takes longer to end is `entry_failed`, as every such kill was before the count was read. The
 # window is this narrow because the count is the whole host's: on a shared host another process's
-# kill inside it makes a job's own non-memory 137 read as `out_of_memory`. With a reading every
-# OOM_SAMPLE_SECONDS the baseline is between one window and one window plus that spacing old.
+# kill inside it makes a job's own non-memory 137 read as `out_of_memory`. With a reading kept
+# every OOM_SAMPLE_SECONDS, taken on the 0.2 s poll of `run_container`, the baseline is between 3
+# and about 4.2 seconds old.
 OOM_WINDOW_SECONDS = 3.0
 # How far apart the readings kept while the container runs are.
 OOM_SAMPLE_SECONDS = 1.0
