@@ -12,9 +12,10 @@ with the upstream gap it stands for (docs/upstream.md):
 * the samples ASR repaired (``asr_repaired``) are found by comparing its input and its output with
   eegprep's own rule from ``clean_artifacts`` (sccn/eegprep#684: ``clean_asr`` does not return its
   repaired mask);
-* the statistics of the mains line (``mains_spectrum``, ``mains_statistics``) are arithmetic on the
-  whole-recording spectrum of the line-noise engine itself (Zapline-plus's own ``pwelch``, a private
-  module of eegprep), so the floor's test for a line reads the spectrum the engine detects on;
+* the statistics of the mains line (``mains_spectrum``, ``mains_statistics``, ``peak_on_one_window``)
+  are arithmetic on the line-noise engine's own estimator (Zapline-plus's ``pwelch``, a private module
+  of eegprep), with a window that is not floored to whole seconds (the engine floors an eighth of the
+  recording to whole seconds for its own spectrum, so the two spectra are not the same);
 * the share of power a step removed in a band (``reference_spectrum``, ``removed_share``) is arithmetic
   on SciPy's Welch estimate, the one import of ``scipy.signal`` in the recipes package
   (``tests/recipes/test_upstream_first.py`` names it): eegprep has no public spectrum of a chosen
@@ -42,8 +43,9 @@ from eegprep.functions.sigprocfunc.spectopo import compute_spectra
 # sccn/eegprep#539: eegprep's own "has finite coordinates" test, also not documented API.
 from eegprep.plugins.EEG_BIDS.coords import chanloc_has_coords
 
-# The line-noise engine's own whole-recording spectrum (MATLAB's ``pwelch`` with a Hann window, half
-# overlap), a private module of eegprep's Zapline-plus port: the mains statistics are read from it.
+# The line-noise engine's own estimator (MATLAB's ``pwelch`` with a Hann window, half overlap), a
+# private module of eegprep's Zapline-plus port: the mains statistics are read from it, with a window
+# that is not floored to whole seconds.
 from eegprep.plugins.zapline_plus._zapline import pwelch
 
 # Measurement only (the module docstring): the Welch estimate of the collateral measure.
