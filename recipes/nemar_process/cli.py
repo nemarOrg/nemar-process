@@ -550,7 +550,7 @@ def finalize(
             out / naming.dataset_path(label, zarr_input.STORES_SUFFIX, "json"),
             context.source.stores_text(),
         )
-    extras = recipe.dataset_extras(context)
+    extras = {**recipe.dataset_extras(context), **recipe.table_extras(rows)}
     written = write_dataset_documents(recipe, out, rows, context, table_info)
     if written:
         extras = {**extras, "dataset_files": written}
@@ -959,6 +959,15 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         except RunRefused as error:
             print("run_refused: {}".format(error.word), file=sys.stderr)
             return EXIT_USAGE
+        # what the recipe decides from the whole dataset before any recording (``Recipe.prepare``: the
+        # floor's survey of every recording for the dataset's mains); every recording gets it
+        try:
+            context = replace(context, prepared=frozen(recipe.prepare(context)))
+        except OSError as error:
+            print(
+                "the dataset cannot be surveyed: {}".format(type(error).__name__), file=sys.stderr
+            )
+            return EXIT_DATASET_UNREADABLE
         # the local progress file the launcher reports live progress from (ADR 0134); it stays through
         # finalize (the `finally` below) and is removed once the dataset record is written or refused
         tracker = progress.begin(recipe, out, table_path)
@@ -1097,6 +1106,7 @@ class WorkerSetup:
     parent: int
     width: int
     source: zarr_input.Handoff | None = None
+    prepared: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1153,6 +1163,7 @@ def worker_main(task_fd: str, result_fd: str) -> None:
                 sj.validator(),
                 frozen(options),
                 source=source,
+                prepared=frozen(setup.prepared),
             )
             results.send(("ready",))
             while True:
@@ -1396,6 +1407,7 @@ def run_at_once(
         parent=os.getpid(),
         width=width,
         source=None if source is None else source.handoff(),
+        prepared=copy.deepcopy(dict(context.prepared)),
     )
     (out / PARTIAL).mkdir(parents=True, exist_ok=True)
     workers = Workers(setup, min(width, runnable))

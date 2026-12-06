@@ -290,6 +290,9 @@ class RunContext:
     source: Any = None
     # What a merge (``aggregate``) carries over from its inputs, ``Recipe.merge_inputs``; empty for a run.
     merged: Mapping[str, Any] = field(default_factory=dict)
+    # What the recipe decided from the whole dataset before the first recording, ``Recipe.prepare``
+    # (the floor's mains); empty for a recipe that prepares nothing, for a merge and outside a run.
+    prepared: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -393,6 +396,14 @@ def _no_record_extras(context: RunContext) -> dict[str, Any]:
     return {}
 
 
+def _nothing_prepared(context: RunContext) -> dict[str, Any]:
+    return {}
+
+
+def _no_table_extras(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    return {}
+
+
 def _options_as_given(options: Mapping[str, Any], identity: Identity) -> dict[str, Any]:
     return dict(options)
 
@@ -448,6 +459,15 @@ class Recipe:
       that must agree with it (nemar-ica's attestation of its serving index names the commit after
       ``--source-commit``); raises ``ValueError`` when they contradict it, which the command reports
       as a usage error (exit 2) before anything is created. The default takes them as given.
+    * ``prepare``: what the recipe decides from the whole dataset before any recording is processed,
+      from the run's context (its dataset directory or its source: every recording of the dataset,
+      also in a run restricted to some); the command calls it once, in its own process, after the
+      output directory is prepared and before the first recording, and every recording, in a worker
+      process too, gets what it returned as ``RunContext.prepared`` (plain values that pickle). The
+      default prepares nothing (the floor's is the survey that decides the dataset's mains).
+    * ``table_extras``: keys added to ``extensions.nemar`` of the dataset record, computed from the
+      typed rows of the recordings table (a count of the recordings by a column's word), in a run
+      and in a merge alike; none by default.
     * ``width``: how many recordings the run processes at once, from the options, the environment
       and the recordings it will run, in discovery order (``io.Recording``s of a dataset directory;
       for the serving copy, its index's store entries, which list each store's size), decided once
@@ -477,6 +497,8 @@ class Recipe:
     checkpoints: Checkpoints = ()
     bind_options: Callable[[Mapping[str, Any], Identity], dict[str, Any]] = _options_as_given
     width: Callable[[Mapping[str, Any], Mapping[str, str], Sequence[Any]], int] = _one_at_a_time
+    prepare: Callable[[RunContext], Mapping[str, Any]] = _nothing_prepared
+    table_extras: Callable[[Sequence[Mapping[str, Any]]], dict[str, Any]] = _no_table_extras
 
     def __post_init__(self) -> None:
         if self.checkpoints:
