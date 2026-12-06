@@ -1,6 +1,6 @@
 """Write or check the pinned decisions of ``nemar-floor`` on the EEG fixture.
 
-The golden files in ``tests/recipes/golden/nemar-floor-1.0.0-b4/`` are what the floor DECIDED for the
+The golden files in ``tests/recipes/golden/nemar-floor-1.0.0-b5/`` are what the floor DECIDED for the
 fixture recording: the channel table, the bad segments, and a small JSON of the plan hash, the
 rules, the skipped steps and the applied filters. They hold no float beyond the table's rounding and
 no measurement that depends on how a sum is accumulated, so they are the part of the output that
@@ -18,9 +18,11 @@ directory to ``nemar-floor-<RECIPE_VERSION>``, change ``GOLDEN`` and this text, 
 A move that changes no decision changes only ``recipe.version`` and ``plan_hash`` in
 ``decisions.json`` (the plan hash covers the recipe's name and version), and ``channels.tsv`` and
 ``badsegments.tsv`` stay byte-identical. At ``1.0.0`` the plan hash is the fixture's hash with the
-version set to 1.0.0, ``sha256:146b4f664d0b671be942123bec786de9f6ae6fd85a377c0c5ce3e0c02445bc1a``,
+version set to 1.0.0, ``sha256:f36309b669a5bbcd85debb15923b3bfee5e2c58086888f0b0ec5fa0402991fc6``,
 unless a decision changes (``tests/recipes/test_golden_decisions.py``; docs/recipes.md); it moved
-once, in 1.0.0-b3, when Zapline-plus replaced the band-stops (it was the hash from before the scheme).
+in 1.0.0-b3, when Zapline-plus replaced the band-stops (it was the hash from before the scheme), and
+in 1.0.0-b5, with the line-noise step at the dataset's mains, the flat-line rule and the window
+step's call.
 
 Run it in the runtime environment (``--group runtime``):
 
@@ -37,7 +39,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GOLDEN = ROOT / "tests" / "recipes" / "golden" / "nemar-floor-1.0.0-b4"
+GOLDEN = ROOT / "tests" / "recipes" / "golden" / "nemar-floor-1.0.0-b5"
 DATASET = ROOT / "tests" / "fixtures" / "eeg" / "dataset"
 RECORDING = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_eeg.edf"
 PRODUCT = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarfloor_"
@@ -61,6 +63,25 @@ def decisions(record: dict) -> dict:
         "not_assessed_channels": steps["bad_channels"]["qualityMetrics"]["notAssessedChannels"],
         "drift_kernel_length": steps["drift"]["qualityMetrics"]["kernelLength"],
         "line_noise_removed_hz": steps["line_noise_measure"]["qualityMetrics"]["removedHz"],
+        # the line-noise step's decisions: the dataset's mains and its basis, the class, the status
+        # word and the rounds (null when the step was skipped)
+        "line_noise": None
+        if "line_noise" not in steps
+        else {
+            key: steps["line_noise"]["qualityMetrics"][key]
+            for key in (
+                "mainsHz",
+                "mainsBasis",
+                "class",
+                "status",
+                "roundsFitted",
+                "roundsKept",
+                "nChunks",
+                "nChunksWithPeak",
+                "componentsRemoved",
+            )
+        },
+        "flat_all_channels": steps["flatline"]["qualityMetrics"]["flatAllChannels"],
         "n_bad_segments": steps["bad_windows"]["qualityMetrics"]["nSegments"],
     }
 
