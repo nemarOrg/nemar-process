@@ -157,13 +157,12 @@ def line_noise_floor(tmp_path, samples, rate=RATE):
 )
 def test_zapline_plus_needs_eight_seconds(tmp_path, samples, short):
     """Under 8 s Zapline-plus has no whole-recording spectrum (it refuses the recording): the step is
-    skipped and the 50 Hz line stays; from 8 s it runs.
+    skipped and the 50 Hz line stays; from 8 s it runs and removes it.
 
-    At 8 s it runs and changes nothing: the whole-recording spectrum has windows of 1 s, so the peak is
-    located on a grid of about 1 Hz (49.8 Hz for a line at 50 Hz), Zapline-plus detects no peak within
-    its own 0.05 Hz of that frequency in the one chunk, the chunk keeps no removal, and the round,
-    which lowered nothing, is undone (``not_reduced``). From about 20 s the grid is fine enough
-    (``test_the_line_noise_step_needs_a_cap_of_one_component`` cleans 30 s)."""
+    At 8 s the whole-recording spectrum has windows of 1 s, so its grid is about 1 Hz and the peak is
+    located at 49.8 Hz for a line at 50 Hz, outside the 0.05 Hz within which Zapline-plus looks for a
+    chunk's peak: the frequency given to the engine is located on one window as long as the copy
+    (``linenoise.given_frequency``), within 0.05 Hz of the line."""
     result = line_noise_floor(tmp_path, samples)
     assert result.duration_s == samples / RATE
     assert result.plan.has_step("line_noise") is not short
@@ -177,11 +176,15 @@ def test_zapline_plus_needs_eight_seconds(tmp_path, samples, short):
         assert abs(quality["peakHz"] - 50.0) <= 0.5
         assert quality["class"] == "line_present"
         assert (quality["status"], quality["roundsFitted"], quality["roundsKept"]) == (
-            "not_reduced",
+            "cleaned",
             1,
-            0,
+            1,
         )
-        assert result.line_after == result.line_before
+        (only,) = quality["rounds"]
+        assert abs(only["frequencyHz"] - 50.0) <= 0.05
+        assert abs(quality["peakHz"] - 50.0) > 0.05  # the coarse grid missed it
+        assert (only["nChunks"], only["nChunksWithPeak"], only["kept"]) == (1, 1, True)
+        assert result.line_after[50] < result.line_before[50] - 10.0
 
 
 @pytest.mark.parametrize(
@@ -229,10 +232,13 @@ def test_a_round_is_kept_from_one_decibel_lower():
 def test_a_kept_round_is_cleaned_up_to_three_decibels_left_and_reduced_above():
     examined = linenoise.Examined(50.0, 20.0, 0.0)
     stored = {"stages": [{}]}
-    assert pipeline.status_of(examined, linenoise.Fitted(1, stored), 3.0) == "cleaned"
-    assert pipeline.status_of(examined, linenoise.Fitted(1, stored), 3.000001) == "reduced"
-    assert pipeline.status_of(examined, linenoise.Fitted(2, stored), None) == "reduced"
-    assert pipeline.status_of(examined, linenoise.Fitted(1, None), 0.0) == "not_reduced"
+    one = ({"round": 1, "kept": True},)
+    two = (*one, {"round": 2, "kept": False})
+    assert pipeline.status_of(examined, linenoise.Fitted(one, stored), 3.0) == "cleaned"
+    assert pipeline.status_of(examined, linenoise.Fitted(one, stored), 3.000001) == "reduced"
+    assert pipeline.status_of(examined, linenoise.Fitted(two, stored), None) == "reduced"
+    undone = ({"round": 1, "kept": False},)
+    assert pipeline.status_of(examined, linenoise.Fitted(undone, None), 0.0) == "not_reduced"
     assert pipeline.status_of(examined, None, 0.0) == "line_present"
     assert pipeline.status_of(linenoise.Examined(50.0, 1.0, -9.0), None, 0.0) == "source_notched"
     assert pipeline.status_of(linenoise.Examined(50.0, 1.0, 0.0), None, 0.0) == "no_line"

@@ -3,7 +3,9 @@
 The step cleans one frequency, the peak of the whole-recording spectrum within 0.5 Hz of the dataset's
 mains (``mains.py``), and only in a recording where a line stands there (``examine``: the peak statistic
 ``E`` of ``qc.mains_statistics`` at least ``steps.LINE_PRESENT_DB``). Every other recording keeps its
-samples as the drift filter left them.
+samples as the drift filter left them. On a short recording, whose whole-recording spectrum has too
+coarse a grid for the engine's own search, the frequency given is located on one window as long as the
+copy instead (``given_frequency``).
 
 A round (``one_round``) is eegprep's ``zapline_plus`` on a copy with that one frequency given, a fixed
 count of one component, the adaptive loop off and no extra pass (``steps.ZAPLINE_CALL``), every other
@@ -77,6 +79,8 @@ FACTOR_CHUNK_KEYS = (
     "mixing",
 )
 STAGE_KEYS = ("round", "frequencyHz", "chunks")
+# The keys of one fitted round as the line-noise block lists it, kept or undone (``Fitted.rounds``).
+ROUND_KEYS = ("round", "kept", "frequencyHz", "gridHz", "nChunks", "nChunksWithPeak")
 STORED_KEYS = (
     "function",
     "apply",
@@ -190,11 +194,12 @@ def one_round(
 @dataclass(frozen=True)
 class Examined:
     """What the spectrum of a copy shows at the mains: the peak's frequency, the peak statistic ``E``,
-    the dip statistic ``N`` (``qc.mains_statistics``) and the class they give."""
+    the dip statistic ``N`` (``qc.mains_statistics``), the spectrum's grid, and the class they give."""
 
     peak_hz: float
     peak_db: float | None
     dip_db: float | None
+    grid_hz: float = 0.0
 
     @property
     def line_class(self) -> str:
@@ -209,7 +214,24 @@ class Examined:
 def examine(data: np.ndarray, rate: float, mains: float) -> Examined:
     """The mains statistics of a copy (channels by samples)."""
     spectrum, freqs = qc.mains_spectrum(data, rate)
-    return Examined(*qc.mains_statistics(spectrum, freqs, mains))
+    return Examined(*qc.mains_statistics(spectrum, freqs, mains), qc.grid_hz(freqs))
+
+
+def given_frequency(
+    data: np.ndarray, rate: float, mains: float, examined: Examined
+) -> tuple[float, float]:
+    """The frequency the engine is given for a copy, and the grid it was located on.
+
+    It is the peak ``examined`` located on the whole-recording spectrum when half that spectrum's grid
+    is at most ``steps.ENGINE_PEAK_TOLERANCE_HZ``, the tolerance within which Zapline-plus looks for a
+    chunk's peak. On a coarser grid (a short recording) the line can lie outside that search, so the
+    frequency is located the same way, the largest value within 0.5 Hz of the mains, on the engine's
+    estimator with one window as long as the copy (``qc.peak_on_one_window``). The class and the peak
+    statistic stay on the whole-recording spectrum either way.
+    """
+    if examined.grid_hz / 2.0 <= steps.ENGINE_PEAK_TOLERANCE_HZ:
+        return examined.peak_hz, examined.grid_hz
+    return qc.peak_on_one_window(data, rate, mains)
 
 
 def excess_at(data: np.ndarray, rate: float, mains: int) -> float | None:
@@ -220,11 +242,18 @@ def excess_at(data: np.ndarray, rate: float, mains: int) -> float | None:
 
 @dataclass(frozen=True)
 class Fitted:
-    """What ``fit`` decided: the rounds it fitted, and the stored object of the rounds it kept (None
-    when it kept none: the first round was undone)."""
+    """What ``fit`` decided: every round it fitted, kept or undone (``rounds``: its number, whether it
+    was kept, the frequency given to the engine, the grid that frequency was located on, its chunks
+    and its chunks with a detected peak, so that an undone round says whether no chunk had a peak or
+    the fit did not help), and the stored object of the rounds it kept (None when it kept none: the
+    first round was undone)."""
 
-    rounds_fitted: int
+    rounds: tuple[dict[str, Any], ...]
     stored: dict[str, Any] | None
+
+    @property
+    def rounds_fitted(self) -> int:
+        return len(self.rounds)
 
     @property
     def rounds_kept(self) -> int:
@@ -244,35 +273,47 @@ def second_round_due(left: float | None) -> bool:
     return steps.MAX_ROUNDS > 1 and left is not None and left > steps.SECOND_ROUND_DB
 
 
+def _round(
+    number: int, kept: bool, given_hz: float, grid: float, found: list[bool]
+) -> dict[str, Any]:
+    """One fitted round as listed (``ROUND_KEYS``): its number, whether it was kept, the frequency
+    given to the engine, the grid that frequency was located on, its chunks and its chunks with a
+    detected peak."""
+    values = (number, kept, float(given_hz), float(grid), len(found), sum(found))
+    return dict(zip(ROUND_KEYS, values, strict=True))
+
+
 def fit(work: Mapping[str, Any], mains: int, examined: Examined) -> Fitted:
-    """At most two rounds on the working copy at the peak ``examined`` located on it, each kept only
-    when it lowers the peak statistic by at least ``steps.ROUND_GAIN_DB`` (the module docstring). The
-    copy is not changed (``apply`` changes it)."""
+    """At most two rounds on the working copy at the frequency ``given_frequency`` locates on it, each
+    kept only when it lowers the peak statistic by at least ``steps.ROUND_GAIN_DB`` (the module
+    docstring). The copy is not changed (``apply`` changes it)."""
     data = np.asarray(work["data"])
     rate = float(work["srate"])
-    peak_hz = examined.peak_hz
-    first, stage, found = one_round(data, rate, peak_hz)
+    given_hz, grid = given_frequency(data, rate, mains, examined)
+    first, stage, found = one_round(data, rate, given_hz)
     after_first = examine(first, rate, mains)
     if not _lowered(examined.peak_db, after_first.peak_db):
-        return Fitted(1, None)  # undone: the recording keeps the copy it came with
-    kept = [_stage(1, peak_hz, stage, found)]
-    fitted = 1
+        # undone: the recording keeps the copy it came with
+        return Fitted((_round(1, False, given_hz, grid, found),), None)
+    kept = [_stage(1, given_hz, stage, found)]
+    rounds = [_round(1, True, given_hz, grid, found)]
     if second_round_due(excess_at(first, rate, mains)):
-        second, stage, found = one_round(first, rate, peak_hz)
+        second, stage, found = one_round(first, rate, given_hz)
         del first  # the second round's copy is all that is still read
-        fitted = 2
-        if _lowered(after_first.peak_db, examine(second, rate, mains).peak_db):
-            kept.append(_stage(2, peak_hz, stage, found))
+        helped = _lowered(after_first.peak_db, examine(second, rate, mains).peak_db)
         del second
+        if helped:
+            kept.append(_stage(2, given_hz, stage, found))
+        rounds.append(_round(2, helped, given_hz, grid, found))
     return Fitted(
-        fitted,
+        tuple(rounds),
         {
             "function": steps.ZAPLINE_FUNCTION,
             "apply": steps.ZAPLINE_APPLY_FUNCTION,
             "projectorEncoding": steps.ZAPLINE_PROJECTOR_ENCODING,
             "nChannels": int(data.shape[0]),
             "nSamples": int(data.shape[1]),
-            "frequencyHz": float(peak_hz),
+            "frequencyHz": float(given_hz),
             "stages": kept,
         },
     )

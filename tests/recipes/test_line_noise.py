@@ -307,6 +307,83 @@ def test_the_second_round_reads_the_floors_excess_not_the_peak_statistic(brain8)
     assert difference(done.work["data"], first) == 0.0
 
 
+# ---- every fitted round is recorded, kept or undone ----------------------------------------------
+
+
+def test_an_undone_round_says_whether_a_chunk_had_a_peak(brain8):
+    """The first case fitted chunks with a detected peak and did not help; the second round of the
+    other found no chunk with a peak at all. The record tells them apart."""
+    _recipe, undone = stepped(brain8 + wandering(8, 50.0, 5, 3.0), 50)
+    (only,) = undone.line["rounds"]
+    assert (only["round"], only["kept"]) == (1, False)
+    assert only["nChunksWithPeak"] >= 1
+    assert only["nChunks"] >= only["nChunksWithPeak"]
+    assert only["frequencyHz"] == undone.line["peakHz"]
+    data = (
+        brain8
+        + syn.line(8, 50.0, np.random.default_rng(6))
+        + 0.5 * syn.line(8, 50.4, np.random.default_rng(8))
+    )
+    recipe, twice = stepped(data, 50)
+    first, second = twice.line["rounds"]
+    assert (first["round"], first["kept"], second["round"], second["kept"]) == (1, True, 2, False)
+    assert first["nChunksWithPeak"] == first["nChunks"]
+    assert second["nChunksWithPeak"] == 0
+    assert step_of(recipe, "line_noise").quality["rounds"] == twice.line["rounds"]
+
+
+def test_the_frequency_given_is_the_located_peak_on_every_synthetic_recording(synthetic):
+    """The whole-recording spectrum of 300 s has a grid of 0.015 Hz: half of it is within the engine's
+    0.05 Hz, so the frequency given is the peak itself, exactly, as before the short-recording rule."""
+    for name in CASES:
+        data, _recipe, done = synthetic[name]
+        examined = linenoise.examine(data, syn.FS, syn.MAINS[name])
+        assert examined.grid_hz / 2.0 <= steps.ENGINE_PEAK_TOLERANCE_HZ
+        given, grid = linenoise.given_frequency(data, syn.FS, syn.MAINS[name], examined)
+        assert (given, grid) == (examined.peak_hz, examined.grid_hz), name
+        assert examined.peak_hz == done.line["peakHz"]
+        for entry in done.line["rounds"]:
+            assert entry["frequencyHz"] == done.line["peakHz"], name
+        assert len(done.line["rounds"]) == done.line["roundsFitted"]
+
+
+def short_recording(rate, seconds, line_hz, seed=1):
+    """Sixteen correlated channels, with a line of its own spatial pattern or none."""
+    from recipe_support import correlated_channels
+
+    rng = np.random.default_rng(seed)
+    samples = int(rate * seconds)
+    base = 10.0 * correlated_channels(rng, 16, samples)
+    t = np.arange(samples) / rate
+    return base, base + 8.0 * rng.uniform(0.5, 1.5, (16, 1)) * np.sin(2 * np.pi * line_hz * t)
+
+
+@pytest.mark.parametrize("line_hz", [50, 60])
+@pytest.mark.parametrize("seconds", [10, 14, 30, 60])
+@pytest.mark.parametrize("rate", [250.0, 500.0, 1000.0])
+def test_a_short_recording_is_given_the_lines_frequency_and_ends_cleaned(rate, seconds, line_hz):
+    """Under about 66 s at 250 Hz half the grid of the whole-recording spectrum is above the 0.05 Hz
+    within which the engine looks for a chunk's peak, and where the mains falls on that grid decided
+    whether a line was cleaned (50 Hz was not, 60 Hz was). The frequency given is located on one
+    window as long as the copy: within 0.05 Hz of the line, at both mains."""
+    quiet, noisy = short_recording(rate, seconds, line_hz)
+    _recipe, done = stepped(noisy, line_hz, rate=rate)
+    (only,) = done.line["rounds"]
+    assert abs(only["frequencyHz"] - line_hz) <= steps.ENGINE_PEAK_TOLERANCE_HZ
+    assert only["gridHz"] / 2.0 <= steps.ENGINE_PEAK_TOLERANCE_HZ
+    assert (only["nChunksWithPeak"], only["kept"]) == (only["nChunks"], True)
+    assert done.line["status"] == "cleaned"
+    assert done.stored["frequencyHz"] == only["frequencyHz"] == done.removed_hz[0]
+    # the class and the peak statistic stay on the whole-recording spectrum
+    examined = linenoise.examine(noisy, rate, line_hz)
+    assert done.line["peakHz"] == examined.peak_hz
+    assert examined.grid_hz / 2.0 > steps.ENGINE_PEAK_TOLERANCE_HZ
+    # the same recording without the line is sample for sample untouched
+    _recipe, left = stepped(quiet, line_hz, rate=rate)
+    assert left.work["data"] is quiet
+    assert (left.line["status"], left.line["rounds"], left.stored) == ("no_line", [], None)
+
+
 # ---- the collateral is recorded, signed, and discards nothing -----------------------------------
 
 

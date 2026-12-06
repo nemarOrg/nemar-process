@@ -173,6 +173,12 @@ ROUND_GAIN_DB = 1.0
 # and a recording with a round kept is ``cleaned`` at or under it, ``reduced`` above.
 SECOND_ROUND_DB = 3.0
 MAX_ROUNDS = 2
+# Zapline-plus looks for a chunk's peak strictly within this of the frequency it is given. The peak
+# near the mains is located on the whole-recording spectrum, whose grid is the rate over a power of
+# two; when half that grid is above this tolerance (recordings under about 66 s, at any rate) a line
+# can lie outside the engine's search, so the frequency given is then located on one window as long
+# as the copy (``linenoise.given_frequency``).
+ENGINE_PEAK_TOLERANCE_HZ = 0.05
 
 # The one status word a recording's line-noise step ends with (``line_step`` in the table). A round was
 # kept in the first two; no sample was changed in the others, of which the last four are skips: the
@@ -302,6 +308,7 @@ def removal_parameters() -> dict[str, Any]:
             "round_gain_db": ROUND_GAIN_DB,
             "second_round_db": SECOND_ROUND_DB,
             "max_rounds": MAX_ROUNDS,
+            "engine_peak_tolerance_hz": ENGINE_PEAK_TOLERANCE_HZ,
             "chunks": ZAPLINE_CHUNKS,
             "statistics": qc.mains_parameters(),
             "collateral": qc.collateral_parameters(),

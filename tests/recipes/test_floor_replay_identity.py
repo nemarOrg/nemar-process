@@ -215,7 +215,7 @@ def test_a_skip_the_floors_rule_contradicts_is_refused(fixture_run):
     was skipped (and stored no stage) are refused, never replayed without it."""
     document = _changed(fixture_run)
     _line(document).update(
-        zapline=None, status="too_short", roundsFitted=0, roundsKept=0, collateral=None
+        zapline=None, status="too_short", roundsFitted=0, roundsKept=0, rounds=[], collateral=None
     )
     document["steps"] = [s for s in document["steps"] if s["step_id"] != "line_noise"]
     document["skipped_steps"].append(
@@ -276,6 +276,10 @@ def test_stored_stages_that_cannot_be_applied_to_the_recording_are_refused(fixtu
         pytest.param(lambda line: line.update(mainsHz=55), id="a mains that is none"),
         pytest.param(lambda line: line.update(mainsBasis="undetermined"), id="a basis without"),
         pytest.param(lambda line: line.update(roundsKept=3), id="more rounds than fitted"),
+        pytest.param(lambda line: line.update(rounds=[]), id="a fitted round not listed"),
+        pytest.param(lambda line: line["rounds"][0].update(kept=False), id="a kept round undone"),
+        pytest.param(lambda line: line["rounds"][0].update(round=2), id="a round out of order"),
+        pytest.param(lambda line: line["rounds"][0].pop("gridHz"), id="a round without its grid"),
     ],
 )
 def test_a_line_block_that_contradicts_itself_is_no_document(fixture_run, change):

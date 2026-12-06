@@ -122,6 +122,7 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
             "round_gain_db": "float",
             "second_round_db": "float",
             "max_rounds": "int",
+            "engine_peak_tolerance_hz": "float",
             "chunks": "str",
             "statistics": "any",
             "collateral": "any",

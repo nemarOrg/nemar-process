@@ -268,14 +268,16 @@ def factor_bytes(n_channels: int, removed: int) -> int:
 @pytest.mark.parametrize(
     ("n_channels", "removed", "fits", "refused"),
     [
-        # at 19 channels 2,032 chunks are within a few hundred bytes of the limit since 1.0.0-b5 (216
-        # under it on macOS arm64, over it on Linux x86-64, whose record is a little longer), so the
-        # envelope held on every host is 2,031 fitting and 2,033 refused
+        # where the record at the next chunk is within a few hundred bytes of the limit (since
+        # 1.0.0-b5: 216 bytes under it at 2,032 chunks of 19 channels on macOS arm64 and over it on
+        # Linux x86-64, whose record is a little longer; and the 557 bytes the list of rounds, its
+        # detail and the engine's tolerance added put 914 chunks of 32 channels 70 bytes under it and
+        # 226 of 64 channels 90 under it), the envelope held on every host skips that chunk
         pytest.param(19, 4, 2031, 2033, id="19 channels, 4 components: 2,031 chunks"),
         pytest.param(32, 4, 1310, 1311, id="32 channels, 4 components: 1,310 chunks"),
-        pytest.param(32, 6, 914, 915, id="32 channels, the cap of 6: 914 chunks"),
+        pytest.param(32, 6, 913, 915, id="32 channels, the cap of 6: 913 chunks"),
         pytest.param(64, 4, 699, 700, id="64 channels, 4 components: 699 chunks"),
-        pytest.param(64, 13, 226, 227, id="64 channels, the cap of 13: 226 chunks"),
+        pytest.param(64, 13, 225, 227, id="64 channels, the cap of 13: 225 chunks"),
         pytest.param(128, 4, 361, 362, id="128 channels, 4 components: 361 chunks"),
         pytest.param(128, 26, 57, 58, id="128 channels, the cap of 26: 57 chunks"),
         pytest.param(256, 4, 182, 183, id="256 channels, 4 components: 182 chunks"),

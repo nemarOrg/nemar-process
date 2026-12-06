@@ -53,7 +53,7 @@ from typing import Any, get_args
 from nemar_process.common import errors, files, naming, plan, qc, records
 from nemar_process.common.determinism import canonical_json
 from nemar_process.common.recipe import DETAIL_RE, STEP_RE
-from nemar_process.nemar_floor import outputs, steps
+from nemar_process.nemar_floor import linenoise, outputs, steps
 
 FORMAT = "nemar.floor-decisions.v1"
 SUCCEEDED = "succeeded"
@@ -607,7 +607,8 @@ def _hold_shapes(document: Mapping[str, Any]) -> None:
 def _hold_line(line_noise: Mapping[str, Any], row: Mapping[str, Any]) -> None:
     """The line-noise block as the floor writes it (``pipeline.line_block``): the dataset's mains (50,
     60 or null) with a basis that agrees with it, the row's ``line_hz``; one status word of the nine;
-    the rounds kept, at most the rounds fitted; and stored stages if and only if a round was kept."""
+    the rounds kept, at most the rounds fitted, with one entry per fitted round in order (kept or
+    undone, ``linenoise.ROUND_KEYS``); and stored stages if and only if a round was kept."""
     mains, basis, status = (line_noise.get(key) for key in ("mainsHz", "mainsBasis", "status"))
     if not (isinstance(basis, str) and basis in steps.MAINS_BASES) or (mains is None) != (
         basis == steps.MAINS_BASES[-1]
@@ -623,6 +624,19 @@ def _hold_line(line_noise: Mapping[str, Any], row: Mapping[str, Any]) -> None:
     if not (isinstance(fitted, int) and isinstance(kept, int) and _whole(fitted) and _whole(kept)):
         raise DecisionsError("format")
     if not 0 <= kept <= fitted <= steps.MAX_ROUNDS:
+        raise DecisionsError("format")
+    rounds = line_noise.get("rounds")
+    if not isinstance(rounds, list) or len(rounds) != fitted:
+        raise DecisionsError("format")
+    if not all(
+        isinstance(entry, Mapping)
+        and tuple(sorted(entry)) == tuple(sorted(linenoise.ROUND_KEYS))
+        and entry["round"] == number
+        and isinstance(entry["kept"], bool)
+        for number, entry in enumerate(rounds, start=1)
+    ):
+        raise DecisionsError("format")
+    if sum(1 for entry in rounds if entry["kept"]) != kept:
         raise DecisionsError("format")
     if "zapline" not in line_noise:
         raise DecisionsError("format")

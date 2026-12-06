@@ -495,6 +495,7 @@ def floor_literals() -> dict:
                     "round_gain_db": 1.0,
                     "second_round_db": 3.0,
                     "max_rounds": 2,
+                    "engine_peak_tolerance_hz": 0.05,
                     "chunks": "detected_peak_only",
                     "statistics": {
                         "window_s": [1.0, 300.0],

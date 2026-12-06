@@ -252,15 +252,34 @@ COLLATERAL_ALPHA_HZ = (8.0, 13.0)
 COLLATERAL_BETA_HZ = (20.0, 30.0)
 
 
-def mains_spectrum(data: np.ndarray, rate: float) -> tuple[np.ndarray, np.ndarray]:
-    """``S(f)``: the mean over channels of the dB of the engine's own Welch spectrum of the whole copy
-    (channels by samples), over a window of an eighth of it (``MAINS_WINDOW_S``), and the frequencies."""
-    duration = data.shape[1] / rate
-    low, high = MAINS_WINDOW_S
-    length = round(max(low, min(high, duration / MAINS_WINDOW_SHARE)) * rate)
+def _mean_db(data: np.ndarray, length: int, rate: float) -> tuple[np.ndarray, np.ndarray]:
     power, freqs = pwelch(np.ascontiguousarray(data.T), length, rate)
     with np.errstate(divide="ignore"):
         return (10.0 * np.log10(power)).mean(axis=1), np.asarray(freqs)
+
+
+def mains_spectrum(data: np.ndarray, rate: float) -> tuple[np.ndarray, np.ndarray]:
+    """``S(f)``: the mean over channels of the dB of the engine's own estimator on the whole copy
+    (channels by samples), over a window of an eighth of it (``MAINS_WINDOW_S``, not floored to whole
+    seconds), and the frequencies."""
+    duration = data.shape[1] / rate
+    low, high = MAINS_WINDOW_S
+    length = round(max(low, min(high, duration / MAINS_WINDOW_SHARE)) * rate)
+    return _mean_db(data, length, rate)
+
+
+def grid_hz(freqs: np.ndarray) -> float:
+    """The grid of a spectrum: the distance between two of its frequencies (``rate / nfft``)."""
+    return float(freqs[1] - freqs[0])
+
+
+def peak_on_one_window(data: np.ndarray, rate: float, mains: float) -> tuple[float, float]:
+    """The frequency of the largest value within ``PEAK_SEARCH_HZ`` of the mains (the first, when
+    several are equal) on the engine's estimator with one window as long as the copy, and that
+    spectrum's grid: where the line is, on the finest grid the copy gives."""
+    spectrum, freqs = _mean_db(data, int(data.shape[1]), rate)
+    near = np.abs(freqs - mains) <= PEAK_SEARCH_HZ
+    return float(freqs[near][np.argmax(spectrum[near])]), grid_hz(freqs)
 
 
 def _two_bands(freqs: np.ndarray, center: float, inner: float, outer: float) -> np.ndarray:

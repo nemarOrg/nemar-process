@@ -426,6 +426,7 @@ LINE_KEYS = (
     "excessDbAfter",
     "roundsFitted",
     "roundsKept",
+    "rounds",
     "collateral",
 )
 # The two sets of the collateral measure, each with the three bands of ``qc.collateral``.
@@ -466,6 +467,9 @@ def line_block(
         "excessDbAfter": None if at is None else rounded(line_after[at], 3),
         "roundsFitted": 0 if fitted is None else fitted.rounds_fitted,
         "roundsKept": 0 if fitted is None else fitted.rounds_kept,
+        # every fitted round, kept or undone: the frequency given to the engine, the grid it was
+        # located on, the chunks and the chunks with a detected peak
+        "rounds": [] if fitted is None else [dict(entry) for entry in fitted.rounds],
         "collateral": None,
     }
 
@@ -581,7 +585,7 @@ def line_noise(
         # the copy before is held for the collateral measure until the bad-channel step has run
         before = np.asarray(work["data"])
         work = apply_stored(work, stored)
-        removed_hz = [examined.peak_hz]
+        removed_hz = [stored["frequencyHz"]]
         with guarded("line_noise_measure"):
             line_after = qc.line_noise_excess(work)
         with guarded("line_noise"):
