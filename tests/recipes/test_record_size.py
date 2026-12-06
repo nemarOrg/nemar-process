@@ -268,7 +268,10 @@ def factor_bytes(n_channels: int, removed: int) -> int:
 @pytest.mark.parametrize(
     ("n_channels", "removed", "fits", "refused"),
     [
-        pytest.param(19, 4, 2032, 2033, id="19 channels, 4 components: 2,032 chunks"),
+        # at 19 channels 2,032 chunks are within a few hundred bytes of the limit since 1.0.0-b5 (216
+        # under it on macOS arm64, over it on Linux x86-64, whose record is a little longer), so the
+        # envelope held on every host is 2,031 fitting and 2,033 refused
+        pytest.param(19, 4, 2031, 2033, id="19 channels, 4 components: 2,031 chunks"),
         pytest.param(32, 4, 1310, 1311, id="32 channels, 4 components: 1,310 chunks"),
         pytest.param(32, 6, 914, 915, id="32 channels, the cap of 6: 914 chunks"),
         pytest.param(64, 4, 699, 700, id="64 channels, 4 components: 699 chunks"),

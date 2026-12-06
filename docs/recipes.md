@@ -527,7 +527,7 @@ Zapline-plus's filters share the same limit (`tests/recipes/test_record_size.py`
 
 | Channels | Chunks that fit at 4 components | Chunks that fit at the cap of `round(C/5)` |
 |---|---|---|
-| 19 | 2,032 | 2,032 (cap 4) |
+| 19 | 2,031 | 2,031 (cap 4) |
 | 32 | 1,310 | 914 (cap 6) |
 | 64 | 699 | 226 (cap 13) |
 | 128 | 361 | 57 (cap 26) |
