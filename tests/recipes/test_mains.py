@@ -403,6 +403,29 @@ def test_a_transient_failure_stops_the_survey_and_anything_else_is_not_caught():
         mains.survey([(failing(ZeroDivisionError()), ())])
 
 
+def test_memory_running_out_while_the_survey_measures_refuses_the_run_with_no_table(
+    cli, tmp_path, monkeypatch
+):
+    """The survey measures the line noise as the line-noise step does, under the same guard: the
+    process running out of memory in the engine's estimator is ``out_of_memory``, a failure a rerun
+    might not meet, so the run is refused before any recording is processed, with no table."""
+    from nemar_process.common import qc
+
+    dataset = tmp_path / "ds"
+    ms.write_dataset(dataset, [(ms.signal(seed, 60.0), 50) for seed in (1, 2)])
+
+    def compute_spectra(*_args, **_kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(qc, "compute_spectra", compute_spectra)
+    out = tmp_path / "out"
+    code, stdout, err = cli("run", "nemar-floor", "--dataset-dir", dataset, "--out", out, *IDENTITY)
+    assert (code, err.strip().splitlines()[-1]) == (6, "prepare_refused: out_of_memory")
+    assert stdout == ""
+    assert not (out / "desc-nemarfloor_recordings.tsv").exists()
+    assert not (out / "desc-nemarfloor_signalJourney.json").exists()
+
+
 def test_a_run_of_two_recordings_at_once_hands_every_worker_the_same_mains(tmp_path):
     """The survey runs once, in the run's own process, and every worker is handed its mains. The
     command runs in a process of its own, as a run of several recordings at once does (it sets the

@@ -287,7 +287,9 @@ def excess_of(loaded: Loaded) -> dict[int, float | None]:
     opened = pipeline.open_recording(recipe, loaded)
     work, _kept, _flat = pipeline.flatline(recipe, opened.take(), opened.signal_names)
     work, _drift = pipeline.drift(recipe, work)
-    return qc.line_noise_excess(work)
+    # guarded as ``pipeline.process`` guards it: memory running out here is ``out_of_memory``
+    with errors.guarded("line_noise_measure"):
+        return qc.line_noise_excess(work)
 
 
 # The failure codes of a recording that a rerun might not meet again: a mains decided without such a
