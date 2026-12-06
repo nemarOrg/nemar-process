@@ -35,9 +35,11 @@ headers read, on a dataset directory) only when the other bounds leave more than
 width one on a dataset directory: a peak memory footprint of 370 MiB at 32 channels by 75,000
 samples and of 2,510 MiB at 64 by 450,000 (arm64), a slope of about 85 bytes per channel-sample
 (about ten float64 copies of the data at the peak) and about 200 MiB of interpreter and libraries;
-the production job's resident peak of 354 MB sits under the rule. The command's own process, which
-holds the table and the serving copy's index and loads no recording, is counted as one more
-``BASE_MIB`` (``PARENT_MIB``).
+the production job's resident peak of 354 MB sits under the rule. The command's own process holds
+the table and the serving copy's index, and before the first recording reads every recording once
+for the survey of the dataset's mains (``Recipe.prepare``); it then releases that memory
+(``release_memory``: the garbage collector, then glibc's ``malloc_trim``), as each recording does
+when it starts, and is counted as one more ``BASE_MIB`` (``PARENT_MIB``).
 
 Each worker pins its threads to the recipe's one, as a run of one recording at a time does
 (``determinism.pinned_threads``), so the width is also the number of busy threads. A width-1 run
@@ -53,6 +55,8 @@ run will run, for tests and manual runs; the registry never passes it.
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import math
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -116,6 +120,21 @@ def memory_width(memory_mib: int | None, r_mib: int | None) -> int:
     if memory_mib is None or r_mib is None:
         return 1
     return max(1, (memory_mib - PARENT_MIB) // r_mib)
+
+
+def release_memory() -> bool:
+    """Return to the system what the process no longer holds: the garbage collector, then glibc's
+    ``malloc_trim(0)``. Where the C library has no ``malloc_trim`` (macOS, musl) only the collector
+    runs. True when the trim ran."""
+    gc.collect()
+    try:
+        trim = ctypes.CDLL(None).malloc_trim
+    except (AttributeError, OSError):  # no C library, or one without the symbol
+        return False
+    trim.argtypes = [ctypes.c_size_t]
+    trim.restype = ctypes.c_int
+    trim(0)
+    return True
 
 
 def unknown(value: int | None) -> str:

@@ -13,11 +13,15 @@ the clock, and the table and the decisions file are in discovery order.
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import json
 import os
+import platform
 import subprocess
 import sys
 import threading
+import weakref
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -249,6 +253,27 @@ def test_the_measured_values_are_the_rule():
     assert (parallel.MARGIN, parallel.PARENT_MIB) == (1.25, 256)
     assert parallel.largest("zarr") == zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE
     assert parallel.largest("bids") == 10**9  # the header check's limit
+
+
+def test_release_memory_collects_then_trims_under_glibc_and_only_collects_elsewhere():
+    class Cycle:
+        def __init__(self) -> None:
+            self.self = self
+
+    held = Cycle()
+    alive = weakref.ref(held)
+    del held
+    gc.disable()  # only the helper's own collection may free the cycle
+    try:
+        trimmed = parallel.release_memory()
+    finally:
+        gc.enable()
+    assert alive() is None
+    if platform.libc_ver()[0] == "glibc":
+        assert callable(ctypes.CDLL(None).malloc_trim)
+        assert trimmed is True
+    else:
+        assert trimmed is False
 
 
 def test_the_width_never_takes_the_job_past_its_read_budget():
