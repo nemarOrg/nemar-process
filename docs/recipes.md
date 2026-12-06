@@ -452,7 +452,8 @@ A round costs what one Zapline-plus fit costs: on one thread, a 64-channel, 30-m
 For a recording with a round kept, the step holds the copy before beside the copy after until the bad-channel step has run, for the collateral: one float64 copy (8 bytes per channel-sample) more than 1.0.0-b4 held there.
 A second round holds the first round's copy beside the copy before while Zapline-plus fits it, one copy more than a first round.
 The engine's own cleaned copy is dropped as soon as a round has its report, the opened copy is not kept once the flat-line step has handed on its own, and the collateral's spectrum is taken eight channels at a time.
-The width rule's figure (88 bytes per channel-sample, 110 under its margin, against a measured peak of about 85) was not measured again with those copies.
+The survey's memory is released before the first recording and again at the start of every recording (the garbage collector, then the C library's `malloc_trim`), so the width rule's figure (88 bytes per channel-sample, 110 under its margin) is a recording's own share and not the survey's high-water mark.
+The release returns memory to the system only under glibc, as in the image; on another C library (macOS, musl) only the garbage collector runs and the process keeps what its allocator retains.
 Zapline-plus recommends a rate of 250 to 500 Hz and logs a warning above 500 Hz; the floor does not resample, so a long recording at a high archive rate costs more (the Zarr serving copy is at most 250 Hz).
 
 What it leaves.
