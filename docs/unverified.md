@@ -156,7 +156,13 @@ Abbreviations used here: European Data Format (EDF), BioSemi Data Format (BDF), 
 - **Units.**
   `robustAmplitude` is in the unit the loader delivers: microvolts (uV) for EDF and BDF files, as read.
   A source in another unit would be wrong by a constant factor.
-  It is recorded as "as loaded" and not verified for other sources.
+  Since `nemar-floor` 1.0.0-b5 it is recorded with the unit the input states (`uV` on a dataset directory, where eegprep's loaders hand microvolts; on the Zarr input the unit the store states), and that the loaders' values are microvolts is not verified for sources other than EDF and BDF.
+- **The memory of the line-noise step.**
+  For a recording with a round kept, `nemar-floor` 1.0.0-b5 holds the copy before the line-noise step until the bad-channel step has run (one float64 copy more than before).
+  The width rule's bytes per channel-sample were measured before that and not again.
+- **The survey's cost.**
+  The survey for the dataset's mains reads every recording once before the first is processed, one at a time in the command's own process, also in a run restricted to some recordings.
+  Its wall time on a large dataset of the serving copy was not measured.
 - **Loaders.**
   The BrainVision route was run by the phase plan on a real recording, and `.edf` and a set saved with an empty `etc` were run here.
   A `.set` with a separate `.fdt` and a `.bdf` were read in eegprep's source and not run through the whole floor.
