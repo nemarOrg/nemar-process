@@ -333,7 +333,7 @@ def test_a_recording_the_survey_cannot_open_gives_no_vote_and_is_counted(cli, tm
     dataset = tmp_path / "ds"
     paths = ms.write_dataset(dataset, [(ms.signal(seed, 60.0), 50) for seed in (1, 2, 3)])
     (dataset / paths[1]).write_text("this is not a BrainVision header", encoding="utf-8")
-    code, _out, _err = cli(
+    code, _out, err = cli(
         "run", "nemar-floor", "--dataset-dir", dataset, "--out", tmp_path / "out", *IDENTITY
     )
     assert code == 0
@@ -345,6 +345,9 @@ def test_a_recording_the_survey_cannot_open_gives_no_vote_and_is_counted(cli, tm
     assert block["votes"]["line"] == {"50": 0, "60": 2}
     assert [row["status"] for row in rows] == ["succeeded", "failed", "succeeded"]
     assert rows[1]["code"] == "load_failed"
+    # the run's log says what the survey read
+    (line,) = [text for text in err.splitlines() if text.startswith("survey ")]
+    assert line.startswith("survey recordings=3 surveyed=2 unopened=1 mains=60 basis=line seconds=")
 
 
 def test_the_declared_value_is_read_from_a_recording_whose_signal_cannot_be_surveyed(cli, tmp_path):

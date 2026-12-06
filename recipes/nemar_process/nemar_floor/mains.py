@@ -34,6 +34,8 @@ recording is processed with. Nothing here changes a sample or fits anything.
 from __future__ import annotations
 
 import math
+import sys
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -318,6 +320,7 @@ def survey(
     """
     found: list[Surveyed] = []
     unopened: dict[str, int] = {}
+    began = time.monotonic()
     for read, stimulation_hz in readers:
         declared: float | int | None = None
         try:
@@ -330,4 +333,17 @@ def survey(
             unopened[error.code] = unopened.get(error.code, 0) + 1
             excess = dict.fromkeys(qc.LINE_FREQUENCIES)
         found.append(Surveyed(excess, tuple(stimulation_hz), declared))
-    return block_of(found, unopened)
+    block = block_of(found, unopened)
+    # the run's log says what the survey read and how long it took (the run is otherwise silent here)
+    sys.stderr.write(
+        "survey recordings={} surveyed={} unopened={} mains={} basis={} seconds={:.1f}\n".format(
+            len(found),
+            block["surveyed"],
+            sum(unopened.values()),
+            block["mains_hz"],
+            block["basis"],
+            time.monotonic() - began,
+        )
+    )
+    sys.stderr.flush()
+    return block

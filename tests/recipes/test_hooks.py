@@ -624,3 +624,66 @@ def test_a_budget_is_a_positive_finite_number_of_seconds(text):
     assert TIME_BUDGET_S.parse(text) == float(text)
     assert TIME_BUDGET_S.flag == "--time-budget-s"
     assert TIME_BUDGET_S.default is None
+
+
+# ---- prepare and table_extras ---------------------------------------------------------------------------
+
+
+def test_a_recipe_that_declares_neither_hook_prepares_nothing_and_adds_no_key(
+    tmp_path, cli, monkeypatch, clock
+):
+    """The defaults leave a run as it was: nothing is prepared, every recording sees an empty mapping
+    and the dataset record gains no key (the floor's own are its survey's and its status counts)."""
+    from nemar_process.common import recipe as recipes
+
+    seen = []
+
+    def run(recording, context, directory, *, loaded=None):
+        seen.append(dict(context.prepared))
+        return outputs.run_recording(recording, context, directory, loaded=loaded)
+
+    register(
+        monkeypatch,
+        run_recording=run,
+        prepare=recipes._nothing_prepared,
+        table_extras=recipes._no_table_extras,
+        dataset_extras=recipes._no_record_extras,
+    )
+    code, _stdout, stderr, out = run_toy(cli, tmp_path, dataset_of(tmp_path / "d", 2))
+    assert code == 0
+    assert seen == [{}, {}]
+    assert "survey" not in stderr
+    nemar = nemar_of(out)
+    assert "mains" not in nemar
+    assert "line_steps" not in nemar
+    assert recipes.Recipe.__dataclass_fields__["prepare"].default is recipes._nothing_prepared
+    assert recipes.Recipe.__dataclass_fields__["table_extras"].default is recipes._no_table_extras
+
+
+def test_a_prepare_that_is_refused_ends_the_run_with_no_table_and_no_record(
+    tmp_path, cli, monkeypatch, clock
+):
+    """The progress file exists while the recipe prepares, with the recordings discovered and none
+    running, and a refusal (the floor's survey meeting a recording a rerun might read) ends the run as
+    a dataset it cannot read, with nothing keyed."""
+    from nemar_process.common import progress
+    from nemar_process.common.recipe import PrepareRefused
+
+    # the launcher's root: the progress file is under it
+    monkeypatch.setenv("NEMAR_OUT", str(tmp_path))
+    seen = []
+
+    def prepare(context):
+        seen.append(json.loads(progress.location(tmp_path).read_text(encoding="utf-8")))
+        raise PrepareRefused("read_unavailable")
+
+    register(monkeypatch, prepare=prepare)
+    code, stdout, stderr, out = run_toy(cli, tmp_path, dataset_of(tmp_path / "d", 2))
+    assert code == command.EXIT_DATASET_UNREADABLE == 6
+    assert stderr.strip().splitlines()[-1] == "prepare_refused: read_unavailable"
+    assert stdout == ""
+    (begun,) = seen
+    assert (begun["discovered"], begun["running"]) == (2, [])
+    assert not (out / "desc-nemarfloor_recordings.tsv").exists()
+    assert not (out / "desc-nemarfloor_signalJourney.json").exists()
+    assert not progress.location(tmp_path).exists()

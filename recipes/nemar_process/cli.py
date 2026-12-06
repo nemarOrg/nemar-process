@@ -960,15 +960,6 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         except RunRefused as error:
             print("run_refused: {}".format(error.word), file=sys.stderr)
             return EXIT_USAGE
-        # what the recipe decides from the whole dataset before any recording (``Recipe.prepare``: the
-        # floor's survey of every recording for the dataset's mains); every recording gets it, and a
-        # refusal (``PrepareRefused``) ends the run before anything is written
-        try:
-            context = replace(context, prepared=frozen(recipe.prepare(context)))
-        except (PrepareRefused, OSError) as error:
-            word = getattr(error, "word", type(error).__name__)
-            print("prepare_refused: {}".format(word), file=sys.stderr)
-            return EXIT_DATASET_UNREADABLE
         # the local progress file the launcher reports live progress from (ADR 0134); it stays through
         # finalize (the `finally` below) and is removed once the dataset record is written or refused
         tracker = progress.begin(recipe, out, table_path)
@@ -977,6 +968,18 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
                 with table.TableWriter(table_path, recipe.columns) as writer:
                     if tracker is not None:
                         tracker.discovered(len(items))  # every item gets exactly one row
+                    # what the recipe decides from the whole dataset before any recording
+                    # (``Recipe.prepare``: the floor's survey of every recording for the dataset's
+                    # mains), after the progress file exists, so the run is not silent meanwhile;
+                    # every recording gets it. A refusal ends the run with no table and no record
+                    try:
+                        context = replace(context, prepared=frozen(recipe.prepare(context)))
+                    except (PrepareRefused, OSError) as error:
+                        writer.close()
+                        table_path.unlink(missing_ok=True)
+                        word = getattr(error, "word", type(error).__name__)
+                        print("prepare_refused: {}".format(word), file=sys.stderr)
+                        return EXIT_DATASET_UNREADABLE
                     if width > 1:
                         try:
                             run_at_once(

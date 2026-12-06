@@ -474,7 +474,8 @@ class Recipe:
       from the run's context (its dataset directory or its source: every recording of the dataset,
       also in a run restricted to some); the command calls it once, in its own process, after the
       output directory is prepared and before the first recording, and every recording, in a worker
-      process too, gets what it returned as ``RunContext.prepared`` (plain values that pickle). The
+      process too, gets what it returned as ``RunContext.prepared`` (plain values that pickle). It
+      runs once the progress file exists, and may raise ``PrepareRefused`` to end the run. The
       default prepares nothing (the floor's is the survey that decides the dataset's mains).
     * ``table_extras``: keys added to ``extensions.nemar`` of the dataset record, computed from the
       typed rows of the recordings table (a count of the recordings by a column's word), in a run
