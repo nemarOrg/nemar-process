@@ -179,6 +179,9 @@ MAX_ROUNDS = 2
 # can lie outside the engine's search, so the frequency given is then located on one window as long
 # as the copy (``linenoise.given_frequency``).
 ENGINE_PEAK_TOLERANCE_HZ = 0.05
+# The detail of a recording whose spectrum has a bin of no power where the statistics read it: it is
+# not fitted, and its word is ``frequency_not_measurable``.
+LINE_ZERO_POWER_BIN = "zero_power_bin"
 
 # The one status word a recording's line-noise step ends with (``line_step`` in the table). A round was
 # kept in the first two; no sample was changed in the others, of which the last four are skips: the

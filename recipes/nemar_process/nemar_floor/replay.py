@@ -189,6 +189,10 @@ def replay(
 
     # 6 Zapline-plus: the floor's rule says whether it ran; the stages it kept are applied, never fitted
     skip = pipeline.line_noise_skip(mains, line_before, opened.duration, int(work["data"].shape[0]))
+    if skip is None and line["detail"] == steps.LINE_ZERO_POWER_BIN:
+        # the floor found a bin of no power where its statistics read the spectrum, and assessed
+        # nothing: the spectrum is not taken again, the stored detail says so
+        skip = steps.LINE_NOT_MEASURABLE
     stored: dict[str, Any] | None = None
     removed_hz: list[float] = []
     if skip is not None:

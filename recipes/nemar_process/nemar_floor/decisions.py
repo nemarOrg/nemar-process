@@ -608,7 +608,8 @@ def _hold_line(line_noise: Mapping[str, Any], row: Mapping[str, Any]) -> None:
     """The line-noise block as the floor writes it (``pipeline.line_block``): the dataset's mains (50,
     60 or null) with a basis that agrees with it, the row's ``line_hz``; one status word of the nine;
     the rounds kept, at most the rounds fitted, with one entry per fitted round in order (kept or
-    undone, ``linenoise.ROUND_KEYS``); and stored stages if and only if a round was kept."""
+    undone, ``linenoise.ROUND_KEYS``); a detail only where a bin of no power made the recording not
+    measurable; and stored stages if and only if a round was kept."""
     mains, basis, status = (line_noise.get(key) for key in ("mainsHz", "mainsBasis", "status"))
     if not (isinstance(basis, str) and basis in steps.MAINS_BASES) or (mains is None) != (
         basis == steps.MAINS_BASES[-1]
@@ -637,6 +638,11 @@ def _hold_line(line_noise: Mapping[str, Any], row: Mapping[str, Any]) -> None:
     ):
         raise DecisionsError("format")
     if sum(1 for entry in rounds if entry["kept"]) != kept:
+        raise DecisionsError("format")
+    detail = line_noise.get("detail")
+    if detail not in (None, steps.LINE_ZERO_POWER_BIN) or (
+        detail is not None and status != steps.LINE_NOT_MEASURABLE
+    ):
         raise DecisionsError("format")
     if "zapline" not in line_noise:
         raise DecisionsError("format")

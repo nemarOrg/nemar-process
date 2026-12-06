@@ -427,6 +427,7 @@ LINE_KEYS = (
     "roundsFitted",
     "roundsKept",
     "rounds",
+    "detail",
     "collateral",
 )
 # The two sets of the collateral measure, each with the three bands of ``qc.collateral``.
@@ -442,6 +443,7 @@ def line_block(
     before: linenoise.Examined | None = None,
     after: linenoise.Examined | None = None,
     fitted: linenoise.Fitted | None = None,
+    detail: str | None = None,
 ) -> dict[str, Any]:
     """What the line-noise step decided on one recording, as ``_filters.json`` states it beside the
     measurement and the stored stages: the mains and its basis, the class and the status word, the
@@ -470,6 +472,8 @@ def line_block(
         # every fitted round, kept or undone: the frequency given to the engine, the grid it was
         # located on, the chunks and the chunks with a detected peak
         "rounds": [] if fitted is None else [dict(entry) for entry in fitted.rounds],
+        # a word that says more of the status (``steps.LINE_ZERO_POWER_BIN``), or null
+        "detail": detail,
         "collateral": None,
     }
 
@@ -575,6 +579,18 @@ def line_noise(
         )
     assert mains.hz is not None
     examined, fitted = examine_and_fit(work, mains)
+    if examined.unmeasurable:
+        # a bin of no power where the statistics read the spectrum: nothing was assessed
+        line_noise_skipped(recipe, steps.LINE_NOT_MEASURABLE)
+        line_after = dict(line_before)
+        line = line_block(
+            mains,
+            steps.LINE_NOT_MEASURABLE,
+            line_before,
+            line_after,
+            detail=steps.LINE_ZERO_POWER_BIN,
+        )
+        return LineNoise(work, line, None, line_after, [])
     stored = None if fitted is None else fitted.stored
     after = examined
     line_after = dict(line_before)

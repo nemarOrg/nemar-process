@@ -280,6 +280,8 @@ def test_stored_stages_that_cannot_be_applied_to_the_recording_are_refused(fixtu
         pytest.param(lambda line: line["rounds"][0].update(kept=False), id="a kept round undone"),
         pytest.param(lambda line: line["rounds"][0].update(round=2), id="a round out of order"),
         pytest.param(lambda line: line["rounds"][0].pop("gridHz"), id="a round without its grid"),
+        pytest.param(lambda line: line.update(detail="zero_power_bin"), id="a detail elsewhere"),
+        pytest.param(lambda line: line.update(detail="faint"), id="a detail that is no word"),
     ],
 )
 def test_a_line_block_that_contradicts_itself_is_no_document(fixture_run, change):

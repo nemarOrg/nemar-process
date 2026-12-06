@@ -298,23 +298,19 @@ def mains_statistics(
     when several are equal). ``E`` is that value minus the mean over the two bands 1 to 3 Hz below and
     above the peak. ``N`` is the median within ``DIP_SEARCH_HZ`` of the mains minus the mean over the
     two bands 1.5 to 3 Hz below and above the mains: far below zero where the source filtered the
-    mains out. A statistic that is not finite is None.
+    mains out. When any value of the spectrum that either statistic reads is not finite (a bin of
+    no power), neither has a value: both are None (``linenoise.Examined.unmeasurable``).
     """
     near = np.abs(freqs - mains) <= PEAK_SEARCH_HZ
     peak_hz = float(freqs[near][np.argmax(spectrum[near])])
-    with np.errstate(invalid="ignore"):
-        peak = float(
-            spectrum[near].max() - spectrum[_two_bands(freqs, peak_hz, *PEAK_BASELINE_HZ)].mean()
-        )
-        dip = float(
-            np.median(spectrum[np.abs(freqs - mains) <= DIP_SEARCH_HZ])
-            - spectrum[_two_bands(freqs, mains, *DIP_BASELINE_HZ)].mean()
-        )
-    return (
-        peak_hz,
-        peak if math.isfinite(peak) else None,
-        dip if math.isfinite(dip) else None,
-    )
+    peak_sides = _two_bands(freqs, peak_hz, *PEAK_BASELINE_HZ)
+    middle = np.abs(freqs - mains) <= DIP_SEARCH_HZ
+    dip_sides = _two_bands(freqs, mains, *DIP_BASELINE_HZ)
+    if not np.isfinite(spectrum[near | peak_sides | middle | dip_sides]).all():
+        return peak_hz, None, None
+    peak = float(spectrum[near].max() - spectrum[peak_sides].mean())
+    dip = float(np.median(spectrum[middle]) - spectrum[dip_sides].mean())
+    return peak_hz, peak, dip
 
 
 def reference_spectrum(data: np.ndarray, rate: float) -> tuple[np.ndarray, np.ndarray]:

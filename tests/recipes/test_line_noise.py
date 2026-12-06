@@ -384,6 +384,32 @@ def test_a_short_recording_is_given_the_lines_frequency_and_ends_cleaned(rate, s
     assert (left.line["status"], left.line["rounds"], left.stored) == ("no_line", [], None)
 
 
+# ---- a bin of no power ---------------------------------------------------------------------------
+
+
+def test_a_bin_of_no_power_is_not_measurable_and_nothing_is_fitted(synthetic):
+    """A channel of exact zeros has no power in any bin, so the mean over channels of the dB is not
+    finite where the statistics read it: the recording is not assessed, with the detail that says why."""
+    data = synthetic["S5"][0].copy()
+    data[3] = 0.0
+    recipe, done = stepped(data, 60)
+    assert linenoise.examine(data, syn.FS, 60).unmeasurable
+    assert (done.line["status"], done.line["detail"]) == (
+        "frequency_not_measurable",
+        "zero_power_bin",
+    )
+    assert (done.line["class"], done.line["peakDbBefore"], done.line["rounds"]) == (None, None, [])
+    assert done.work["data"] is data
+    assert done.stored is None
+    assert [s["reason"] for s in recipe.skipped if s["step_id"] == "line_noise"] == [
+        "frequency_not_measurable"
+    ]
+    assert not [s for s in recipe.steps if s.step_id == "line_noise"]
+    # every other recording has no detail
+    assert synthetic["S5"][2].line["detail"] is None
+    assert synthetic["S1"][2].line["detail"] is None
+
+
 # ---- the collateral is recorded, signed, and discards nothing -----------------------------------
 
 

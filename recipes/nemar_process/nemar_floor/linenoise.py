@@ -202,6 +202,12 @@ class Examined:
     grid_hz: float = 0.0
 
     @property
+    def unmeasurable(self) -> bool:
+        """Whether the spectrum has a bin of no power where the statistics read it: neither has a
+        value, and the recording is not fitted (``steps.LINE_ZERO_POWER_BIN``)."""
+        return self.peak_db is None or self.dip_db is None
+
+    @property
     def line_class(self) -> str:
         present, notched, none = steps.LINE_CLASSES
         if self.peak_db is not None and self.peak_db >= steps.LINE_PRESENT_DB:
