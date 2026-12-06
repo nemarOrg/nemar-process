@@ -243,6 +243,9 @@ DIP_BASELINE_HZ = (1.5, 3.0)
 # The collateral measure's Welch estimate: Hann windows of 4 s, half overlap, no detrending.
 COLLATERAL_WINDOW_S = 4.0
 COLLATERAL_OVERLAP_S = 2.0
+# Channels whose Welch estimate is taken at a time (``reference_spectrum``): the re-referenced block
+# and its segments are the only copies made.
+COLLATERAL_CHANNEL_BLOCK = 8
 # Its bands, in hertz: below the mains (from 11 to 1 Hz under it), alpha and beta.
 COLLATERAL_BELOW_HZ = (11.0, 1.0)
 COLLATERAL_ALPHA_HZ = (8.0, 13.0)
@@ -297,19 +300,35 @@ def mains_statistics(
 
 def reference_spectrum(data: np.ndarray, rate: float) -> tuple[np.ndarray, np.ndarray]:
     """The mean over channels of the dB of the Welch spectrum (Hann, 4 s windows, 2 s overlap, no
-    detrending) of the copy re-referenced to its channel average, and the frequencies."""
-    referenced = data - data.mean(axis=0, keepdims=True)
-    freqs, power = welch(
-        referenced,
-        fs=rate,
-        window="hann",
-        nperseg=int(COLLATERAL_WINDOW_S * rate),
-        noverlap=int(COLLATERAL_OVERLAP_S * rate),
-        detrend=False,
-        axis=1,
-    )
-    with np.errstate(divide="ignore"):
-        return (10.0 * np.log10(power)).mean(axis=0), np.asarray(freqs)
+    detrending) of the copy re-referenced to its channel average, and the frequencies.
+
+    It is taken ``COLLATERAL_CHANNEL_BLOCK`` channels at a time, so that neither the re-referenced
+    copy nor Welch's segments are ever held for the whole recording. The channels' dB are added one
+    channel at a time, in order, which is the sum ``mean(axis=0)`` takes over the whole array, so the
+    value is that of the whole array to the bit (``tests/recipes/test_qc.py``)."""
+    average = data.mean(axis=0, keepdims=True)
+    total: np.ndarray | None = None
+    freqs = np.empty(0)
+    for start in range(0, int(data.shape[0]), COLLATERAL_CHANNEL_BLOCK):
+        freqs, power = welch(
+            data[start : start + COLLATERAL_CHANNEL_BLOCK] - average,
+            fs=rate,
+            window="hann",
+            nperseg=int(COLLATERAL_WINDOW_S * rate),
+            noverlap=int(COLLATERAL_OVERLAP_S * rate),
+            detrend=False,
+            axis=1,
+        )
+        with np.errstate(divide="ignore"):
+            block = 10.0 * np.log10(power)
+        for row in block:
+            if total is None:
+                total = row.copy()
+            else:
+                total += row
+    if total is None:
+        raise ValueError("a spectrum of no channel")
+    return total / data.shape[0], np.asarray(freqs)
 
 
 def removed_share(

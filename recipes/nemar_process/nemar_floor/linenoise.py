@@ -167,7 +167,8 @@ def one_round(
     round(C / 5) components.
     """
     view = {"data": data, "srate": float(rate), "trials": 1, "etc": {}}
-    _, report = zapline_plus(view, [peak_hz], **steps.removal_call())
+    # only the report is kept: the engine's own cleaned copy is dropped at once
+    report = zapline_plus(view, [peak_hz], **steps.removal_call())[1]
     if len(report["filters"]) != 1:
         raise StageUnexpected("one explicit frequency gives one stage")
     found = [bool(value) for value in report["analyticsResults"]["foundNoise"][0]]
@@ -252,6 +253,7 @@ def fit(work: Mapping[str, Any], mains: int, examined: Examined) -> Fitted:
     left = excess_at(first, rate, mains)
     if steps.MAX_ROUNDS > 1 and left is not None and left > steps.SECOND_ROUND_DB:
         second, stage, found = one_round(first, rate, peak_hz)
+        del first  # the second round's copy is all that is still read
         fitted = 2
         if _lowered(after_first.peak_db, examine(second, rate, mains).peak_db):
             kept.append(_stage(2, peak_hz, stage, found))

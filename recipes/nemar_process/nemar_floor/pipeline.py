@@ -154,6 +154,13 @@ class Opened:
     indices: list[int]
     signal_names: list[str]
 
+    def take(self) -> dict[str, Any]:
+        """The working copy, handed on once (to ``flatline``): the opened recording holds it no
+        longer, so a step that returns a new copy (``flatline`` removing a channel) leaves no second,
+        dead copy alive through the steps after it, the line-noise engine's among them."""
+        work, self.work = self.work, {}
+        return work
+
 
 # eegprep's unit: its loaders hand the floor microvolts; the serving copy states its own.
 LOADER_UNIT = "uV"
@@ -856,7 +863,7 @@ def process(
     unit = unit_of(loaded)
     opened = open_recording(recipe, loaded)
     srate, signal_names = opened.srate, opened.signal_names
-    work, kept_after_flatline, stretches = flatline(recipe, opened.work, signal_names)
+    work, kept_after_flatline, stretches = flatline(recipe, opened.take(), signal_names)
     work, drift_filter = drift(recipe, work)
 
     # 5 line noise: measure; 6 Zapline-plus at the dataset's mains, where a line stands there

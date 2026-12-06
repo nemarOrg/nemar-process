@@ -648,3 +648,21 @@ def test_the_collateral_is_the_welch_estimate_of_the_average_referenced_copies()
     assert found["alpha"] != 0.0
     assert found["beta"] is not None
     assert abs(found["beta"]) < 1e-6  # nothing was changed in beta
+
+
+@pytest.mark.parametrize("channels", [1, 8, 9, 19, 64])
+def test_the_reference_spectrum_in_channel_blocks_is_the_whole_arrays_to_the_bit(channels):
+    """The spectrum is taken a few channels at a time to bound its memory, and its value is still the
+    whole array's, bit for bit, across block boundaries (the order of the sum is kept)."""
+    from scipy import signal
+
+    rate = 250.0
+    data = 10.0 * noise(channels, 30, rate, seed=channels)
+    referenced = data - data.mean(axis=0, keepdims=True)
+    freqs, power = signal.welch(
+        referenced, fs=rate, window="hann", nperseg=1000, noverlap=500, detrend=False, axis=1
+    )
+    spectrum, found = qc.reference_spectrum(data, rate)
+    assert np.array_equal(found, freqs)
+    assert np.array_equal(spectrum, (10.0 * np.log10(power)).mean(axis=0))
+    assert qc.COLLATERAL_CHANNEL_BLOCK < 19

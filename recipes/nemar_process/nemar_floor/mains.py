@@ -269,7 +269,7 @@ def excess_of(loaded: Loaded) -> dict[int, float | None]:
 
     recipe = plans.Plan(steps.RECIPE_ID, steps.RECIPE_VERSION)
     opened = pipeline.open_recording(recipe, loaded)
-    work, _kept, _flat = pipeline.flatline(recipe, opened.work, opened.signal_names)
+    work, _kept, _flat = pipeline.flatline(recipe, opened.take(), opened.signal_names)
     work, _drift = pipeline.drift(recipe, work)
     return qc.line_noise_excess(work)
 

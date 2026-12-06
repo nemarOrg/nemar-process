@@ -164,7 +164,7 @@ def replay(
 
     # 3 flatline, run again: its removal changes the copy, and it must remove the table's flat channels
     # and find the stretches the floor recorded
-    work, kept_after_flatline, stretches = pipeline.flatline(recipe, opened.work, signal_names)
+    work, kept_after_flatline, stretches = pipeline.flatline(recipe, opened.take(), signal_names)
     if not np.array_equal(~kept_after_flatline, table["flat"]):
         raise ReplayMismatch("flatline", "flat_channels")
     if [list(pair) for pair in stretches] != decisions.flat_segments(document["steps"]):
