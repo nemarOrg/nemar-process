@@ -37,6 +37,7 @@
         "beta": 0.032189
       }
     },
+    "detail": null,
     "dipDbAfter": 0.486532,
     "dipDbBefore": 3.294065,
     "excessDbAfter": 0.835,
@@ -48,6 +49,16 @@
     "peakHz": 60.009765625,
     "powerLineHzDeclared": 60,
     "remeasured": true,
+    "rounds": [
+      {
+        "frequencyHz": 60.009765625,
+        "gridHz": 0.0244140625,
+        "kept": true,
+        "nChunks": 4,
+        "nChunksWithPeak": 4,
+        "round": 1
+      }
+    ],
     "roundsFitted": 1,
     "roundsKept": 1,
     "status": "cleaned",

@@ -34,7 +34,7 @@
         "torch": "2.12.1",
         "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
       },
-      "floor_plan_hash": "sha256:f41117557f00152e92db8234065420e05c477699e3d7e339be2076e2278e6a25",
+      "floor_plan_hash": "sha256:1626deae4b81381531871f67edb9a76a77245e17968cdfe6f8ec988c0011455f",
       "ica": {
         "asr": {
           "channels": [
@@ -556,7 +556,7 @@
           "file_sha256": null,
           "image_digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
           "input_digest": "sha256:3a5e61929fd0bec6eca8a857acb77b13caf037ade2dd28bfbd460851d8c4de06",
-          "plan_hash": "sha256:f41117557f00152e92db8234065420e05c477699e3d7e339be2076e2278e6a25",
+          "plan_hash": "sha256:1626deae4b81381531871f67edb9a76a77245e17968cdfe6f8ec988c0011455f",
           "recipe": {
             "id": "nemar-floor",
             "version": "1.0.0-b5"
@@ -932,8 +932,8 @@
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_filters.json",
           "role": "filters.json",
-          "sha256": "0ba0fe64325d3534e350378c57195799c18e86002bb83774f8725d144655e911",
-          "size": 9264
+          "sha256": "ed5823da0997b930cb9f2bcaa423384145ebdbcb10c12ada0e21a52b76a9da83",
+          "size": 9485
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json",
@@ -1263,7 +1263,7 @@
           "size": 84197
         }
       ],
-      "plan_hash": "sha256:9171b004137108aeffc0d7a0a4858c6a6231748f5360daff648295cedcdac05f",
+      "plan_hash": "sha256:e57d793d78012476750d6fbb91c9bd8cd57c062d78f00cb7ce478c2960557e4d",
       "plugins": [
         {
           "checkpoint": "quality",
@@ -2052,7 +2052,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition: the quality floor, ASR with its state, the average reference, pAMICA's independent components and ICLabel (eegprep).",
-    "executionDate": "2026-12-06T10:33:15Z",
+    "executionDate": "2026-12-06T22:16:59Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b5"
@@ -2060,7 +2060,7 @@
   "processingSteps": [
     {
       "description": "Load recording",
-      "executionDateTime": "2026-12-06T10:33:11Z",
+      "executionDateTime": "2026-12-06T22:16:55Z",
       "inputSources": [
         {
           "entityLabels": {
@@ -2116,7 +2116,7 @@
         "load"
       ],
       "description": "Select the channels typed EEG",
-      "executionDateTime": "2026-12-06T10:33:11Z",
+      "executionDateTime": "2026-12-06T22:16:55Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after load",
@@ -2158,7 +2158,7 @@
         "signal_channels"
       ],
       "description": "Detect flat-line channels",
-      "executionDateTime": "2026-12-06T10:33:11Z",
+      "executionDateTime": "2026-12-06T22:16:55Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after signal_channels",
@@ -2201,7 +2201,7 @@
         "flatline"
       ],
       "description": "Remove slow drifts",
-      "executionDateTime": "2026-12-06T10:33:11Z",
+      "executionDateTime": "2026-12-06T22:16:55Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after flatline",
@@ -2242,7 +2242,7 @@
         "drift"
       ],
       "description": "Measure line noise",
-      "executionDateTime": "2026-12-06T10:33:11Z",
+      "executionDateTime": "2026-12-06T22:16:55Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after drift",
@@ -2321,7 +2321,7 @@
         "line_noise_measure"
       ],
       "description": "Remove line noise at the dataset's mains frequency with Zapline-plus, where a line stands there (spatial filters fitted per chunk, kept only in chunks with a detected peak)",
-      "executionDateTime": "2026-12-06T10:33:12Z",
+      "executionDateTime": "2026-12-06T22:16:55Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after line_noise_measure",
@@ -2388,6 +2388,7 @@
             "window_s": 4.0
           },
           "components_cap_divisor": 5,
+          "engine_peak_tolerance_hz": 0.05,
           "line_present_db": 4.0,
           "mains": {
             "bases": [
@@ -2445,6 +2446,7 @@
             4
           ]
         ],
+        "detail": null,
         "dipDbAfter": 0.486532,
         "dipDbBefore": 3.294065,
         "excessDbAfter": 0.835,
@@ -2460,6 +2462,16 @@
         "peakDbAfter": 3.61662,
         "peakDbBefore": 17.209303,
         "peakHz": 60.009765625,
+        "rounds": [
+          {
+            "frequencyHz": 60.009765625,
+            "gridHz": 0.0244140625,
+            "kept": true,
+            "nChunks": 4,
+            "nChunksWithPeak": 4,
+            "round": 1
+          }
+        ],
         "roundsFitted": 1,
         "roundsKept": 1,
         "status": "cleaned"
@@ -2477,7 +2489,7 @@
         "line_noise"
       ],
       "description": "Detect bad channels",
-      "executionDateTime": "2026-12-06T10:33:12Z",
+      "executionDateTime": "2026-12-06T22:16:56Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after line_noise",
@@ -2544,7 +2556,7 @@
         "bad_channels"
       ],
       "description": "Detect bad windows",
-      "executionDateTime": "2026-12-06T10:33:13Z",
+      "executionDateTime": "2026-12-06T22:16:57Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after bad_channels",
@@ -2637,7 +2649,7 @@
         "bad_windows"
       ],
       "description": "Quality metrics",
-      "executionDateTime": "2026-12-06T10:33:13Z",
+      "executionDateTime": "2026-12-06T22:16:57Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after bad_windows",
@@ -2687,7 +2699,7 @@
         "qc"
       ],
       "description": "Repair bursts with artifact subspace reconstruction, keeping its calibration state, and measure the share of samples it repairs",
-      "executionDateTime": "2026-12-06T10:33:13Z",
+      "executionDateTime": "2026-12-06T22:16:57Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after qc",
@@ -2751,7 +2763,7 @@
         "asr"
       ],
       "description": "Re-reference to the average of the good channels",
-      "executionDateTime": "2026-12-06T10:33:13Z",
+      "executionDateTime": "2026-12-06T22:16:57Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after asr",
@@ -2787,7 +2799,7 @@
         "reref"
       ],
       "description": "Decompose the repaired, re-referenced data into independent components",
-      "executionDateTime": "2026-12-06T10:33:14Z",
+      "executionDateTime": "2026-12-06T22:16:58Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after reref",
@@ -2918,7 +2930,7 @@
         "ica"
       ],
       "description": "Classify the components with ICLabel",
-      "executionDateTime": "2026-12-06T10:33:15Z",
+      "executionDateTime": "2026-12-06T22:16:59Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after ica",
@@ -2985,7 +2997,7 @@
         "iclabel"
       ],
       "description": "Quality plugin nemar-quality 0.2.0 (quality)",
-      "executionDateTime": "2026-12-06T10:33:15Z",
+      "executionDateTime": "2026-12-06T22:16:59Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after iclabel",
@@ -3051,7 +3063,7 @@
         "nemar-quality"
       ],
       "description": "Quality plugin nemar-spectrum 0.1.0 (quality)",
-      "executionDateTime": "2026-12-06T10:33:15Z",
+      "executionDateTime": "2026-12-06T22:16:59Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after nemar-quality",
