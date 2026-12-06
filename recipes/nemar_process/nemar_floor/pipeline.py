@@ -472,7 +472,7 @@ def line_block(
         # every fitted round, kept or undone: the frequency given to the engine, the grid it was
         # located on, the chunks and the chunks with a detected peak
         "rounds": [] if fitted is None else [dict(entry) for entry in fitted.rounds],
-        # a word that says more of the status (``steps.LINE_ZERO_POWER_BIN``), or null
+        # a word that says more of the status (``steps.LINE_NOT_MEASURABLE_DETAILS``), or null
         "detail": detail,
         "collateral": None,
     }
@@ -580,7 +580,8 @@ def line_noise(
     assert mains.hz is not None
     examined, fitted = examine_and_fit(work, mains)
     if examined.unmeasurable:
-        # a bin of no power where the statistics read the spectrum: nothing was assessed
+        # a band of no bin, or a bin of no power, where the statistics read the spectrum: nothing
+        # was assessed
         line_noise_skipped(recipe, steps.LINE_NOT_MEASURABLE)
         line_after = dict(line_before)
         line = line_block(
@@ -588,7 +589,7 @@ def line_noise(
             steps.LINE_NOT_MEASURABLE,
             line_before,
             line_after,
-            detail=steps.LINE_ZERO_POWER_BIN,
+            detail=examined.unmeasurable_detail,
         )
         return LineNoise(work, line, None, line_after, [])
     stored = None if fitted is None else fitted.stored

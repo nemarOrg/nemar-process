@@ -291,6 +291,24 @@ def _two_bands(freqs: np.ndarray, center: float, inner: float, outer: float) -> 
     )
 
 
+def _mains_bands(
+    freqs: np.ndarray, mains: float, peak_hz: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The bands ``mains_statistics`` reads besides the peak search: the peak's two side bands, the
+    dip band within ``DIP_SEARCH_HZ`` of the mains, and the dip's two side bands."""
+    return (
+        _two_bands(freqs, peak_hz, *PEAK_BASELINE_HZ),
+        np.abs(freqs - mains) <= DIP_SEARCH_HZ,
+        _two_bands(freqs, mains, *DIP_BASELINE_HZ),
+    )
+
+
+def mains_band_empty(freqs: np.ndarray, mains: float, peak_hz: float) -> bool:
+    """Whether a band ``mains_statistics`` reads holds no bin of the grid (the dip band within 0.25 Hz
+    of the mains on a coarse grid): a statistic of such a band has no value, whatever the signal."""
+    return not all(band.any() for band in _mains_bands(freqs, mains, peak_hz))
+
+
 def mains_statistics(
     spectrum: np.ndarray, freqs: np.ndarray, mains: float
 ) -> tuple[float, float | None, float | None]:
@@ -303,14 +321,12 @@ def mains_statistics(
     two bands 1.5 to 3 Hz below and above the mains: far below zero where the source filtered the
     mains out. When any value of the spectrum that either statistic reads is not finite (a bin of
     no power), or either statistic is not finite (a band that holds no bin of the grid, as within
-    0.25 Hz of the mains on a coarse one), neither has a value: both are None
+    0.25 Hz of the mains on a coarse one: ``mains_band_empty``), neither has a value: both are None
     (``linenoise.Examined.unmeasurable``).
     """
     near = np.abs(freqs - mains) <= PEAK_SEARCH_HZ
     peak_hz = float(freqs[near][np.argmax(spectrum[near])])
-    peak_sides = _two_bands(freqs, peak_hz, *PEAK_BASELINE_HZ)
-    middle = np.abs(freqs - mains) <= DIP_SEARCH_HZ
-    dip_sides = _two_bands(freqs, mains, *DIP_BASELINE_HZ)
+    peak_sides, middle, dip_sides = _mains_bands(freqs, mains, peak_hz)
     if not np.isfinite(spectrum[near | peak_sides | middle | dip_sides]).all():
         return peak_hz, None, None
     # an empty band's median or mean is nan, with numpy's warning: the guard below says so instead

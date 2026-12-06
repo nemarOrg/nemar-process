@@ -182,6 +182,12 @@ ENGINE_PEAK_TOLERANCE_HZ = 0.05
 # The detail of a recording whose spectrum has a bin of no power where the statistics read it: it is
 # not fitted, and its word is ``frequency_not_measurable``.
 LINE_ZERO_POWER_BIN = "zero_power_bin"
+# The detail of a recording whose statistics read a band that holds no bin of the spectrum's grid (the
+# dip band within 0.25 Hz of the mains, on the coarse grid of a short recording): it is not fitted,
+# and its word is ``frequency_not_measurable``. An empty band is named before a bin of no power.
+LINE_NO_BIN_IN_BAND = "no_bin_in_band"
+# The details a ``frequency_not_measurable`` recording may carry, and no other may.
+LINE_NOT_MEASURABLE_DETAILS = (LINE_ZERO_POWER_BIN, LINE_NO_BIN_IN_BAND)
 
 # The one status word a recording's line-noise step ends with (``line_step`` in the table). A round was
 # kept in the first two; no sample was changed in the others, of which the last four are skips: the

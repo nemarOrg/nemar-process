@@ -599,11 +599,30 @@ def test_a_statistic_that_is_not_finite_has_no_value():
 def test_a_dip_band_that_holds_no_bin_gives_neither_statistic():
     """8.1 s at 250 Hz: the mains spectrum's window is 253 samples, padded to 256, a grid of 0.977 Hz
     whose bins nearest 60 Hz (59.57 and 60.55) are both more than 0.25 Hz from it. The dip band holds
-    nothing, so the dip has no value, and then neither statistic has one."""
-    spectrum, freqs = qc.mains_spectrum(noise(4, 8.1, 250), 250.0)
+    nothing, so the dip has no value, and then neither statistic has one. The floor's line-noise step
+    on that copy assesses nothing, and its block says why: ``no_bin_in_band``, not a bin of no power."""
+    from nemar_process.common import plan as plans
+    from nemar_process.nemar_floor import pipeline, steps
+    from nemar_process.nemar_floor.mains import Mains
+
+    data = noise(4, 8.1, 250)
+    spectrum, freqs = qc.mains_spectrum(data, 250.0)
     assert not (np.abs(freqs - 60.0) <= qc.DIP_SEARCH_HZ).any()
-    _peak_hz, peak_db, dip_db = qc.mains_statistics(spectrum, freqs, 60)
+    peak_hz, peak_db, dip_db = qc.mains_statistics(spectrum, freqs, 60)
     assert (peak_db, dip_db) == (None, None)
+    assert qc.mains_band_empty(freqs, 60, peak_hz)
+
+    recipe = plans.Plan(steps.RECIPE_ID, steps.RECIPE_VERSION)
+    work = {"data": data, "srate": 250.0, "pnts": data.shape[1], "nbchan": data.shape[0]}
+    before = qc.line_noise_excess(work)
+    assert before[60] is not None  # the step is not skipped before it examines the copy
+    done = pipeline.line_noise(recipe, work, Mains(60, "line"), before, data.shape[1] / 250.0)
+    assert (done.line["status"], done.line["detail"]) == (
+        "frequency_not_measurable",
+        "no_bin_in_band",
+    )
+    assert done.work["data"] is data
+    assert done.stored is None
 
 
 def test_the_mains_spectrum_is_the_engines_own_over_an_eighth_of_the_recording():

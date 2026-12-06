@@ -200,12 +200,22 @@ class Examined:
     peak_db: float | None
     dip_db: float | None
     grid_hz: float = 0.0
+    band_empty: bool = False
 
     @property
     def unmeasurable(self) -> bool:
-        """Whether the spectrum has a bin of no power where the statistics read it: neither has a
-        value, and the recording is not fitted (``steps.LINE_ZERO_POWER_BIN``)."""
+        """Whether the statistics have no value (a band they read holds no bin of the grid, or the
+        spectrum has a bin of no power where they read it): the recording is not fitted."""
         return self.peak_db is None or self.dip_db is None
+
+    @property
+    def unmeasurable_detail(self) -> str | None:
+        """Why the statistics have no value, the detail of a ``frequency_not_measurable`` recording:
+        ``steps.LINE_NO_BIN_IN_BAND`` for a band that holds no bin, else ``steps.LINE_ZERO_POWER_BIN``;
+        None for a recording that is measurable."""
+        if not self.unmeasurable:
+            return None
+        return steps.LINE_NO_BIN_IN_BAND if self.band_empty else steps.LINE_ZERO_POWER_BIN
 
     @property
     def line_class(self) -> str:
@@ -220,7 +230,10 @@ class Examined:
 def examine(data: np.ndarray, rate: float, mains: float) -> Examined:
     """The mains statistics of a copy (channels by samples)."""
     spectrum, freqs = qc.mains_spectrum(data, rate)
-    return Examined(*qc.mains_statistics(spectrum, freqs, mains), qc.grid_hz(freqs))
+    peak_hz, peak_db, dip_db = qc.mains_statistics(spectrum, freqs, mains)
+    return Examined(
+        peak_hz, peak_db, dip_db, qc.grid_hz(freqs), qc.mains_band_empty(freqs, mains, peak_hz)
+    )
 
 
 def given_frequency(

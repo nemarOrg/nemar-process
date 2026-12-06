@@ -361,7 +361,7 @@ What a recording gets, in this order.
 `too_few_channels` when `round(C / 5)`, the most components the method lets a chunk remove, is 0 (one or two channels), with `C` the channels the step receives.
 Those four are skips: nothing is examined and nothing is stored.
 Otherwise `f_peak`, `E` and `N` are computed at the mains on the copy the drift filter left.
-When a value of `S` that `E` or `N` reads is not finite (a bin of no power, such as a channel of exact zeros gives), the recording is not assessed: it is `frequency_not_measurable` with the detail `zero_power_bin` in its block, nothing is fitted and nothing is stored.
+When a band that `E` or `N` reads holds no bin of the grid of `S` (the band within 0.25 Hz of the mains, on the coarse grid of a short recording), or a value of `S` that they read is not finite (a bin of no power, such as a channel of exact zeros gives), the recording is not assessed: it is `frequency_not_measurable` with the detail `no_bin_in_band` or `zero_power_bin` in its block (`no_bin_in_band` when both hold), nothing is fitted and nothing is stored.
 Otherwise they give the recording's class: `line_present` when `E` is at least 4.0 dB; otherwise `source_notched` when `N` is at most -6.0 dB; otherwise `no_line`.
 Only a `line_present` recording is fitted; every other recording keeps its samples as the drift filter left them, the same bytes.
 
@@ -401,7 +401,7 @@ The status word, one per recording (`line_step` in the table, `lineNoise.status`
 | `no_line` | no line and no source notch at the mains | unchanged |
 | `source_notched` | no line, and the source filtered the mains out | unchanged |
 | `mains_undetermined` | the dataset has no mains (skip) | unchanged |
-| `frequency_not_measurable` | `L` has no value at the mains, or `S` has a bin of no power where `E` or `N` reads it (detail `zero_power_bin`) (skip) | unchanged |
+| `frequency_not_measurable` | `L` has no value at the mains, or a band that `E` or `N` reads holds no bin of `S` (detail `no_bin_in_band`), or `S` has a bin of no power where they read it (detail `zero_power_bin`) (skip) | unchanged |
 | `too_short` | under 8 s (skip) | unchanged |
 | `too_few_channels` | `round(C / 5)` is 0 (skip) | unchanged |
 
@@ -433,7 +433,7 @@ The two are therefore one function of the data and the stored stages (gate I1), 
 | `excessDbBefore`, `excessDbAfter` | `L` at the mains before and after the step (three decimals; null when the dataset has no mains or `L` has no value there) |
 | `roundsFitted`, `roundsKept` | 0 to 2 each |
 | `rounds` | one entry per fitted round, kept or undone, in order: `round` (1 or 2), `kept`, `frequencyHz` (the frequency given to the engine), `gridHz` (the grid it was located on: that of `S`, or of the one-window spectrum on a coarse grid), `nChunks` and `nChunksWithPeak` (the chunks of the round and those in which Zapline-plus detected a peak); so an undone round says whether no chunk had a peak or the fit did not help; `[]` when nothing was fitted |
-| `detail` | `zero_power_bin` for a recording `frequency_not_measurable` because of a bin of no power; null otherwise |
+| `detail` | for a recording `frequency_not_measurable` because of its spectrum, `no_bin_in_band` (a band the statistics read holds no bin) or `zero_power_bin` (a bin of no power); null otherwise |
 | `collateral` | `{"allChannels": {"below", "alpha", "beta"}, "keptChannels": {...}}`, six decimals, signed; null when no round was kept |
 | `zapline` | the kept stages; null when no round was kept |
 

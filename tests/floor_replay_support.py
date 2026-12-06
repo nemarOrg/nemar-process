@@ -149,6 +149,16 @@ def _short_with_line(root: Path) -> Path:
     return _set_dataset(root, data + 2.0 * gains * np.sin(2 * np.pi * 50.0 * t))
 
 
+def _no_bin_at_the_mains(root: Path) -> Path:
+    """Eight correlated channels at 250 Hz for 8.1 s with a 60 Hz line: long enough for Zapline-plus,
+    but the mains spectrum's grid (0.977 Hz) has no bin within 0.25 Hz of 60 Hz, so the dip band is
+    empty and the recording is not assessed (``frequency_not_measurable``, ``no_bin_in_band``)."""
+    samples = round(250 * 8.1)
+    data = correlated_channels(np.random.default_rng(84), 8, samples)
+    t = np.arange(samples) / 250.0
+    return _set_dataset(root, data + 2.0 * np.sin(2 * np.pi * 60.0 * t))
+
+
 def _few(root: Path) -> Path:
     return _set_dataset(root, np.random.default_rng(4).standard_normal((3, 250 * 70)))
 
@@ -188,6 +198,8 @@ class Case:
     # the dataset's mains the recording is processed with, as a run's survey would hand it (basis
     # ``line``); None is a recording that stands alone: its declared value, which only the fixture has
     mains: int | None = None
+    # the detail of the line-noise block (``steps.LINE_NOT_MEASURABLE_DETAILS``), or None
+    detail: str | None = None
 
 
 def _shared_pause(root: Path) -> Path:
@@ -277,6 +289,14 @@ CASES = (
         rounds=1,
         windows=False,
         mains=50,
+    ),
+    Case(
+        "no_bin_at_the_mains",
+        _no_bin_at_the_mains,
+        status="frequency_not_measurable",
+        windows=False,
+        mains=60,
+        detail="no_bin_in_band",
     ),
     Case(
         "too_short_for_zapline",

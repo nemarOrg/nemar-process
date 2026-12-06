@@ -40,6 +40,7 @@ def test_the_case_takes_the_branch_it_is_named_for(case_pair):
     assert bool((ref.kept_after_flatline & ~ref.kept_final).any()) == case.removed
     assert tuple(round(f) for f in ref.metrics["lineNoise"]["removedHz"]) == case.lines
     assert ref.line["status"] == case.status
+    assert ref.line["detail"] == case.detail
     skip = case.status if case.status in steps.LINE_SKIPS else None
     skipped = [s["reason"] for s in ref.plan.skipped if s["step_id"] == "line_noise"]
     assert skipped == ([] if skip is None else [skip])
@@ -53,6 +54,20 @@ def test_the_case_takes_the_branch_it_is_named_for(case_pair):
         case.not_assessed
     )
     assert (ref.sample_mask is not None) == case.windows
+
+
+@pytest.mark.parametrize("detail", ["zero_power_bin", "no_bin_in_band"])
+def test_a_detail_is_held_only_beside_frequency_not_measurable(case_pair, detail):
+    """Each case's own decisions with only the line-noise detail changed: a detail of a recording not
+    assessed is a document beside ``frequency_not_measurable``, and refused beside any other status."""
+    case, one = case_pair
+    document = copy.deepcopy(one.document)
+    document["filters"]["lineNoise"]["detail"] = detail
+    if case.status == steps.LINE_NOT_MEASURABLE:
+        decisions.verify(resigned(document))
+    else:
+        with pytest.raises(decisions.DecisionsError, match="format"):
+            decisions.verify(resigned(document))
 
 
 def test_the_samples_are_the_same_bytes(case_run):

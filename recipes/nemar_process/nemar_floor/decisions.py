@@ -640,7 +640,7 @@ def _hold_line(line_noise: Mapping[str, Any], row: Mapping[str, Any]) -> None:
     if sum(1 for entry in rounds if entry["kept"]) != kept:
         raise DecisionsError("format")
     detail = line_noise.get("detail")
-    if detail not in (None, steps.LINE_ZERO_POWER_BIN) or (
+    if (detail is not None and detail not in steps.LINE_NOT_MEASURABLE_DETAILS) or (
         detail is not None and status != steps.LINE_NOT_MEASURABLE
     ):
         raise DecisionsError("format")
