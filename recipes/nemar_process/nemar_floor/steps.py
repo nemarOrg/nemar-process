@@ -9,6 +9,7 @@ The values are the issue's and the plan's (docs/recipes.md has the table with th
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from eegprep import clean_flatlines, clean_windows
@@ -22,7 +23,7 @@ from nemar_process.common.determinism import SEEDS
 from nemar_process.common.params import signature_defaults
 
 RECIPE_ID = "nemar-floor"
-RECIPE_VERSION = "1.0.0-b4"
+RECIPE_VERSION = "1.0.0-b5"
 
 # The order of the steps (docs/recipes.md). Flatline runs on the unfiltered copy, before the drift
 # filter: after it, a flat stretch is no longer constant to within 20 machine epsilons, and none
@@ -72,8 +73,8 @@ DESCRIPTIONS = {
     "drift": "Remove slow drifts",
     "line_noise_measure": "Measure line noise",
     "line_noise": (
-        "Remove line noise at 50 or 60 Hz and its harmonics with Zapline-plus "
-        "(spatial filters fitted per chunk)"
+        "Remove line noise at the dataset's mains frequency with Zapline-plus, where a line "
+        "stands there (spatial filters fitted per chunk, kept only in chunks with a detected peak)"
     ),
     "bad_channels": "Detect bad channels",
     "bad_windows": "Detect bad windows",
@@ -93,6 +94,12 @@ FLATLINE_CALL: dict[str, Any] = {"max_flatline_duration": 5.0, "max_allowed_jitt
 # eegprep removes nothing, and only logs a warning on this logger, when every channel has a flat
 # portion (sccn/eegprep#535); the floor listens to it for the length of the call and fails.
 FLATLINE_LOGGER = clean_flatlines.__module__
+# A stretch in which every signal channel is constant at once (``clean_flatlines``'s own test, sample
+# to sample) for at least this long is a property of the recording, not of a channel: it is flagged
+# (``FLAT_ALL_REASON``) and left out of the copy ``clean_flatlines`` judges the channels on.
+FLAT_ALL_MIN_S = 1.0
+FLAT_ALL_LABEL = "flat_segment"
+FLAT_ALL_REASON = "flat_all_channels"
 
 DRIFT_FUNCTION = "eegprep.clean_drifts"
 DRIFT_CALL: dict[str, Any] = {"transition": (0.25, 0.75), "attenuation": 80.0, "method": "fft"}
@@ -103,28 +110,24 @@ DRIFT_CALL: dict[str, Any] = {"transition": (0.25, 0.75), "attenuation": 80.0, "
 # ``zapline_plus_apply`` (``nemar_floor/linenoise.py``), as ``replay`` does: no notch is applied.
 ZAPLINE_FUNCTION = "eegprep.zapline_plus"
 ZAPLINE_APPLY_FUNCTION = "eegprep.zapline_plus_apply"
-# The noise frequencies are detected (``noisefreqs`` None), between 3 Hz below 50 Hz and 3 Hz above
-# 60 Hz: half of Zapline-plus's ``detectionWinsize`` (6 Hz), the window its own ``'line'`` mode
-# searches around a line frequency. Not its 17 to 99 Hz default, because the floor runs on every
-# dataset without knowing its paradigm and a steady-state response (an auditory 40 Hz response, a
-# visual flicker response) is a narrow-band peak that detection over that range removes as noise;
-# not ``'line'``, which cleans only the stronger of 50 and 60 Hz. The harmonics are not searched: ZapLine
-# removes them with their fundamental when four things hold (docs/recipes.md, "The line-noise step"):
-# they share the fundamental's spatial pattern (each pattern takes components of its own); their
-# patterns fit under the cap of round(C/5) components a chunk; the line period is a whole number of
-# samples (else the boxcar leaves part of every harmonic in the smoothed part, which no component
-# touches); and the fundamental is detected.
-ZAPLINE_NOISEFREQS = None
-# ``extra_pass_db`` (an EEGPrep extension of sccn/eegprep#1061, the owner's ruling of 2026-12-01): after
-# the plugin's own cleaning, a noise frequency whose excess over its surroundings is still above 3 dB is
-# fitted and cleaned once more (one extra stage, at most once per frequency). It takes out most of what
-# the boxcar's fractional last tap leaves when the line period is not a whole number of samples
-# (docs/recipes.md, "What it leaves"); what is left after it is measured and recorded.
-ZAPLINE_CALL: dict[str, Any] = {"minfreq": 47.0, "maxfreq": 63.0, "extra_pass_db": 3.0}
+# One frequency is ever cleaned: the peak of the whole-recording spectrum within 0.5 Hz of the
+# dataset's mains (``mains.py`` decides the mains; ``qc.mains_statistics`` locates the peak), and only
+# in a recording where a line stands there. Nothing is searched: the 47 to 63 Hz search of 1.0.0-b4
+# found the shoulder of a notch the source applied, and cleaned a frequency that was not the mains.
+# The value below is what the record's parameters state for ``noisefreqs``; the frequency itself is
+# the recording's (``_filters.json``, ``lineNoise.peakHz``).
+ZAPLINE_NOISEFREQS = "peak_near_mains"
+# One round (docs/recipes.md, "The line-noise step"): the fixed count of components is 1 (under 9
+# channels the method's own rule cannot choose any), the adaptive loop is off, so a chunk's fit depends
+# on that chunk alone, and there is no extra pass (a second round is the floor's own decision,
+# ``linenoise.fit``).
+ZAPLINE_CALL: dict[str, Any] = {"fixedNremove": 1, "adaptiveSigma": False, "extra_pass_db": None}
 # Every other option, at the Zapline-plus default read from eegprep's signature (``saveSpectra`` is
-# left out: it keeps spectra in the in-memory report only and changes no decision).
+# left out: it keeps spectra in the in-memory report only and changes no decision). ``minfreq`` and
+# ``maxfreq`` bound a search that an explicit frequency does not make.
 ZAPLINE_APPLIED = (
-    "fixedNremove",
+    "minfreq",
+    "maxfreq",
     "detectionWinsize",
     "coarseFreqDetectPowerDiff",
     "coarseFreqDetectLowerPowerDiff",
@@ -134,7 +137,6 @@ ZAPLINE_APPLIED = (
     "maxProportionBelowLower",
     "adaptiveNremove",
     "noiseCompDetectSigma",
-    "adaptiveSigma",
     "minsigma",
     "maxsigma",
     "chunkLength",
@@ -152,6 +154,58 @@ ZAPLINE_MIN_DURATION_S = 8.0
 # How the step's filters are stored (``linenoise.ENCODINGS``): each chunk's two low-rank factors as
 # Zapline-plus reports them (``unmixing``, ``mixing``), float64 little-endian, row-major, base64.
 ZAPLINE_PROJECTOR_ENCODING = "lowrank_factors_float64le_base64"
+# Which chunks of a fitted stage keep their removal: those where Zapline-plus detected a peak. This
+# selection is method logic held in the recipe (the exception ``tests/recipes/test_upstream_first.py``
+# names), retired when eegprep offers it as an option.
+ZAPLINE_CHUNKS = "detected_peak_only"
+# No chunk may remove more than round(C / COMPONENTS_CAP_DIVISOR) components (the method's cap), and
+# a recording whose cap is 0 is not fitted (``too_few_channels``).
+COMPONENTS_CAP_DIVISOR = 5
+# A recording is fitted only where a line stands at the mains: the peak statistic ``E`` at least
+# ``LINE_PRESENT_DB``. Without one, a dip statistic ``N`` at most ``SOURCE_NOTCHED_DB`` says the source
+# filtered the mains out.
+LINE_PRESENT_DB = 4.0
+SOURCE_NOTCHED_DB = -6.0
+# A round that does not lower ``E`` by at least this is undone. The value was set after the numbers
+# of the 16 recordings with a line (of 25 examined) were seen: a post-hoc choice (docs/recipes.md).
+ROUND_GAIN_DB = 1.0
+# A second round runs when the floor's own excess at the mains is still above this after the first,
+# and a recording with a round kept is ``cleaned`` at or under it, ``reduced`` above.
+SECOND_ROUND_DB = 3.0
+MAX_ROUNDS = 2
+
+# The one status word a recording's line-noise step ends with (``line_step`` in the table). A round was
+# kept in the first two; no sample was changed in the others, of which the last four are skips: the
+# step did not run.
+LINE_CLEANED = "cleaned"
+LINE_REDUCED = "reduced"
+LINE_NOT_REDUCED = "not_reduced"
+LINE_NONE = "no_line"
+LINE_SOURCE_NOTCHED = "source_notched"
+LINE_MAINS_UNDETERMINED = "mains_undetermined"
+LINE_TOO_FEW_CHANNELS = "too_few_channels"
+LINE_TOO_SHORT = "too_short"
+LINE_NOT_MEASURABLE = "frequency_not_measurable"
+LINE_KEPT = (LINE_CLEANED, LINE_REDUCED)
+LINE_SKIPS = (
+    LINE_MAINS_UNDETERMINED,
+    LINE_NOT_MEASURABLE,
+    LINE_TOO_SHORT,
+    LINE_TOO_FEW_CHANNELS,
+)
+LINE_STATUSES = (*LINE_KEPT, LINE_NOT_REDUCED, LINE_NONE, LINE_SOURCE_NOTCHED, *LINE_SKIPS)
+# What the spectrum of a recording that reached the test shows at the mains.
+LINE_CLASSES = ("line_present", "source_notched", "no_line")
+
+# The dataset's mains (``mains.py``): the survey's votes and the rule that turns counts into a mains.
+MAINS_LINE_VOTE_DB = 3.0
+MAINS_NOTCH_VOTE_DB = -3.0
+MAINS_HARMONIC_HZ = 0.5
+MAINS_STIMULATION_HZ = (3.0, 45.0)
+MAINS_MIN_VOTES = 2
+MAINS_VOTE_RATIO = 2
+MAINS_NOTCH_SHARE = 0.1
+MAINS_BASES = ("notch", "line", "line_with_harmonic", "declared", "undetermined")
 
 # What a criterion measured is not returned, only the mask (sccn/eegprep#535); the RANSAC seed is
 # ``clean_channels``'s default, which the floor does not pass (``determinism.SEEDS``).
@@ -174,7 +228,9 @@ NOLOCS_CALL: dict[str, Any] = {
 }
 
 WINDOWS_FUNCTION = "eegprep.clean_windows"
-WINDOWS_CALL: dict[str, Any] = {"max_bad_channels": 0.2, "zthresholds": (-3.5, 5.0)}
+# The defaults of eegprep's pipeline function ``clean_artifacts`` (its ``WindowCriterion`` and
+# ``WindowCriterionTolerances``): no lower bound, so a window is flagged for too much power only.
+WINDOWS_CALL: dict[str, Any] = {"max_bad_channels": 0.25, "zthresholds": (-math.inf, 7)}
 WINDOWS_APPLIED = (
     "window_len",
     "window_overlap",
@@ -203,23 +259,60 @@ def qc_parameters() -> dict[str, Any]:
     }
 
 
+def flatline_parameters() -> dict[str, Any]:
+    """The flatline step's parameters: the call, and the rule on a stretch every channel shares."""
+    return {**FLATLINE_CALL, "rules": {"flat_all_min_s": FLAT_ALL_MIN_S}}
+
+
 def removal_call() -> dict[str, Any]:
     """The keyword options the floor passes to ``zapline_plus`` beside the noise frequencies."""
     return dict(ZAPLINE_CALL)
 
 
+def mains_rules() -> dict[str, Any]:
+    """The constants of the mains survey (``mains.py``), as the line-noise step's parameters state them."""
+    return {
+        "line_vote_db": MAINS_LINE_VOTE_DB,
+        "notch_vote_db": MAINS_NOTCH_VOTE_DB,
+        "harmonic_hz": MAINS_HARMONIC_HZ,
+        "stimulation_hz": list(MAINS_STIMULATION_HZ),
+        "min_votes": MAINS_MIN_VOTES,
+        "vote_ratio": MAINS_VOTE_RATIO,
+        "notch_share": MAINS_NOTCH_SHARE,
+        "bases": list(MAINS_BASES),
+    }
+
+
 def removal_parameters() -> dict[str, Any]:
-    """The line-noise step's parameters: the noise frequencies (None: detected), the options passed,
-    the defaults Zapline-plus applies to the rest, how the fitted filters are applied and stored, and
-    the rule that gates the step."""
+    """The line-noise step's parameters: the noise frequency (the peak near the dataset's mains), the
+    options passed, the defaults Zapline-plus applies to the rest, how the fitted filters are applied
+    and stored, and the rules: what gates the step, which chunks keep their removal, when a round is
+    kept, the statistics they read and how the dataset's mains is decided."""
     return {
         "noisefreqs": ZAPLINE_NOISEFREQS,
         **signature_defaults(run_zapline_plus, ZAPLINE_APPLIED),
         **removal_call(),
         "apply": ZAPLINE_APPLY_FUNCTION,
         "projector_encoding": ZAPLINE_PROJECTOR_ENCODING,
-        "rules": {"min_duration_s": ZAPLINE_MIN_DURATION_S},
+        "rules": {
+            "min_duration_s": ZAPLINE_MIN_DURATION_S,
+            "components_cap_divisor": COMPONENTS_CAP_DIVISOR,
+            "line_present_db": LINE_PRESENT_DB,
+            "source_notched_db": SOURCE_NOTCHED_DB,
+            "round_gain_db": ROUND_GAIN_DB,
+            "second_round_db": SECOND_ROUND_DB,
+            "max_rounds": MAX_ROUNDS,
+            "chunks": ZAPLINE_CHUNKS,
+            "statistics": qc.mains_parameters(),
+            "collateral": qc.collateral_parameters(),
+            "mains": mains_rules(),
+        },
     }
+
+
+def components_cap(channels: int) -> int:
+    """The most components a chunk may remove: round(C / 5), halves up (no channel count gives one)."""
+    return math.floor(channels / COMPONENTS_CAP_DIVISOR + 0.5)
 
 
 def bad_channel_rules() -> dict[str, Any]:
@@ -256,6 +349,10 @@ def windows_parameters() -> dict[str, Any]:
     """The window step's parameters: the call, what eegprep applies, and the rule that gates it."""
     return {
         **signature_defaults(clean_windows, WINDOWS_APPLIED),
-        **WINDOWS_CALL,
+        "max_bad_channels": WINDOWS_CALL["max_bad_channels"],
+        # JSON holds no infinity: a bound that is infinite (no bound on that side) is stated as null
+        "zthresholds": [
+            float(bound) if math.isfinite(bound) else None for bound in WINDOWS_CALL["zthresholds"]
+        ],
         "rules": {"short_recording_s": SHORT_RECORDING_S},
     }

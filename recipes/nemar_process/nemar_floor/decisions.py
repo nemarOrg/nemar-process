@@ -53,7 +53,7 @@ from typing import Any, get_args
 from nemar_process.common import errors, files, naming, plan, qc, records
 from nemar_process.common.determinism import canonical_json
 from nemar_process.common.recipe import DETAIL_RE, STEP_RE
-from nemar_process.nemar_floor import outputs
+from nemar_process.nemar_floor import outputs, steps
 
 FORMAT = "nemar.floor-decisions.v1"
 SUCCEEDED = "succeeded"
@@ -68,9 +68,14 @@ FILTERS_ROLE = outputs.FILTERS_ROLE
 QC_ROLE = outputs.QC_ROLE
 REQUIRED_ROLES = (CHANNELS_ROLE, FILTERS_ROLE, QC_ROLE)
 
-# The label and reason ``_samplemask.tsv`` gives the window step's own rows (``outputs.mask_rows``).
+# The label and reason ``_samplemask.tsv`` gives the window step's own rows (``outputs.mask_rows``),
+# and those it gives the flatline step's all-channel flat stretches (``outputs.flat_rows``), which the
+# document keeps where the floor recorded them: the flatline step's ``flatAllChannels``.
 WINDOW_LABEL = "bad_window"
 WINDOW_REASON = "clean_windows"
+FLAT_LABEL = steps.FLAT_ALL_LABEL
+FLAT_REASON = steps.FLAT_ALL_REASON
+FLAT_QUALITY = "flatAllChannels"
 # The keys ``_filters.json`` and ``_qc.json`` carry beside the floor's content (``outputs.write_product``).
 STAMP = ("recipe", "recipeVersion")
 # What the document keeps of the recording's row of the recordings table, and what a row of a
@@ -224,20 +229,47 @@ def _unstamped(data: bytes, info: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in content.items() if key not in STAMP}
 
 
-def _bad_windows(rows: list[dict[str, str | None]], n_samples: int) -> list[list[int]]:
-    """The rows of ``_samplemask.tsv`` as ``[start, stop)`` sample indices. A floor product holds only
-    the window step's rows, maximal runs in time order that never touch or overlap."""
+def _bad_windows(
+    rows: list[dict[str, str | None]], n_samples: int, flat: list[list[int]], windows_ran: bool
+) -> list[list[int]] | None:
+    """The window step's rows of ``_samplemask.tsv`` as ``[start, stop)`` sample indices (None when the
+    step was skipped): maximal runs in time order that never touch or overlap. A floor product holds
+    them and the flatline step's all-channel flat stretches, which must be the ones that step recorded
+    (``flat``), and nothing else."""
     windows: list[list[int]] = []
+    stretches: list[list[int]] = []
     for row in rows:
-        if (row["label"], row["nemar_reason"]) != (WINDOW_LABEL, WINDOW_REASON):
+        kind = (row["label"], row["nemar_reason"])
+        if kind not in ((WINDOW_LABEL, WINDOW_REASON), (FLAT_LABEL, FLAT_REASON)):
             raise DecisionsError("bad_windows")
         try:
             start, stop = int(row["start_sample"] or ""), int(row["stop_sample"] or "")
         except ValueError as error:
             raise DecisionsError("bad_windows") from error
-        windows.append([start, stop])
+        (windows if kind[0] == WINDOW_LABEL else stretches).append([start, stop])
+    if stretches != flat or (windows and not windows_ran):
+        raise DecisionsError("bad_windows")
+    if not windows_ran:
+        return None
     _hold_windows(windows, n_samples)
     return windows
+
+
+def flat_segments(steps_listed: Any) -> list[list[int]]:
+    """The all-channel flat stretches the flatline step recorded (its ``flatAllChannels``), as
+    ``[start, stop)`` pairs; none when the step recorded none. ``DecisionsError`` (``format``) when
+    what it recorded is not a list of pairs of whole numbers."""
+    found: Any = []
+    for step in steps_listed if isinstance(steps_listed, list) else []:
+        if isinstance(step, Mapping) and step.get("step_id", step.get("stepId")) == "flatline":
+            quality = step.get("quality", step.get("qualityMetrics"))
+            found = quality.get(FLAT_QUALITY, []) if isinstance(quality, Mapping) else []
+    if not isinstance(found, list) or not all(
+        isinstance(pair, list) and len(pair) == 2 and all(map(_whole, pair)) and pair[0] < pair[1]
+        for pair in found
+    ):
+        raise DecisionsError("format")
+    return [list(pair) for pair in found]
 
 
 def _whole(value: Any) -> bool:
@@ -382,14 +414,15 @@ def _from_record(
     inline = _inline_texts(record)
     read = {role: _carried(directory, by_role[role], inline) for role in REQUIRED_ROLES}
     windows_ran = any(step["stepId"] == "bad_windows" for step in record["processingSteps"])
+    flat = flat_segments(record["processingSteps"])
     grid = nemar["mask_grid"]
     bad_windows: list[list[int]] | None = None
-    if windows_ran:
+    if windows_ran or flat:
         if SAMPLEMASK_ROLE not in by_role:
             raise DecisionsError("file_missing")
         read[SAMPLEMASK_ROLE] = _carried(directory, by_role[SAMPLEMASK_ROLE], inline)
         rows = _table(read[SAMPLEMASK_ROLE], outputs.MASK_COLUMNS)
-        bad_windows = _bad_windows(rows, int(grid["n_samples"]))
+        bad_windows = _bad_windows(rows, int(grid["n_samples"]), flat, windows_ran)
     document = {
         "format": FORMAT,
         "recording": dict(nemar["recording"]),
@@ -434,11 +467,18 @@ def rendered(document: Mapping[str, Any]) -> dict[str, str]:
         FILTERS_ROLE: files.json_text({**stamp, **document["filters"]}),
         QC_ROLE: files.json_text({**stamp, **document["metrics"]}),
     }
-    if document["bad_windows"] is not None:
-        texts[SAMPLEMASK_ROLE] = files.tsv_text(
-            outputs.MASK_COLUMNS,
-            [[start, stop, WINDOW_LABEL, WINDOW_REASON] for start, stop in document["bad_windows"]],
+    flat = flat_segments(document["steps"])
+    if document["bad_windows"] is not None or flat:
+        # as ``outputs.segment_texts`` orders them: by start, stop and label
+        spans = sorted(
+            [
+                [start, stop, WINDOW_LABEL, WINDOW_REASON]
+                for start, stop in document["bad_windows"] or []
+            ]
+            + [[start, stop, FLAT_LABEL, FLAT_REASON] for start, stop in flat],
+            key=lambda row: (row[0], row[1], row[2]),
         )
+        texts[SAMPLEMASK_ROLE] = files.tsv_text(outputs.MASK_COLUMNS, spans)
     return texts
 
 
@@ -469,6 +509,8 @@ def verify(document: Mapping[str, Any]) -> None:
     try:
         texts = rendered(document)
         listed = {entry["role"]: entry for entry in document["files"]}
+    except DecisionsError:
+        raise
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise DecisionsError("format") from error
     if set(listed) != set(texts):
@@ -549,6 +591,7 @@ def _hold_shapes(document: Mapping[str, Any]) -> None:
             for frequency in qc.LINE_FREQUENCIES
         ):
             raise DecisionsError("format")
+    _hold_line(line_noise, document["row"])
     metrics = document["metrics"]
     channels, samples = metrics.get("channels"), metrics.get("samples", MISSING_METRIC)
     if not (
@@ -558,6 +601,33 @@ def _hold_shapes(document: Mapping[str, Any]) -> None:
     if samples is not None and not (
         isinstance(samples, Mapping) and _measure(samples.get("percentGood", MISSING_METRIC))
     ):
+        raise DecisionsError("format")
+
+
+def _hold_line(line_noise: Mapping[str, Any], row: Mapping[str, Any]) -> None:
+    """The line-noise block as the floor writes it (``pipeline.line_block``): the dataset's mains (50,
+    60 or null) with a basis that agrees with it, the row's ``line_hz``; one status word of the nine;
+    the rounds kept, at most the rounds fitted; and stored stages if and only if a round was kept."""
+    mains, basis, status = (line_noise.get(key) for key in ("mainsHz", "mainsBasis", "status"))
+    if not (isinstance(basis, str) and basis in steps.MAINS_BASES) or (mains is None) != (
+        basis == steps.MAINS_BASES[-1]
+    ):
+        raise DecisionsError("format")
+    if mains is not None and not (_whole(mains) and mains in qc.LINE_FREQUENCIES):
+        raise DecisionsError("format")
+    if mains != row["line_hz"]:
+        raise DecisionsError("format")
+    if not (isinstance(status, str) and status in steps.LINE_STATUSES):
+        raise DecisionsError("format")
+    fitted, kept = line_noise.get("roundsFitted"), line_noise.get("roundsKept")
+    if not (isinstance(fitted, int) and isinstance(kept, int) and _whole(fitted) and _whole(kept)):
+        raise DecisionsError("format")
+    if not 0 <= kept <= fitted <= steps.MAX_ROUNDS:
+        raise DecisionsError("format")
+    if "zapline" not in line_noise:
+        raise DecisionsError("format")
+    stored = line_noise["zapline"]
+    if (stored is not None) != (status in steps.LINE_KEPT) or (kept > 0) != (stored is not None):
         raise DecisionsError("format")
 
 

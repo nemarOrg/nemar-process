@@ -25,7 +25,8 @@ def two_runs(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def short_run(tmp_path_factory):
-    return run(CASES[-1], tmp_path_factory.mktemp("short"))
+    short = next(case for case in CASES if case.name == "too_short_for_zapline")
+    return run(short, tmp_path_factory.mktemp("short"))
 
 
 def test_two_runs_give_the_same_bytes(two_runs):

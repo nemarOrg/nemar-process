@@ -1,10 +1,11 @@
 """The floor's files and its record: what a recording's result is written as.
 
 Per recording, beside the recording (``naming.py``): ``_channels.tsv`` (the BIDS ``status`` and
-``status_description`` columns, always written), ``_badsegments.tsv`` (the window step's bad windows
-and the spans a recipe that embeds the floor flagged, such as the spans nemar-ica's ASR repaired;
-absent only when the window step was skipped and no span was flagged, because an empty file would
-claim "no bad segments"), ``_samplemask.tsv`` (the same rows as sample indices of the samples the
+``status_description`` columns, always written), ``_badsegments.tsv`` (the window step's bad windows,
+the stretches in which every channel is flat at once, which the flatline step flags, and the spans a
+recipe that embeds the floor flagged, such as the spans nemar-ica's ASR repaired; absent only when the
+window step was skipped and no stretch or span was flagged, because an empty file would claim "no bad
+segments"), ``_samplemask.tsv`` (the same rows as sample indices of the samples the
 floor read, absent in the same case; ``segment_tables_written``), ``_filters.json``, ``_qc.json``
 and the signalJourney record, which holds the size and SHA-256 of the others. The record also names
 the grid of the samples that were read (``extensions.nemar.mask_grid``: how many, at what rate, and
@@ -37,8 +38,14 @@ from nemar_process.common import files, io, naming, qc, records, views
 from nemar_process.common.errors import INTERNAL_ERROR, TOO_LARGE, RecordingError
 from nemar_process.common.io import Loaded, Recording
 from nemar_process.common.recipe import RecipeInfo, RecipeMetric, RecordingProduct, RunContext
+from nemar_process.nemar_floor import mains as mains_rule
 from nemar_process.nemar_floor import steps
+from nemar_process.nemar_floor.mains import Mains
 from nemar_process.nemar_floor.pipeline import FloorResult, process
+
+# The key of the dataset's mains block in what a run prepares (``RunContext.prepared``) and in the
+# dataset record (``extensions.nemar``).
+MAINS_KEY = "mains"
 
 CHANNEL_COLUMNS = ("name", "type", "status", "status_description", "nemar_reason")
 SEGMENT_COLUMNS = ("onset", "duration", "label", "nemar_reason")
@@ -165,26 +172,11 @@ def mask_grid(result: FloorResult, profile: str) -> dict[str, Any]:
     }
 
 
-def _strongest_line(result: FloorResult) -> tuple[int | None, float | None, float | None]:
-    """The frequency with the larger excess before (ties go to 50), with its before and after. A result
-    replayed from stored decisions names the floor's own frequency (``FloorResult.line_hz``): its excess
-    is rounded, and a tie there is one the floor's unrounded values broke."""
-    measured = {f: v for f, v in result.line_before.items() if v is not None}
-    if not measured:
-        return None, None, None
-    best = (
-        result.line_hz
-        if result.line_hz is not None
-        else max(sorted(measured), key=lambda f: measured[f])
-    )
-    return best, measured[best], result.line_after.get(best)
-
-
 def line_frequency(result: FloorResult) -> int | None:
-    """The line frequency the floor measured, its table's ``line_hz``: whichever of 50 and 60 Hz had the
-    larger excess before Zapline-plus, or None when neither was measured (what nemar-ica hands a quality
-    plugin as the floor's ``line_hz``)."""
-    return _strongest_line(result)[0]
+    """The dataset's mains as the floor processed the recording with it, its table's ``line_hz``: 50 or
+    60 Hz, or None when the dataset has none (what nemar-ica hands a quality plugin as the floor's
+    ``line_hz``)."""
+    return result.line["mainsHz"]
 
 
 # The summary metric names the floor writes (``summary_metrics``): bare names, so a plugin's headline
@@ -212,8 +204,8 @@ COUNT = (0, None)
 # The floor's recipe metrics (ADR 0137 C6): each recording's record holds them as neuroschema
 # ``qualityMetric`` objects with the recipe as producer (``extensions.nemar.metrics``), valued by
 # ``metric_values``; the four with a column and edges are summarized over the dataset. The line-noise
-# metrics are the excess, before and after Zapline-plus, at the line frequency with the larger excess
-# before it (the table's ``line_hz``), the value the table holds; the record's
+# metrics are the excess, before and after the line-noise step, at the dataset's mains (the table's
+# ``line_hz``), the value the table holds, null in a dataset with no mains; the record's
 # ``summaryMetrics`` keeps the excess at each frequency.
 RECIPE_METRICS = (
     RecipeMetric("nChannelsInput", "count", "Channels in the recording, of every type.", COUNT),
@@ -239,7 +231,7 @@ RECIPE_METRICS = (
     RecipeMetric(
         "percentGoodSamples",
         "%",
-        "Share of the samples outside the bad windows the floor found.",
+        "Share of the samples outside the bad segments the floor found.",
         PERCENT,
         "pct_good_samples",
         PERCENT_EDGES,
@@ -249,8 +241,7 @@ RECIPE_METRICS = (
     RecipeMetric(
         "lineNoiseBeforeDb",
         "dB",
-        "Line-noise excess before Zapline-plus, at whichever of 50 and 60 Hz had the "
-        "larger excess before it.",
+        "Line-noise excess at the dataset's mains frequency, before the line-noise step.",
         None,
         "line_db_before",
         DB_EDGES,
@@ -258,8 +249,7 @@ RECIPE_METRICS = (
     RecipeMetric(
         "lineNoiseAfterDb",
         "dB",
-        "Line-noise excess after Zapline-plus, at whichever of 50 and 60 Hz had the "
-        "larger excess before it.",
+        "Line-noise excess at the dataset's mains frequency, after the line-noise step.",
         None,
         "line_db_after",
         DB_EDGES,
@@ -267,8 +257,8 @@ RECIPE_METRICS = (
     RecipeMetric(
         "lineNoiseResidualDb",
         "dB",
-        "The largest excess Zapline-plus measured, after its extra pass, at a noise frequency it "
-        "cleaned; above 3 dB the line was not fully removed. Null when it cleaned none.",
+        "The peak at the dataset's mains frequency over the spectrum 1 to 3 Hz to either side, "
+        "after the line-noise step. Null unless the step kept a round.",
         None,
     ),
 )
@@ -278,7 +268,7 @@ def metric_values(result: FloorResult) -> dict[str, Any]:
     """The value of each of ``RECIPE_METRICS`` for one recording, by name: the values its row of the
     table carries where it has the column (``table_row``)."""
     channels, samples = result.metrics["channels"], result.metrics["samples"]
-    _, before, after = _strongest_line(result)
+    line = result.line
     return {
         "nChannelsInput": channels["nInput"],
         "nSignalChannels": channels["nSignal"],
@@ -289,25 +279,35 @@ def metric_values(result: FloorResult) -> dict[str, Any]:
         "percentGoodSamples": None if samples is None else samples["percentGood"],
         "durationS": result.metrics["durationS"],
         "samplingRateHz": result.metrics["samplingRateHz"],
-        "lineNoiseBeforeDb": None if before is None else round(before, 3),
-        "lineNoiseAfterDb": None if after is None else round(after, 3),
+        "lineNoiseBeforeDb": line["excessDbBefore"],
+        "lineNoiseAfterDb": line["excessDbAfter"],
         "lineNoiseResidualDb": residual_db(result),
     }
 
 
 def residual_db(result: FloorResult) -> float | None:
-    """The largest final excess Zapline-plus measured at a frequency it cleaned (``_qc.json``'s
-    ``lineNoise.zapline.excessDbFinal``), to three decimals; None when the step was skipped, cleaned
-    nothing or measured nothing."""
-    removal = result.metrics["lineNoise"].get("zapline")
-    finals = [] if removal is None else [v for v in removal["excessDbFinal"] if v is not None]
-    return round(max(finals), 3) if finals else None
+    """The peak statistic at the mains after the line-noise step (``lineNoise.peakDbAfter``), to three
+    decimals, for a recording with a round kept; None otherwise."""
+    line = result.line
+    if not line["roundsKept"] or line["peakDbAfter"] is None:
+        return None
+    return round(line["peakDbAfter"], 3)
 
 
 def segment_tables_written(result: FloorResult, extra_segments: Sequence[Any] = ()) -> bool:
     """Whether ``_badsegments.tsv`` and ``_samplemask.tsv`` are written: when the window step ran (its
-    mask) or a recipe that embeds the floor flagged spans of its own; never empty."""
-    return result.sample_mask is not None or bool(extra_segments)
+    mask), the flatline step flagged a stretch every channel shares, or a recipe that embeds the floor
+    flagged spans of its own; never empty."""
+    return result.sample_mask is not None or bool(result.flat_stretches) or bool(extra_segments)
+
+
+def flat_rows(result: FloorResult) -> list[list[Any]]:
+    """One row per all-channel flat stretch, as sample indices of what the floor read, stop
+    exclusive, with the flatline step's label and reason."""
+    return [
+        [start, stop, steps.FLAT_ALL_LABEL, steps.FLAT_ALL_REASON]
+        for start, stop in result.flat_stretches
+    ]
 
 
 # The roles (``extensions.nemar.outputs``) of the files whose text the floor's record carries inline,
@@ -324,18 +324,19 @@ INLINE_ABOUT = {
         "order, n/a for a missing value.",
     ),
     SAMPLEMASK_ROLE: (
-        "Bad windows as sample indices, the text of _samplemask.tsv",
+        "Bad segments as sample indices, the text of _samplemask.tsv",
         "The exact UTF-8 text of the file at location: tab-separated, one header line (start_sample, "
-        "stop_sample, label, nemar_reason), one row per bad window, [start_sample, stop_sample) in "
-        "the samples the floor read (extensions.nemar.mask_grid).",
+        "stop_sample, label, nemar_reason), one row per bad window and per stretch that is flat in "
+        "every channel, [start_sample, stop_sample) in the samples the floor read "
+        "(extensions.nemar.mask_grid).",
     ),
     FILTERS_ROLE: (
         "Filters applied, the text of _filters.json",
         "The exact UTF-8 text of the file at location: a JSON object with the recipe stamp, the drift "
-        "filter with its kernel's SHA-256, and the line-noise measurement with the Zapline-plus "
-        "filters applied: per noise frequency, per chunk its sample range, smoothing period, "
-        "components removed and the removal as its two low-rank float64 factors, unmixing and "
-        "mixing (base64).",
+        "filter with its kernel's SHA-256, and the line-noise measurement with the dataset's mains, "
+        "the status of the line-noise step and the Zapline-plus stages it kept: per round, per chunk "
+        "its sample range, smoothing period, whether a peak was detected, the components removed and "
+        "the removal as its two low-rank float64 factors, unmixing and mixing (base64).",
     ),
     QC_ROLE: (
         "Quality-control metrics, the text of _qc.json",
@@ -391,7 +392,8 @@ def segment_texts(
     """The texts of ``_badsegments.tsv`` and ``_samplemask.tsv``, or None when neither is written
     (``segment_tables_written``): the window step's bad windows and the spans a recipe that embeds the
     floor flagged (``extra_segments``, sample indices of the samples the floor read, stop exclusive),
-    in time order, in seconds and as sample indices. What ``write_product`` writes, and what a recipe's
+    with the all-channel flat stretches the flatline step flagged (``flat_rows``), in time order, in
+    seconds and as sample indices. What ``write_product`` writes, and what a recipe's
     own view names by its bytes (nemar-ica's activations and signal window)."""
     if not segment_tables_written(result, extra_segments):
         return None
@@ -399,6 +401,7 @@ def segment_texts(
     windows = mask_rows(mask) if mask is not None else []
     spans = sorted(
         [list(row) for row in windows]
+        + flat_rows(result)
         + [[int(start), int(stop), label, reason] for start, stop, label, reason in extra_segments],
         key=lambda row: (row[0], row[1], row[2]),
     )
@@ -412,26 +415,44 @@ def segment_texts(
     )
 
 
-def segment_descriptions(windows: bool, flagged: bool) -> tuple[str, str]:
+FLAT_SEGMENTS_ABOUT = "the stretches flat in every channel"
+
+
+def segment_descriptions(windows: bool, flagged: bool, flat: bool = False) -> tuple[str, str]:
     """The descriptions of ``_badsegments.tsv`` and ``_samplemask.tsv``, naming only what ran: the
-    window step's bad windows (``clean_windows``), the spans the recipe flagged, or both."""
+    window step's bad windows (``clean_windows``), the spans the recipe flagged, the stretches the
+    flatline step found flat in every channel (``flat``), or any of them together."""
     if windows and flagged:
-        return (
+        about = (
             "Bad segments found by clean_windows and the spans the recipe flagged",
             "Bad windows as sample indices of the samples read, stop exclusive, and the spans the "
             "recipe flagged",
         )
-    if windows:
-        return (
+    elif windows:
+        about = (
             "Bad segments found by clean_windows",
             "Bad windows as sample indices of the samples read, stop exclusive",
         )
-    if flagged:
-        return (
+    elif flagged:
+        about = (
             "The spans the recipe flagged",
             "The spans the recipe flagged, as sample indices of the samples read, stop exclusive",
         )
-    raise ValueError("no segment table is written when nothing found or flagged a span")
+    elif flat:
+        return (
+            "The stretches flat in every channel",
+            "The stretches flat in every channel, as sample indices of the samples read, stop "
+            "exclusive",
+        )
+    else:
+        raise ValueError("no segment table is written when nothing found or flagged a span")
+    if not flat:
+        return about
+    segments, mask = about
+    return (
+        "{}, and {}".format(segments, FLAT_SEGMENTS_ABOUT),
+        "{}, and {}".format(mask, FLAT_SEGMENTS_ABOUT),
+    )
 
 
 def summary_metrics(result: FloorResult) -> dict[str, Any]:
@@ -453,7 +474,7 @@ def summary_metrics(result: FloorResult) -> dict[str, Any]:
 
 def table_row(recording: Recording, result: FloorResult, content_sha256: str) -> dict[str, Any]:
     channels, samples = result.metrics["channels"], result.metrics["samples"]
-    line_hz, _, _ = _strongest_line(result)
+    line = result.line
     values = metric_values(result)
     skipped = ",".join("{}:{}".format(s["step_id"], s["reason"]) for s in result.plan.skipped)
     return {
@@ -470,9 +491,11 @@ def table_row(recording: Recording, result: FloorResult, content_sha256: str) ->
         "plan_hash": result.plan.hash(),
         "pct_good_channels": channels["percentGood"],
         "pct_good_samples": None if samples is None else samples["percentGood"],
-        "line_hz": line_hz,
+        "line_hz": line["mainsHz"],
+        "line_basis": line["mainsBasis"],
         "line_db_before": values["lineNoiseBeforeDb"],
         "line_db_after": values["lineNoiseAfterDb"],
+        "line_step": line["status"],
         "n_bad_channels": None
         if channels["nBad"] is None
         else channels["nFlatline"] + channels["nBad"],
@@ -541,7 +564,7 @@ def write_product(
     ``extra_segments_step``. The floor passes none.
 
     The defaults are the floor's own. A recipe that embeds the floor passes its ``info``: the
-    floor's files (four, five when the window step ran) are then named with its label, stamped with its name and version and described by its
+    floor's files (four, six when a segment table is written) are then named with its label, stamped with its name and version and described by its
     record, and ``result.plan`` is expected to be that recipe's plan. ``extra_products`` are its
     own files, written after the floor's and listed after them (each belongs to a step of the plan),
     and ``summary_extra`` its own summary metrics, which may not replace one of the floor's.
@@ -569,7 +592,12 @@ def write_product(
     for reserved in ("mask_grid", "views", "views_skipped", "metrics"):
         if reserved in (nemar_extra or {}):
             raise ValueError("{} is a key the floor writes".format(reserved))
-    if extra_segments and result.sample_mask is None and extra_segments_step is None:
+    if (
+        extra_segments
+        and result.sample_mask is None
+        and not result.flat_stretches
+        and extra_segments_step is None
+    ):
         # the segment tables would belong to no step of the plan
         raise ValueError("spans a recipe flagged need its step when the window step did not run")
     grid = mask_grid(result, grid_profile(profile, nemar_extra))  # refused before any file is made
@@ -609,9 +637,17 @@ def write_product(
     if samples is not None:
         segments = decided.texts["badsegments.tsv"]
         mask = result.sample_mask
-        owner = "bad_windows" if mask is not None else extra_segments_step
+        # the step the tables belong to: the window step when it ran, else the flatline step when it
+        # flagged a stretch, else the embedding recipe's own
+        owner = (
+            "bad_windows"
+            if mask is not None
+            else ("flatline" if result.flat_stretches else extra_segments_step)
+        )
         assert owner is not None  # refused above, before anything was written
-        segments_about, mask_about = segment_descriptions(mask is not None, bool(extra_segments))
+        segments_about, mask_about = segment_descriptions(
+            mask is not None, bool(extra_segments), bool(result.flat_stretches)
+        )
         jobs.append(
             Product(
                 "badsegments",
@@ -722,6 +758,14 @@ def write_product(
     )
 
 
+def mains_of(context: RunContext) -> Mains | None:
+    """The dataset's mains as the run decided it before its first recording (``RunContext.prepared``,
+    the survey of ``mains.py``); None for a recording run outside a run, which ``process`` then treats
+    as its own dataset."""
+    block = context.prepared.get(MAINS_KEY)
+    return None if block is None else mains_rule.of(mains_rule.held(block))
+
+
 def run_recording(
     recording: Recording,
     context: RunContext,
@@ -732,4 +776,4 @@ def run_recording(
     """Load (unless a loaded recording is handed in, as tests do), process and write the product."""
     loaded = loaded if loaded is not None else io.load(recording)
     inputs = loaded.inputs
-    return write_product(recording, context, directory, process(loaded), inputs)
+    return write_product(recording, context, directory, process(loaded, mains_of(context)), inputs)

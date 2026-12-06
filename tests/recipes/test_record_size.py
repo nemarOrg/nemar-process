@@ -197,8 +197,8 @@ def with_filters(
     """``result`` with Zapline-plus filters of ``n_chunks`` chunks over ``n_channels`` channels, each
     removing ``removed`` components, in the stored form (``linenoise.fit``), with random factors (which
     base64 cannot shorten) and the line-noise step's measurements read from them. With ``extra_pass``
-    the chunks are split between the frequency's own stage and its extra pass, as when Zapline-plus
-    cleans it twice."""
+    the chunks are split between the first round's stage and the second's, as when the floor keeps
+    two rounds."""
     from nemar_process.nemar_floor import linenoise
 
     rng = np.random.default_rng(142)
@@ -228,7 +228,7 @@ def with_filters(
         second = n_chunks // 2
         stored["stages"] = [
             {**own, "chunks": chunks_of(n_chunks - second)},
-            {**own, "pass": 2, "chunks": chunks_of(second)},
+            {**own, "round": 2, "chunks": chunks_of(second)},
         ]
     else:
         stored["stages"] = [{**own, "chunks": chunks_of(n_chunks)}]
@@ -236,9 +236,16 @@ def with_filters(
     plan = copy.deepcopy(result.plan)
     for step in plan.steps:
         if step.step_id == "line_noise":
-            step.quality = linenoise.quality(stored)
+            step.quality = {
+                **step.quality,
+                **linenoise.chunk_counts(stored),
+                "roundsFitted": len(stored["stages"]),
+                "roundsKept": len(stored["stages"]),
+            }
     filters = copy.deepcopy(result.filters)
-    filters["lineNoise"]["zapline"] = stored
+    filters["lineNoise"].update(
+        zapline=stored, roundsFitted=len(stored["stages"]), roundsKept=len(stored["stages"])
+    )
     return dataclasses.replace(result, plan=plan, filters=filters)
 
 
@@ -262,9 +269,9 @@ def factor_bytes(n_channels: int, removed: int) -> int:
     ("n_channels", "removed", "fits", "refused"),
     [
         pytest.param(19, 4, 2032, 2033, id="19 channels, 4 components: 2,032 chunks"),
-        pytest.param(32, 4, 1311, 1312, id="32 channels, 4 components: 1,311 chunks"),
+        pytest.param(32, 4, 1310, 1311, id="32 channels, 4 components: 1,310 chunks"),
         pytest.param(32, 6, 914, 915, id="32 channels, the cap of 6: 914 chunks"),
-        pytest.param(64, 4, 700, 701, id="64 channels, 4 components: 700 chunks"),
+        pytest.param(64, 4, 699, 700, id="64 channels, 4 components: 699 chunks"),
         pytest.param(64, 13, 226, 227, id="64 channels, the cap of 13: 226 chunks"),
         pytest.param(128, 4, 361, 362, id="128 channels, 4 components: 361 chunks"),
         pytest.param(128, 26, 57, 58, id="128 channels, the cap of 26: 57 chunks"),
@@ -318,11 +325,11 @@ def test_an_hours_filters_fit_six_times_over_and_four_hours_fit_the_limit_only(
 
 
 def test_an_extra_pass_counts_its_chunks_like_the_first(fixture_result, tmp_path):
-    """A frequency cleaned twice stores two stages: the envelope above is in chunk filters, whichever
-    stage holds them, so 182 at 256 channels and 4 components fit split between the two as well."""
+    """Two kept rounds store two stages: the envelope above is in chunk filters, whichever stage
+    holds them, so 182 at 256 channels and 4 components fit split between the two as well."""
     base = four_hours(fixture_result, 256)
     product = write(with_filters(base, 256, 182, extra_pass=True), tmp_path / "fits")
     assert records.size_of(product.record) <= records.RECORDING_RECORD_BYTES_LIMIT
-    assert carried(product.record)["filters.json"].count('"pass": 2') == 1
+    assert carried(product.record)["filters.json"].count('"round": 2') == 1
     with pytest.raises(RecordingError):
         write(with_filters(base, 256, 183, extra_pass=True), tmp_path / "refused")

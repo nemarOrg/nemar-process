@@ -9,6 +9,10 @@ Steps 2 to 8 act on one working copy, which becomes the loaded dataset after the
 selected (the raw copy is dropped at once: a long recording is gigabytes per float64 copy). Every
 step rebinds ``work = step(work, ...)`` and never relies on whether eegprep copied or mutated (the
 steps differ: sccn/eegprep#541).
+
+The line-noise step is given the dataset's mains (``mains.Mains``, decided by the survey of
+``mains.py`` before any recording is processed); a recording processed outside a run is its own
+dataset (``mains.alone``).
 """
 
 from __future__ import annotations
@@ -28,6 +32,12 @@ from eegprep import (
     pop_select,
 )
 
+# eegprep's own mask update after a channel removal, the function clean_flatlines, clean_channels and
+# clean_channels_nolocs call (eegprep 0.5.0 at the commit tests/recipe_support.py pins). It is a
+# private module: a change to it under a new pin is caught by gate I1
+# (tests/recipes/test_floor_replay_identity.py), which compares the header it writes.
+from eegprep.plugins.clean_rawdata.private.channel_removal import update_clean_channel_mask
+
 from nemar_process.common import io, qc
 from nemar_process.common import plan as plans
 from nemar_process.common.capture import logged_warnings
@@ -43,6 +53,8 @@ from nemar_process.common.errors import (
 )
 from nemar_process.common.io import Loaded
 from nemar_process.nemar_floor import linenoise, steps
+from nemar_process.nemar_floor import mains as mains_rule
+from nemar_process.nemar_floor.mains import Mains
 
 Branch = Literal["ransac", "nolocs"]
 
@@ -77,10 +89,16 @@ class FloorResult:
     n_input: int
     line_before: dict[int, float | None]
     line_after: dict[int, float | None]
-    # the line frequency the floor named in its table (``line_hz``) when the result was replayed from its
-    # stored decisions, whose excess is rounded and can tie where the floor's did not; None when the
-    # floor ran here, and the frequency is read from ``line_before`` (``outputs.line_frequency``)
-    line_hz: int | None = None
+    # the all-channel flat stretches the flatline step flagged, as [start, stop) sample indices of the
+    # samples read (``flat_stretches``); they are bad segments beside the window step's
+    flat_stretches: list[tuple[int, int]]
+    # the unit of the samples, as the input states it (``unit_of``)
+    unit: str
+
+    @property
+    def line(self) -> dict[str, Any]:
+        """The line-noise block of ``_filters.json``: the mains, its basis, the status and the rest."""
+        return self.filters["lineNoise"]
 
 
 def channel_mask(work: dict[str, Any], n_signal: int, step_id: str) -> np.ndarray:
@@ -135,6 +153,69 @@ class Opened:
     all_types: list[str | None]
     indices: list[int]
     signal_names: list[str]
+
+
+# eegprep's unit: its loaders hand the floor microvolts; the serving copy states its own.
+LOADER_UNIT = "uV"
+UNIT_NOT_STATED = "not stated"
+
+
+def unit_of(loaded: Loaded) -> str:
+    """The unit of the samples as the input states it: the unit the store of a recording of the serving
+    copy states (``not stated`` when it states none), else the loaders' microvolts."""
+    if loaded.serving is None:
+        return LOADER_UNIT
+    return loaded.serving.unit or UNIT_NOT_STATED
+
+
+# Samples compared at a time when the all-channel flat stretches are looked for, so the comparison
+# holds no second copy of the recording.
+FLAT_COMPARE_BLOCK = 65536
+
+
+def flat_stretches(data: np.ndarray, srate: float) -> list[tuple[int, int]]:
+    """The stretches in which every channel is constant at once for at least ``steps.FLAT_ALL_MIN_S``,
+    as ``[start, stop)`` sample indices, in time order.
+
+    A channel is constant between two consecutive samples when the absolute difference is under
+    ``max_allowed_jitter`` times the float64 machine epsilon, the test ``eegprep.clean_flatlines``
+    applies. A run of ``k`` such differences shared by every channel spans ``k + 1`` samples. This
+    selection is method logic held in the recipe, an exception to the rule that recipes hold none
+    (``tests/recipes/test_upstream_first.py`` names it); it goes when ``clean_flatlines`` tells a
+    stretch every channel shares from a flat channel.
+    """
+    jitter = steps.FLATLINE_CALL["max_allowed_jitter"] * np.finfo(np.float64).eps
+    samples = int(data.shape[1])
+    if data.shape[0] == 0 or samples < 2:
+        return []
+    shared = np.zeros(samples - 1, dtype=bool)
+    for start in range(0, samples - 1, FLAT_COMPARE_BLOCK):
+        stop = min(start + FLAT_COMPARE_BLOCK, samples - 1)
+        block = np.asarray(data[:, start : stop + 1])
+        shared[start:stop] = (np.abs(np.diff(block, axis=1)) < jitter).all(axis=0)
+    least = steps.FLAT_ALL_MIN_S * srate
+    return [
+        (first, first + length + 1) for first, length in qc.runs(~shared) if length + 1 >= least
+    ]
+
+
+def outside(stretches: list[tuple[int, int]], samples: int) -> np.ndarray:
+    """The samples outside the stretches: True where a sample lies in none."""
+    keep = np.ones(samples, dtype=bool)
+    for start, stop in stretches:
+        keep[start:stop] = False
+    return keep
+
+
+def without_channels(eeg: dict[str, Any], removed: np.ndarray) -> dict[str, Any]:
+    """``eeg`` without the channels ``removed`` flags, as eegprep's cleaning functions remove the
+    channels they flag: ``pop_select(EEG, nochannel=...)``, then ``etc.clean_channel_mask`` updated by
+    eegprep's own ``update_clean_channel_mask``; with nothing flagged, the dataset as it is."""
+    removed = np.asarray(removed, dtype=bool)
+    if np.any(removed):
+        eeg = pop_select(eeg, nochannel=list(np.where(removed)[0]))
+        update_clean_channel_mask(eeg, removed)
+    return eeg
 
 
 # The steps below are the floor's, each with the bookkeeping that records it. ``process`` runs them on
@@ -198,26 +279,67 @@ def open_recording(recipe: plans.Plan, loaded: Loaded) -> Opened:
 
 def flatline(
     recipe: plans.Plan, work: dict[str, Any], signal_names: list[str]
-) -> tuple[dict[str, Any], np.ndarray]:
-    """Step 3, on the unfiltered copy: the copy without its flat channels, and the keep vector."""
+) -> tuple[dict[str, Any], np.ndarray, list[tuple[int, int]]]:
+    """Step 3, on the unfiltered copy: the copy without its flat channels, the keep vector and the
+    all-channel flat stretches.
+
+    A stretch that is flat in every channel at once (``flat_stretches``) is a property of the
+    recording, not of a channel: ``clean_flatlines`` judges the channels on a copy from which the
+    samples of those stretches are left out, and the channels it removes there are removed from the
+    full copy. The samples themselves stay (the floor cuts nothing); the stretches are flagged as bad
+    segments. A recording in which every channel is still flat outside them, or with no sample outside
+    them, fails ``all_channels_flat``, its detail the whole seconds that lie outside the stretches.
+    """
     with guarded("flatline"):
-        with logged_warnings(steps.FLATLINE_LOGGER) as notices:
-            work = clean_flatlines(work, **steps.FLATLINE_CALL)
+        samples = int(work["data"].shape[1])
+        srate = float(work["srate"])
+        stretches = flat_stretches(work["data"], srate)
+        keep = outside(stretches, samples)
+        refused = RecordingError(
+            ALL_CHANNELS_FLAT,
+            "flatline",
+            "seconds_outside_flat_{:d}".format(int(keep.sum() / srate)),
+        )
+        if not keep.any():
+            raise refused
+        if not stretches:
+            with logged_warnings(steps.FLATLINE_LOGGER) as notices:
+                work = clean_flatlines(work, **steps.FLATLINE_CALL)
+            suppressed = bool(notices)
+        else:
+            judged_on = {
+                **work,
+                "data": work["data"][:, keep],
+                "pnts": int(keep.sum()),
+                "xmax": float(work.get("xmin", 0.0)) + (int(keep.sum()) - 1) / srate,
+                "event": [],
+                "urevent": [],
+            }
+            _, found = clean_flatlines(judged_on, **steps.FLATLINE_CALL, return_diagnostics=True)
+            del judged_on
+            suppressed = found["removal_suppressed"] is not None
+            if not suppressed:
+                work = without_channels(work, found["removed_channels"])
         kept = channel_mask(work, len(signal_names), "flatline")
-        if notices and kept.all():
-            # every channel has a flat portion: eegprep refused to remove any, and a floor that went
-            # on would call them all good. The cost is that a pause every channel shares fails the
-            # recording.
-            raise RecordingError(ALL_CHANNELS_FLAT, "flatline")
+        if suppressed and kept.all():
+            # every channel has a flat portion outside the stretches all channels share: eegprep
+            # refused to remove any, and a floor that went on would call them all good
+            raise refused
         flat = names_where(signal_names, ~kept)
         recipe.add_step(
             "flatline",
             steps.FLATLINE_FUNCTION,
-            steps.FLATLINE_CALL,
+            steps.flatline_parameters(),
             description=steps.DESCRIPTIONS["flatline"],
-            quality={"nRemoved": len(flat), "removedChannels": flat},
+            quality={
+                "nRemoved": len(flat),
+                "removedChannels": flat,
+                "nFlatAllChannels": len(stretches),
+                "flatAllChannelsS": rounded(sum(b - a for a, b in stretches) / srate, 6),
+                "flatAllChannels": [[a, b] for a, b in stretches],
+            },
         )
-    return work, kept
+    return work, kept, stretches
 
 
 def drift(recipe: plans.Plan, work: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -256,51 +378,258 @@ def measure_step(recipe: plans.Plan) -> plans.PlanStep:
     )
 
 
-def line_noise_skip(line_before: dict[int, float | None], duration: float) -> str | None:
-    """Whether the line-noise step is skipped, and why: ``frequency_not_measurable`` when neither line
-    frequency can be measured (the rate leaves no neighborhood for either under Nyquist, as at 100 Hz),
-    ``too_short`` below ``steps.ZAPLINE_MIN_DURATION_S``; None when Zapline-plus runs."""
-    if all(line_before[frequency] is None for frequency in qc.LINE_FREQUENCIES):
-        return "frequency_not_measurable"
+def line_noise_skip(
+    mains: Mains, line_before: Mapping[int, float | None], duration: float, channels: int
+) -> str | None:
+    """Whether the line-noise step is skipped, and why, in this order: ``mains_undetermined`` when the
+    dataset has no mains; ``frequency_not_measurable`` when the floor's excess has no value at the
+    mains (the rate leaves no neighborhood for it under Nyquist, as 60 Hz at 125 Hz);
+    ``too_short`` below ``steps.ZAPLINE_MIN_DURATION_S``; ``too_few_channels`` when the method's cap
+    of round(C / 5) components is 0. None when the step runs. ``process`` and ``replay`` both decide
+    it here."""
+    if mains.hz is None:
+        return steps.LINE_MAINS_UNDETERMINED
+    if line_before[mains.hz] is None:
+        return steps.LINE_NOT_MEASURABLE
     if duration < steps.ZAPLINE_MIN_DURATION_S:
-        return "too_short"
+        return steps.LINE_TOO_SHORT
+    if steps.components_cap(channels) == 0:
+        return steps.LINE_TOO_FEW_CHANNELS
     return None
 
 
 def line_noise_skipped(recipe: plans.Plan, reason: str) -> None:
-    """Step 6 skipped: the rule's reason (``line_noise_skip``) is recorded; nothing is fitted or
-    applied and ``_filters.json`` stores no filters."""
+    """Step 6 skipped: the rule's reason (``line_noise_skip``) is recorded; nothing is examined, fitted
+    or applied and ``_filters.json`` stores no filters."""
     recipe.add_skip("line_noise", steps.ZAPLINE_FUNCTION, reason)
 
 
-def fit_and_apply(
-    recipe: plans.Plan, work: dict[str, Any]
-) -> tuple[dict[str, Any], list[float], dict[str, Any]]:
-    """Step 6 as the floor runs it: Zapline-plus fitted on the copy (``linenoise.fit``), then its
-    filters applied as stored (``apply_stored``). Only the floor calls this; ``replay`` never fits."""
+# The keys of the line-noise block beside the measurement (``line_block``), in the order written.
+LINE_KEYS = (
+    "mainsHz",
+    "mainsBasis",
+    "class",
+    "status",
+    "peakHz",
+    "peakDbBefore",
+    "peakDbAfter",
+    "dipDbBefore",
+    "dipDbAfter",
+    "excessDbBefore",
+    "excessDbAfter",
+    "roundsFitted",
+    "roundsKept",
+    "collateral",
+)
+# The two sets of the collateral measure, each with the three bands of ``qc.collateral``.
+COLLATERAL_SETS = ("allChannels", "keptChannels")
+
+
+def line_block(
+    mains: Mains,
+    status: str,
+    line_before: dict[int, float | None],
+    line_after: dict[int, float | None],
+    *,
+    before: linenoise.Examined | None = None,
+    after: linenoise.Examined | None = None,
+    fitted: linenoise.Fitted | None = None,
+) -> dict[str, Any]:
+    """What the line-noise step decided on one recording, as ``_filters.json`` states it beside the
+    measurement and the stored stages: the mains and its basis, the class and the status word, the
+    peak's frequency, the peak statistic ``E``, the dip statistic ``N`` and the floor's excess ``L`` at
+    the mains before and after the step, the rounds fitted and kept, and the collateral (set by
+    ``with_collateral`` once the bad-channel step has run; null when no round was kept). A value the
+    step did not measure is null: a skipped step examined nothing."""
+    if status not in steps.LINE_STATUSES:
+        raise ValueError("a line-noise status is one of its nine words")
+    after = before if after is None else after
+    at = mains.hz
+    return {
+        "mainsHz": at,
+        "mainsBasis": mains.basis,
+        "class": None if before is None else before.line_class,
+        "status": status,
+        "peakHz": None if before is None else before.peak_hz,
+        "peakDbBefore": None if before is None else linenoise.statistic(before.peak_db),
+        "peakDbAfter": None if after is None else linenoise.statistic(after.peak_db),
+        "dipDbBefore": None if before is None else linenoise.statistic(before.dip_db),
+        "dipDbAfter": None if after is None else linenoise.statistic(after.dip_db),
+        "excessDbBefore": None if at is None else rounded(line_before[at], 3),
+        "excessDbAfter": None if at is None else rounded(line_after[at], 3),
+        "roundsFitted": 0 if fitted is None else fitted.rounds_fitted,
+        "roundsKept": 0 if fitted is None else fitted.rounds_kept,
+        "collateral": None,
+    }
+
+
+def status_of(
+    examined: linenoise.Examined, fitted: linenoise.Fitted | None, left: float | None
+) -> str:
+    """The status word of a recording whose line-noise step ran: with a round kept, ``cleaned`` when
+    the floor's excess at the mains after the step (``left``) is at most ``steps.SECOND_ROUND_DB`` and
+    ``reduced`` above; ``not_reduced`` when the first round was undone; otherwise the class the
+    spectrum showed (``no_line`` or ``source_notched``)."""
+    if fitted is None:
+        return examined.line_class  # no line stood there: nothing was fitted
+    if fitted.rounds_kept == 0:
+        return steps.LINE_NOT_REDUCED
+    if left is not None and left <= steps.SECOND_ROUND_DB:
+        return steps.LINE_CLEANED
+    return steps.LINE_REDUCED
+
+
+def examine_and_fit(
+    work: dict[str, Any], mains: Mains
+) -> tuple[linenoise.Examined, linenoise.Fitted | None]:
+    """Step 6 as the floor runs it: the mains statistics of the copy, and, only where a line stands at
+    the mains, the rounds (``linenoise.fit``). Only the floor calls this; ``replay`` never fits."""
+    assert mains.hz is not None  # a dataset without a mains skips the step
     with guarded("line_noise"):
-        stored = linenoise.fit(work)
-    return apply_stored(recipe, work, stored)
+        examined = linenoise.examine(np.asarray(work["data"]), float(work["srate"]), mains.hz)
+        fitted = None
+        if examined.line_class == steps.LINE_CLASSES[0]:
+            fitted = linenoise.fit(work, mains.hz, examined)
+    return examined, fitted
 
 
-def apply_stored(
-    recipe: plans.Plan, work: dict[str, Any], stored: Mapping[str, Any]
-) -> tuple[dict[str, Any], list[float], dict[str, Any]]:
+def apply_stored(work: dict[str, Any], stored: Mapping[str, Any] | None) -> dict[str, Any]:
     """Step 6 from stored filters: the copy with ``stored`` applied by ``linenoise.apply``
-    (``eegprep.zapline_plus_apply``), the noise frequencies it cleaned, in order, and the stored
-    filters. ``stored`` is required, so nothing here can fit again: the floor passes what it just
-    fitted, ``replay`` what the floor stored, and the two give the same bytes (gate I1). No line noise
-    is a step that ran: no frequency, no chunk, the samples unchanged."""
+    (``eegprep.zapline_plus_apply``), or the copy as it is when no round was kept (``stored`` None).
+    Nothing here can fit: the floor passes what it just fitted, ``replay`` what the floor stored, and
+    the two give the same bytes (gate I1)."""
+    if stored is None:
+        return work
     with guarded("line_noise"):
-        work = linenoise.apply(work, stored)
+        return linenoise.apply(work, stored)
+
+
+def line_noise_step(
+    recipe: plans.Plan, line: Mapping[str, Any], stored: Mapping[str, Any] | None
+) -> None:
+    """Step 6's record when it ran: the parameters, and what it decided (``line_block``) with what the
+    kept stages did (``linenoise.chunk_counts``). A recording with no line is a step that ran and
+    changed nothing."""
+    with guarded("line_noise"):
+        if (stored is not None) != (line["status"] in steps.LINE_KEPT) or (
+            line["roundsKept"] != (0 if stored is None else len(stored["stages"]))
+        ):
+            # a stage is stored if and only if a round was kept
+            raise RecordingError(INTERNAL_ERROR, "line_noise", "status_inconsistent")
         recipe.add_step(
             "line_noise",
             steps.ZAPLINE_FUNCTION,
             steps.removal_parameters(),
             description=steps.DESCRIPTIONS["line_noise"],
-            quality=linenoise.quality(stored),
+            quality={
+                **{key: line[key] for key in LINE_KEYS if key != "collateral"},
+                **linenoise.chunk_counts(stored),
+            },
         )
-    return work, list(stored["noiseFrequenciesHz"]), dict(stored)
+
+
+@dataclass
+class LineNoise:
+    """What step 6 did on one recording: the copy after it, the line block, the stored stages (None
+    when no round was kept), the excess after it, the frequency cleaned (none when no round was kept)
+    and, with a round kept, the copy before and the collateral over all channels, which the floor holds
+    until the bad-channel step has run (``with_collateral``)."""
+
+    work: dict[str, Any]
+    line: dict[str, Any]
+    stored: dict[str, Any] | None
+    line_after: dict[int, float | None]
+    removed_hz: list[float]
+    before: np.ndarray | None = None
+    over_all: dict[str, float | None] | None = None
+
+
+def line_noise(
+    recipe: plans.Plan,
+    work: dict[str, Any],
+    mains: Mains,
+    line_before: dict[int, float | None],
+    duration: float,
+) -> LineNoise:
+    """Step 6 as the floor runs it, with its record: skipped by the rule (``line_noise_skip``), or the
+    copy examined at the dataset's mains, fitted only where a line stands there (``examine_and_fit``),
+    the kept stages applied as stored (``apply_stored``), and the status decided (``status_of``). A
+    recording that is not ``cleaned`` or ``reduced`` keeps the samples it came with, the same array."""
+    skip = line_noise_skip(mains, line_before, duration, int(work["data"].shape[0]))
+    if skip is not None:
+        line_noise_skipped(recipe, skip)
+        line_after = dict(line_before)
+        return LineNoise(
+            work, line_block(mains, skip, line_before, line_after), None, line_after, []
+        )
+    assert mains.hz is not None
+    examined, fitted = examine_and_fit(work, mains)
+    stored = None if fitted is None else fitted.stored
+    after = examined
+    line_after = dict(line_before)
+    removed_hz: list[float] = []
+    before: np.ndarray | None = None
+    over_all: dict[str, float | None] | None = None
+    if stored is not None:
+        # the copy before is held for the collateral measure until the bad-channel step has run
+        before = np.asarray(work["data"])
+        work = apply_stored(work, stored)
+        removed_hz = [examined.peak_hz]
+        with guarded("line_noise_measure"):
+            line_after = qc.line_noise_excess(work)
+        with guarded("line_noise"):
+            after = linenoise.examine(np.asarray(work["data"]), float(work["srate"]), mains.hz)
+        over_all = collateral_all(before, work, mains)
+    line = line_block(
+        mains,
+        status_of(examined, fitted, line_after[mains.hz]),
+        line_before,
+        line_after,
+        before=examined,
+        after=after,
+        fitted=fitted,
+    )
+    line_noise_step(recipe, line, stored)
+    return LineNoise(work, line, stored, line_after, removed_hz, before, over_all)
+
+
+def collateral_all(
+    before: np.ndarray, work: dict[str, Any], mains: Mains
+) -> dict[str, float | None]:
+    """The collateral over all channels the step received, between the copy before and the copy after
+    the whole step (``qc.collateral``)."""
+    assert mains.hz is not None
+    with guarded("line_noise"):
+        return qc.collateral(before, np.asarray(work["data"]), float(work["srate"]), mains.hz)
+
+
+def with_collateral(
+    line: dict[str, Any],
+    over_all: dict[str, float | None] | None,
+    before: np.ndarray | None,
+    work: dict[str, Any],
+    kept: np.ndarray,
+    mains: Mains,
+) -> dict[str, Any]:
+    """The line block with its collateral: the signed share of power removed below the mains, in alpha
+    and in beta, once over all channels the step received and once over the channels the bad-channel
+    step keeps (``kept``, over the channels received), re-referenced to their own average. When that
+    step keeps every channel the second set is the first. It is recorded and discards nothing: the
+    measure cannot tell brain signal from noise that travels with the line. Null when no round was
+    kept."""
+    if over_all is None or before is None:
+        return line
+    assert mains.hz is not None
+    with guarded("line_noise"):
+        if kept.all():
+            over_kept = dict(over_all)
+        else:
+            after = np.asarray(work["data"])
+            if after.shape != (int(kept.sum()), before.shape[1]):
+                raise RecordingError(INTERNAL_ERROR, "line_noise", "channel_mask_inconsistent")
+            over_kept = qc.collateral(before[kept], after, float(work["srate"]), mains.hz)
+        first, second = COLLATERAL_SETS
+        return {**line, "collateral": {first: dict(over_all), second: over_kept}}
 
 
 def measured(
@@ -309,8 +638,8 @@ def measured(
     line_after: dict[int, float | None],
     removed_hz: list[float],
 ) -> None:
-    """Step 5's measurements: the excess before and after the line-noise step, and the noise
-    frequencies it cleaned (measured again only when it cleaned one)."""
+    """Step 5's measurements: the excess before and after the line-noise step, and the frequency it
+    cleaned (measured again only when a round was kept)."""
     measure.quality = {
         "beforeDb": {str(f): rounded(v, 3) for f, v in line_before.items()},
         "afterDb": {str(f): rounded(v, 3) for f, v in line_after.items()},
@@ -453,11 +782,12 @@ def filters_of(
     power_line_hz_declared: float | int | None,
     measure: plans.PlanStep,
     removed_hz: list[float],
-    stored: dict[str, Any] | None,
+    line: Mapping[str, Any],
+    stored: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    """The content of ``_filters.json``: the drift filter, the line-noise measurement and the
-    Zapline-plus filters applied (``zapline``: what ``linenoise.apply`` applies; null when the step was
-    skipped)."""
+    """The content of ``_filters.json``: the drift filter, the line-noise measurement, what the
+    line-noise step decided (``line_block``) and the Zapline-plus stages it kept (``zapline``: what
+    ``linenoise.apply`` applies; null when no round was kept)."""
     return {
         "drift": drift_filter,
         "lineNoise": {
@@ -466,9 +796,20 @@ def filters_of(
             "beforeDb": measure.quality["beforeDb"],
             "afterDb": measure.quality["afterDb"],
             "remeasured": bool(removed_hz),
-            "zapline": stored,
+            **{key: line[key] for key in LINE_KEYS},
+            "zapline": None if stored is None else dict(stored),
         },
     }
+
+
+def good_samples(
+    sample_mask: np.ndarray | None, stretches: list[tuple[int, int]]
+) -> np.ndarray | None:
+    """The samples outside every bad segment the floor found: the window step's mask without the
+    all-channel flat stretches; None when the window step was skipped (nothing judged the samples)."""
+    if sample_mask is None:
+        return None
+    return np.asarray(sample_mask, dtype=bool) & outside(stretches, int(sample_mask.size))
 
 
 def _found(branch: Branch, work: dict[str, Any], entering: int) -> dict[str, Any]:
@@ -490,11 +831,17 @@ def _found(branch: Branch, work: dict[str, Any], entering: int) -> dict[str, Any
 
 def process(
     loaded: Loaded,
+    mains: Mains | None = None,
     *,
     recipe_id: str = steps.RECIPE_ID,
     recipe_version: str = steps.RECIPE_VERSION,
 ) -> FloorResult:
     """Run the floor on a loaded recording. Consumes ``loaded.eeg``.
+
+    ``mains`` is the dataset's mains, which a run decides from all of the dataset's recordings before
+    it processes any (``mains.survey``). Without one the recording is its own dataset
+    (``mains.alone``): one recording's votes never decide, so its mains is the power-line frequency
+    its metadata declare, or none.
 
     A recipe that starts from the floor (nemar-ica) passes its own ``recipe_id`` and
     ``recipe_version``, which name the plan; the steps and their parameters are the floor's either
@@ -506,24 +853,28 @@ def process(
     """
     recipe = plans.Plan(recipe_id, recipe_version)
     power_line_hz_declared = loaded.power_line_hz_declared
+    unit = unit_of(loaded)
     opened = open_recording(recipe, loaded)
     srate, signal_names = opened.srate, opened.signal_names
-    work, kept_after_flatline = flatline(recipe, opened.work, signal_names)
+    work, kept_after_flatline, stretches = flatline(recipe, opened.work, signal_names)
     work, drift_filter = drift(recipe, work)
 
-    # 5 line noise: measure; 6 Zapline-plus
+    # 5 line noise: measure; 6 Zapline-plus at the dataset's mains, where a line stands there
     with guarded("line_noise_measure"):
         line_before = qc.line_noise_excess(work)
         measure = measure_step(recipe)
-    skip = line_noise_skip(line_before, opened.duration)
-    stored: dict[str, Any] | None = None
-    removed_hz: list[float] = []
-    if skip is not None:
-        line_noise_skipped(recipe, skip)
-    else:
-        work, removed_hz, stored = fit_and_apply(recipe, work)
+        if mains is None:
+            mains = mains_rule.alone(line_before, power_line_hz_declared)
+    done = line_noise(recipe, work, mains, line_before, opened.duration)
+    work, line, stored = done.work, done.line, done.stored
+    line_after, removed_hz, before, over_all = (
+        done.line_after,
+        done.removed_hz,
+        done.before,
+        done.over_all,
+    )
+    del done
     with guarded("line_noise_measure"):
-        line_after = qc.line_noise_excess(work) if removed_hz else dict(line_before)
         measured(measure, line_before, line_after, removed_hz)
 
     # the robust amplitude of every channel that passed the flatline step, before bad channels go; its
@@ -537,6 +888,8 @@ def process(
     kept_final, noise_only, not_assessed = judged(
         recipe, work, signal_names, kept_after_flatline, branch, located, srate
     )
+    line = with_collateral(line, over_all, before, work, kept_final[kept_after_flatline], mains)
+    del before
 
     # 8 bad windows: keep the sample mask, discard the cleaned copy
     sample_mask: np.ndarray | None = None
@@ -563,13 +916,14 @@ def process(
             noise_only=noise_only,
             not_assessed=not_assessed,
             bad_channels_assessed=branch is not None,
-            sample_mask=sample_mask,
+            sample_mask=good_samples(sample_mask, stretches),
             robust=robust,
             robust_names=robust_names,
             line_before=line_before,
             line_after=line_after,
             removed_hz=removed_hz,
-            line_removal=stored,
+            line=line,
+            unit=unit,
             duration_s=opened.duration,
             srate_hz=srate,
         )
@@ -589,10 +943,12 @@ def process(
         bad_channels_branch=branch,
         sample_mask=sample_mask,
         metrics=metrics,
-        filters=filters_of(drift_filter, power_line_hz_declared, measure, removed_hz, stored),
+        filters=filters_of(drift_filter, power_line_hz_declared, measure, removed_hz, line, stored),
         duration_s=opened.duration,
         srate_hz=srate,
         n_input=opened.n_input,
         line_before=line_before,
         line_after=line_after,
+        flat_stretches=stretches,
+        unit=unit,
     )

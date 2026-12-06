@@ -11,6 +11,7 @@ import copy
 import hashlib
 import logging
 
+import line_synthetic
 import numpy as np
 import pytest
 from eegprep import (
@@ -19,11 +20,11 @@ from eegprep import (
     clean_flatlines,
     clean_windows,
     pop_select,
-    zapline_plus,
 )
 from nemar_process.common import io, plan, qc
 from nemar_process.common.errors import RecordingError, RecordingSkipped
 from nemar_process.nemar_floor import outputs, process, steps
+from nemar_process.nemar_floor.mains import Mains
 from recipe_support import (
     PINNED_RECIPE_VERSION,
     SMOKE_SET,
@@ -74,9 +75,8 @@ def test_every_step_carries_the_literal_function_and_parameters(fixture_result):
 def test_the_floor_agrees_with_eegprep_called_with_those_literals(fixture_result):
     """Repeat the calls here, with the table above, and compare what the floor recorded.
 
-    Zapline-plus is eegprep's own fit and output here, without the floor's extra pass
-    (``extra_pass_db``), so its samples are not the floor's (``test_line_noise.py`` pins the floor's
-    to the fit's bit for bit), and no decision below moves with that."""
+    The line-noise step is one reference round (``line_synthetic.one_round``, eegprep's two public
+    functions) at the peak near the fixture's mains, which is all the floor kept on it."""
     loaded = loaded_fixture()
     eeg = loaded.eeg
     types = [str(c["type"]) for c in eeg["chanlocs"]]
@@ -84,7 +84,9 @@ def test_the_floor_agrees_with_eegprep_called_with_those_literals(fixture_result
     work = clean_flatlines(work, max_flatline_duration=5.0, max_allowed_jitter=20.0)
     work = clean_drifts(work, transition=(0.25, 0.75), attenuation=80.0, method="fft")
     kernel_sha = sha256_of(work["etc"]["clean_drifts_kernel"], "<f8")
-    work, report = zapline_plus(work, None, minfreq=47.0, maxfreq=63.0)
+    spectrum, freqs = qc.mains_spectrum(work["data"], float(work["srate"]))
+    peak, _peak_db, _dip_db = qc.mains_statistics(spectrum, freqs, 60)
+    work["data"], stage, _found = line_synthetic.one_round(work["data"], work["srate"], peak)
     work = clean_channels(
         work,
         corr_threshold=0.8,
@@ -97,27 +99,31 @@ def test_the_floor_agrees_with_eegprep_called_with_those_literals(fixture_result
     # clean_channels writes the mask only when it removes a channel
     kept = work["etc"].get("clean_channel_mask", [True] * len(fixture_result.signal_names))
     gone = [c for c, keep in zip(fixture_result.signal_names, kept, strict=True) if not keep]
-    _, mask = clean_windows(work, max_bad_channels=0.2, zthresholds=(-3.5, 5.0))
+    _, mask = clean_windows(work, max_bad_channels=0.25, zthresholds=(-np.inf, 7))
 
     plan = fixture_result.plan
     assert step_of(plan, "drift").quality["kernelSha256"] == kernel_sha
     assert step_of(plan, "drift").quality["kernelLength"] == 1005
     line = step_of(plan, "line_noise").quality
-    assert line["noiseFrequenciesHz"] == report["config"]["noisefreqs"] == [60.009765625]
-    assert line["componentsRemoved"] == [[c["n_removed"] for c in report["filters"][0]]]
+    assert line["peakHz"] == peak == 60.009765625
+    assert (line["status"], line["roundsFitted"], line["roundsKept"]) == ("cleaned", 1, 1)
+    assert line["componentsRemoved"] == [[c["n_removed"] for c in stage]]
     # with the fixture's 60 Hz line (7.5 dB, under the band-stops' old 10 dB threshold, so it was never
     # removed before) taken out, RANSAC's noise criterion no longer flags O1 and T6
     assert step_of(plan, "bad_channels").quality["removedChannels"] == gone == []
     assert step_of(plan, "bad_channels").quality["branch"] == "ransac"
     assert sha256_of(fixture_result.sample_mask, bool) == sha256_of(mask, bool)
-    assert step_of(plan, "bad_windows").quality["nSegments"] == 40
-    assert step_of(plan, "bad_windows").quality["percentGoodSamples"] == 42.2908
+    assert step_of(plan, "bad_windows").quality["nSegments"] == 36
+    assert step_of(plan, "bad_windows").quality["percentGoodSamples"] == 61.0709
 
 
 def test_the_fixture_has_no_flat_channel_and_the_masks_say_so(fixture_result):
     assert step_of(fixture_result.plan, "flatline").quality == {
         "nRemoved": 0,
         "removedChannels": [],
+        "nFlatAllChannels": 0,
+        "flatAllChannelsS": 0.0,
+        "flatAllChannels": [],
     }
     assert fixture_result.kept_after_flatline.all()
     assert fixture_result.kept_final.sum() == 21
@@ -211,17 +217,19 @@ def test_a_short_all_eeg_recording_skips_the_signal_channels_and_the_two_window_
         "flatline",
         "drift",
         "line_noise_measure",
-        "line_noise",
         "qc",
     ]
     reasons = {(s["step_id"], s["reason"]) for s in plan.skipped}
+    # a set is read without a sidecar: alone, it declares no mains, and nothing is cleaned
     assert reasons == {
         ("signal_channels", "all_channels_are_signal"),
+        ("line_noise", "mains_undetermined"),
         ("bad_channels", "too_short"),
         ("bad_windows", "too_short"),
     }
     assert plan.rules == ["short-recording"]
-    assert step_of(plan, "flatline").quality == {"nRemoved": 1, "removedChannels": ["Ch8"]}
+    assert step_of(plan, "flatline").quality["removedChannels"] == ["Ch8"]
+    assert step_of(plan, "flatline").quality["nFlatAllChannels"] == 0
     assert result.sample_mask is None
     assert result.metrics["samples"] is None
     assert result.bad_channels_branch is None
@@ -321,18 +329,23 @@ def test_a_recording_whose_channels_are_all_constant_fails_at_flatline(tmp_path)
         "failed",
         "all_channels_flat",
         "flatline",
-        None,
+        "seconds_outside_flat_0",  # the whole recording is one stretch every channel shares
     )
-    assert str(error) == "all_channels_flat in flatline"
+    assert str(error) == "all_channels_flat in flatline (seconds_outside_flat_0)"
 
 
-def test_a_pause_shared_by_all_channels_fails_the_same_way(tmp_path):
-    """The cost of the rule: eegprep's condition is a flat portion in every channel, not a constant
-    recording, so a 10 s pause that every channel shares fails the whole recording."""
-    data = np.random.default_rng(11).standard_normal((4, 250 * 70)) * 10.0
+def test_a_pause_shared_by_all_channels_no_longer_fails_the_recording(tmp_path):
+    """eegprep's condition is a flat portion in every channel, not a constant recording, so a 10 s
+    pause that every channel shares made it remove nothing and the floor fail (1.0.0-b4). The pause is
+    a property of the recording: it is flagged, and the channels are judged outside it
+    (``test_flatline.py``)."""
+    data = correlated_channels(np.random.default_rng(11), 6, 250 * 70) * 10.0
     data[:, 20 * 250 : 30 * 250] = 0.0
-    error = flat_failure(tmp_path, data)
-    assert (error.code, error.step) == ("all_channels_flat", "flatline")
+    write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
+    (recording,) = io.discover(tmp_path)
+    result = process(io.load(recording))
+    assert result.flat_stretches == [(20 * 250, 30 * 250)]
+    assert result.kept_after_flatline.all()
 
 
 def test_the_failure_is_found_while_logging_is_disabled_as_the_command_runs(tmp_path):
@@ -391,7 +404,7 @@ def synthetic_floor(directory):
     data = correlated_channels(np.random.default_rng(30), 6, 250 * 70)
     write_set(directory / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(directory)
-    return process(io.load(recording))
+    return process(io.load(recording), Mains(50, "line"))
 
 
 @pytest.mark.parametrize(
@@ -410,6 +423,13 @@ def synthetic_floor(directory):
         (steps, "MIN_NOLOCS_SRATE_HZ", 105.0, [("bad_channels", ("rules", "min_nolocs_srate_hz"))]),
         (qc, "MIN_LOCATED_CHANNELS", 5, [("bad_channels", ("rules", "min_located_channels"))]),
         (steps, "ZAPLINE_MIN_DURATION_S", 9.0, [("line_noise", ("rules", "min_duration_s"))]),
+        (steps, "LINE_PRESENT_DB", 5.0, [("line_noise", ("rules", "line_present_db"))]),
+        (steps, "SOURCE_NOTCHED_DB", -7.0, [("line_noise", ("rules", "source_notched_db"))]),
+        (steps, "ROUND_GAIN_DB", 2.0, [("line_noise", ("rules", "round_gain_db"))]),
+        (steps, "SECOND_ROUND_DB", 4.0, [("line_noise", ("rules", "second_round_db"))]),
+        (steps, "MAINS_NOTCH_SHARE", 0.2, [("line_noise", ("rules", "mains", "notch_share"))]),
+        (qc, "PEAK_SEARCH_HZ", 0.4, [("line_noise", ("rules", "statistics", "peak_search_hz"))]),
+        (steps, "FLAT_ALL_MIN_S", 2.0, [("flatline", ("rules", "flat_all_min_s"))]),
     ],
 )
 def test_the_plan_hash_changes_with_each_rule_constant(
