@@ -11,12 +11,14 @@ from pathlib import Path
 from typing import Any
 
 from nemar_process.common import qc
+from nemar_process.common.io import Loaded, Recording
 from nemar_process.common.recipe import (
     INPUT_OPTION,
     Column,
     DatasetDocument,
     DatasetStep,
     Recipe,
+    RecordingProduct,
     RunContext,
     distributions_of,
 )
@@ -124,6 +126,18 @@ def dataset_steps() -> list[DatasetStep]:
     return steps_with_load(io.BIDS_FUNCTION, io.bids_parameters())
 
 
+def run_recording(
+    recording: Recording,
+    context: RunContext,
+    directory: Path,
+    *,
+    loaded: Loaded | None = None,
+) -> RecordingProduct:
+    """``outputs.run_recording``, after the memory the process no longer holds is released."""
+    parallel.release_memory()
+    return outputs.run_recording(recording, context, directory, loaded=loaded)
+
+
 def survey_directory(context: RunContext) -> dict[str, Any]:
     """``Recipe.prepare`` on a dataset directory: the mains block of the dataset from every supported
     recording it discovers, whichever the run was restricted to (``mains.survey``). A recording in a
@@ -135,7 +149,10 @@ def survey_directory(context: RunContext) -> dict[str, Any]:
         for recording in io.discover(context.dataset_dir)
         if recording.supported
     ]
-    return {outputs.MAINS_KEY: mains.survey(readers)}
+    block = mains.survey(readers)
+    del readers
+    parallel.release_memory()  # before the first recording or the workers start
+    return {outputs.MAINS_KEY: block}
 
 
 class MainsDisagree(ValueError):
@@ -196,7 +213,7 @@ BIDS_RECIPE = Recipe(
     columns=COLUMNS,
     distributions=DISTRIBUTIONS,
     dataset_steps=dataset_steps,
-    run_recording=outputs.run_recording,
+    run_recording=run_recording,
     options=(INPUT_OPTION, parallel.PARALLEL),
     checkpoints=steps.CHECKPOINTS,
     dataset_documents=(DECISIONS,),

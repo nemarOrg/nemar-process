@@ -102,6 +102,7 @@ def run_recording(
     loaded: Loaded | None = None,
 ) -> RecordingProduct:
     """Read the store whole (unless a loaded recording is handed in, as tests do), process, write."""
+    parallel.release_memory()
     source: zarr_input.ZarrSource = context.source
     loaded = loaded if loaded is not None else source.load(recording.path)
     result = process(
@@ -152,7 +153,7 @@ def survey_stores(context: RunContext) -> dict[str, Any]:
     }
     mark = own.mark()
     readers = [
-        (lambda path=store.path: own.load(path), declared.get(store.path, ()))
+        (lambda path=store.path, own=own: own.load(path), declared.get(store.path, ()))
         for store in own.eeg_stores()
         if own.producible(store.path)
     ]
@@ -170,6 +171,8 @@ def survey_stores(context: RunContext) -> dict[str, Any]:
                 "reader_locations": (False, None),
             }
         )
+    del readers, own
+    parallel.release_memory()  # before the first recording or the workers start
     return {outputs.MAINS_KEY: block}
 
 
