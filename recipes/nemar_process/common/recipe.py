@@ -329,6 +329,17 @@ class RunRefused(ValueError):
         self.word = word
 
 
+class PrepareRefused(Exception):
+    """What a recipe decides from the whole dataset before any recording could not be decided
+    (``Recipe.prepare``): ``word`` is one fixed word, the failure code of the recording that stopped
+    it. The command prints ``prepare_refused: <word>``, exits as for a dataset it cannot read (6),
+    and writes no table and no record, so nothing of the run is keyed."""
+
+    def __init__(self, word: str) -> None:
+        super().__init__(word)
+        self.word = word
+
+
 @dataclass(frozen=True)
 class DatasetDocument:
     """A file at the root of a product that a recipe builds from what the run already wrote.

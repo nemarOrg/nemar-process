@@ -141,6 +141,7 @@ from nemar_process.common.recipe import (
     STEP_RE,
     Identity,
     Option,
+    PrepareRefused,
     Recipe,
     RunContext,
     RunRefused,
@@ -960,13 +961,13 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             print("run_refused: {}".format(error.word), file=sys.stderr)
             return EXIT_USAGE
         # what the recipe decides from the whole dataset before any recording (``Recipe.prepare``: the
-        # floor's survey of every recording for the dataset's mains); every recording gets it
+        # floor's survey of every recording for the dataset's mains); every recording gets it, and a
+        # refusal (``PrepareRefused``) ends the run before anything is written
         try:
             context = replace(context, prepared=frozen(recipe.prepare(context)))
-        except OSError as error:
-            print(
-                "the dataset cannot be surveyed: {}".format(type(error).__name__), file=sys.stderr
-            )
+        except (PrepareRefused, OSError) as error:
+            word = getattr(error, "word", type(error).__name__)
+            print("prepare_refused: {}".format(word), file=sys.stderr)
             return EXIT_DATASET_UNREADABLE
         # the local progress file the launcher reports live progress from (ADR 0134); it stays through
         # finalize (the `finally` below) and is removed once the dataset record is written or refused

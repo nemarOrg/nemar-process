@@ -189,6 +189,8 @@ def test_a_block_that_is_not_one_is_refused_before_it_is_used():
         lambda b: b.update(surveyed=-1),
         lambda b: b["votes"].pop("notch"),
         lambda b: b.update(declared_differs="no"),
+        lambda b: b.pop("unopened"),
+        lambda b: b.update(unopened={"load_failed": 0}),
     ):
         block = json.loads(json.dumps(good))
         change(block)
@@ -323,6 +325,79 @@ def test_a_line_that_is_not_at_the_declared_mains_is_not_touched(cli, one_line_i
     assert first["zapline"] is None
     assert first["beforeDb"]["60"] > 10.0
     assert first["afterDb"]["60"] == first["beforeDb"]["60"]  # the peak at 60 Hz stands
+
+
+def test_a_recording_the_survey_cannot_open_gives_no_vote_and_is_counted(cli, tmp_path):
+    """One of three recordings is unreadable (its header is not a header): the two others decide, and
+    the block says how many gave no vote, by the word they failed with."""
+    dataset = tmp_path / "ds"
+    paths = ms.write_dataset(dataset, [(ms.signal(seed, 60.0), 50) for seed in (1, 2, 3)])
+    (dataset / paths[1]).write_text("this is not a BrainVision header", encoding="utf-8")
+    code, _out, _err = cli(
+        "run", "nemar-floor", "--dataset-dir", dataset, "--out", tmp_path / "out", *IDENTITY
+    )
+    assert code == 0
+    rows, nemar, _lines = product(tmp_path / "out")
+    block = nemar["mains"]
+    assert block["surveyed"] == 2
+    assert block["unopened"] == {"load_failed": 1}
+    assert (block["mains_hz"], block["basis"]) == (60, "line")
+    assert block["votes"]["line"] == {"50": 0, "60": 2}
+    assert [row["status"] for row in rows] == ["succeeded", "failed", "succeeded"]
+    assert rows[1]["code"] == "load_failed"
+
+
+def test_the_declared_value_is_read_from_a_recording_whose_signal_cannot_be_surveyed(cli, tmp_path):
+    """A recording whose channels are all flat fails the floor's flat-line step, and still declares a
+    power-line frequency: it is read, so the three no longer state one value."""
+    import numpy as np
+
+    flat = np.tile(np.arange(1.0, ms.CHANNELS + 1)[:, None], (1, int(ms.RATE * ms.SECONDS)))
+    dataset = tmp_path / "ds"
+    ms.write_dataset(dataset, [(ms.signal(1), 50), (flat, 60), (ms.signal(3), 50)])
+    code, _out, _err = cli(
+        "run", "nemar-floor", "--dataset-dir", dataset, "--out", tmp_path / "out", *IDENTITY
+    )
+    assert code == 0
+    _rows, nemar, _lines = product(tmp_path / "out")
+    block = nemar["mains"]
+    assert block["unopened"] == {"all_channels_flat": 1}
+    assert block["surveyed"] == 2
+    # 50, 60 and 50: they disagree, so there is no declared value, and nothing else decides
+    assert (block["declared_hz"], block["basis"]) == (None, "undetermined")
+
+
+def test_a_transient_failure_stops_the_survey_and_anything_else_is_not_caught():
+    """A recording a rerun might read (its read ran out of retries) ends the survey with its code;
+    a permanent failure is counted; an error that is not a recording's declared failure is not the
+    survey's to swallow."""
+    from nemar_process.common.errors import RecordingError
+    from nemar_process.common.recipe import PrepareRefused
+
+    def failing(error):
+        def read():
+            raise error
+
+        return read
+
+    for code in (
+        "read_unavailable",
+        "out_of_memory",
+        "internal_error",
+        "disk_error",
+        "time_budget",
+    ):
+        with pytest.raises(PrepareRefused) as refused:
+            mains.survey([(failing(RecordingError(code, "load")), ())])
+        assert refused.value.word == code
+    block = mains.survey(
+        [(failing(RecordingError(code, "load")), ()) for code in ("read_failed", "too_large")]
+        + [(failing(RecordingError("read_failed", "load")), ())]
+    )
+    assert block["unopened"] == {"read_failed": 2, "too_large": 1}
+    assert (block["surveyed"], block["basis"]) == (0, "undetermined")
+    with pytest.raises(ZeroDivisionError):
+        mains.survey([(failing(ZeroDivisionError()), ())])
 
 
 def test_a_run_of_two_recordings_at_once_hands_every_worker_the_same_mains(tmp_path):

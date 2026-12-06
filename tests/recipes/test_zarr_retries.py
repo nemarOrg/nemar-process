@@ -130,6 +130,29 @@ def test_an_answer_that_will_not_change_is_not_asked_again(restore, quick, statu
     assert z.source_input(source)["stores_unread"] == [z.EEG_ONE]
 
 
+def test_the_mains_survey_refuses_a_store_still_unavailable_and_counts_one_it_cannot_read(
+    restore, quick
+):
+    """The floor's survey reads a store as a recording's run does: one whose retries ran out is a
+    failure a rerun might not meet, so the survey ends the run with its code rather than decide the
+    mains without it; one the host refuses for good gives no vote and is counted by its code."""
+    from nemar_process.common.recipe import PrepareRefused
+    from nemar_process.nemar_floor import mains
+
+    source = source_over(restore, failing(100, ("status", "503")))
+    with pytest.raises(PrepareRefused) as refused:
+        mains.survey([(lambda: source.load(z.EEG_ONE), ())])
+    assert refused.value.word == "read_unavailable"
+    assert isinstance(refused.value.__cause__, RecordingError)
+    source = source_over(restore, failing(1, ("status", "404")))
+    block = mains.survey([(lambda: source.load(z.EEG_ONE), ())])
+    assert (block["unopened"], block["surveyed"], block["basis"]) == (
+        {"read_failed": 1},
+        0,
+        "undetermined",
+    )
+
+
 def test_every_try_is_a_request_in_the_counts(restore, quick):
     """A retried request is counted each time it is made, so the dataset's request and host counts
     are what was asked of the hosts."""

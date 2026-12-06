@@ -7,7 +7,8 @@ value, then nothing (docs/recipes.md, "The dataset's mains"):
    excess ``L`` (``qc.line_noise_excess``) at 50 and at 60 Hz on every recording of the dataset, on
    the copy the line-noise step receives (after the drift filter), also in a run restricted to some
    recordings, so that a rerun of a sample gets the same mains. A recording that cannot be opened
-   gives no vote.
+   for a permanent reason gives no vote and is counted by its failure code (``unopened``); one that
+   fails for a reason a rerun might not meet again ends the run (``survey``).
 2. Each recording votes at each of the two frequencies (``votes_of``): a notch vote where ``L`` is at
    most ``steps.MAINS_NOTCH_VOTE_DB`` (the source filtered that frequency out, which a site does to
    its own mains); a line vote where ``L`` is at least ``steps.MAINS_LINE_VOTE_DB``, plain when no
@@ -37,8 +38,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from nemar_process.common import qc
+from nemar_process.common import errors, qc
+from nemar_process.common.errors import RecordingError
 from nemar_process.common.io import Loaded
+from nemar_process.common.recipe import PrepareRefused
 from nemar_process.nemar_floor import steps
 
 NOTCH, LINE, LINE_WITH_HARMONIC, DECLARED, UNDETERMINED = steps.MAINS_BASES
@@ -54,6 +57,7 @@ BLOCK_KEYS = (
     "declared_hz",
     "declared_differs",
     "stimulation_harmonic_at_mains",
+    "unopened",
 )
 
 
@@ -184,11 +188,14 @@ def decide(votes: Mapping[str, Mapping[int, int]], surveyed: int, declared: int 
     return Mains(None, UNDETERMINED)
 
 
-def block_of(recordings: Iterable[Surveyed]) -> dict[str, Any]:
+def block_of(
+    recordings: Iterable[Surveyed], unopened: Mapping[str, int] | None = None
+) -> dict[str, Any]:
     """The dataset's mains block from what the survey read of each recording it could open: the mains
     or null, the basis, the six counts, the number surveyed, the declared value or null, whether the
-    declared value differs from a mains the recordings decided, and whether any recording declares a
-    stimulation frequency with a whole multiple within 0.5 Hz of the mains."""
+    declared value differs from a mains the recordings decided, whether any recording declares a
+    stimulation frequency with a whole multiple within 0.5 Hz of the mains, and ``unopened``: the
+    recordings that gave no vote because they could not be opened, counted by failure code."""
     listed = list(recordings)
     votes = empty_votes()
     surveyed = 0
@@ -213,6 +220,7 @@ def block_of(recordings: Iterable[Surveyed]) -> dict[str, Any]:
         ),
         "stimulation_harmonic_at_mains": mains.hz is not None
         and any(harmonic_at(recording.stimulation_hz, mains.hz) for recording in listed),
+        "unopened": dict(sorted((unopened or {}).items())),
     }
 
 
@@ -246,6 +254,12 @@ def held(block: Any) -> dict[str, Any]:
         for key in ("declared_differs", "stimulation_harmonic_at_mains")
     ):
         raise ValueError("the mains block is not of its format")
+    unopened = block["unopened"]
+    if not isinstance(unopened, Mapping) or not all(
+        isinstance(code, str) and isinstance(n, int) and not isinstance(n, bool) and n >= 1
+        for code, n in unopened.items()
+    ):
+        raise ValueError("the mains block is not of its format")
     return dict(block)
 
 
@@ -274,20 +288,46 @@ def excess_of(loaded: Loaded) -> dict[int, float | None]:
     return qc.line_noise_excess(work)
 
 
+# The failure codes of a recording that a rerun might not meet again: a mains decided without such a
+# recording is not a function of the input, so one of them ends the run before any recording is
+# processed (``PrepareRefused``).
+TRANSIENT_CODES = frozenset(
+    {
+        errors.READ_UNAVAILABLE,
+        errors.OUT_OF_MEMORY,
+        errors.INTERNAL_ERROR,
+        errors.DISK_ERROR,
+        errors.TIME_BUDGET,
+    }
+)
+
+
 def survey(
     readers: Iterable[tuple[Callable[[], Loaded], Sequence[float]]],
 ) -> dict[str, Any]:
     """The mains block of a dataset from its recordings: each is a function that loads it and the
-    stimulation frequencies it declares. A recording that cannot be opened (its load, or one of the
-    floor's first four steps, raises) gives no vote and states no declared value; nothing of it is
-    kept beyond its two numbers."""
+    stimulation frequencies it declares.
+
+    Only the recipe's own declared failure of a recording is caught (``RecordingError``, which a skip
+    is too); anything else ends the run, as it would while a recording is processed. A recording that
+    cannot be opened for a permanent reason gives no vote and is counted under its code
+    (``unopened``); one that fails for a transient reason (``TRANSIENT_CODES``) ends the run with
+    that code (``PrepareRefused``). The declared power-line frequency is metadata: it is read from
+    every recording that loads, whether or not its signal passes the floor's first steps (a recording
+    whose channels are all flat still states one). Nothing of a recording is kept beyond its numbers.
+    """
     found: list[Surveyed] = []
+    unopened: dict[str, int] = {}
     for read, stimulation_hz in readers:
+        declared: float | int | None = None
         try:
             loaded = read()
             declared = loaded.power_line_hz_declared
             excess = excess_of(loaded)
-        except Exception:  # noqa: BLE001, S112  a recording that cannot be opened gives no vote
-            continue
+        except RecordingError as error:
+            if error.code in TRANSIENT_CODES:
+                raise PrepareRefused(error.code) from error
+            unopened[error.code] = unopened.get(error.code, 0) + 1
+            excess = dict.fromkeys(qc.LINE_FREQUENCIES)
         found.append(Surveyed(excess, tuple(stimulation_hz), declared))
-    return block_of(found)
+    return block_of(found, unopened)
