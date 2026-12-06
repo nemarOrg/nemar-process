@@ -23,24 +23,18 @@
       "50": 0.072,
       "60": 7.48
     },
+    "mainsBasis": "declared",
+    "mainsHz": 60,
+    "peakDbAfter": 3.61662,
+    "peakDbBefore": 17.209303,
     "removedHz": [
       60.009765625
     ],
-    "zapline": {
-      "excessDbBeforeExtraPass": [
-        2.544589
-      ],
-      "excessDbFinal": [
-        2.544589
-      ],
-      "extraPassDb": 3.0,
-      "frequenciesHz": [
-        60.009765625
-      ]
-    }
+    "roundsKept": 1,
+    "status": "cleaned"
   },
   "recipe": "nemar-ica",
-  "recipeVersion": "1.0.0-b4",
+  "recipeVersion": "1.0.0-b5",
   "robustAmplitude": {
     "names": [
       "Fp1",
@@ -65,7 +59,7 @@
       "Pg1",
       "Pg2"
     ],
-    "unit": "as loaded",
+    "unit": "uV",
     "values": [
       14.3265,
       15.4774,
@@ -91,11 +85,11 @@
     ]
   },
   "samples": {
-    "nBad": 32548,
-    "nBadSegments": 40,
-    "nGood": 23852,
+    "nBad": 21956,
+    "nBadSegments": 36,
+    "nGood": 34444,
     "nTotal": 56400,
-    "percentGood": 42.2908
+    "percentGood": 61.0709
   },
   "samplingRateHz": 200.0,
   "spectrum": {
@@ -243,6 +237,6 @@
       -6.438,
       -6.806
     ],
-    "unit": "dB of power spectral density, as loaded"
+    "unit": "dB of power spectral density, uV^2/Hz"
   }
 }

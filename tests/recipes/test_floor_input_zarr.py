@@ -660,8 +660,11 @@ def test_the_run_fails_when_nothing_was_processed(
     assert sum(line[k] for k in ("too_large", "read_failed", "convert_failed", "other")) == 1
     assert table(out)[store]["code"] == code_word
     assert (out / "desc-nemarfloor_signalJourney.json").is_file()  # the record is still written
-    if code_word == "too_large":  # refused before any signal was requested
-        assert not [u for u in routing.urls if "/eeg_250hz/" in u]
+    if code_word == "too_large":  # refused before any of its signal was requested
+        # (the survey for the dataset's mains reads the other stores' signals, never this one's)
+        huge = store.rsplit(".", 1)[0] + ".zarr"
+        assert [u for u in routing.urls if "/eeg_250hz/" in u]
+        assert not [u for u in routing.urls if huge in u and "/eeg_250hz/" in u]
 
 
 # ---- the counts ------------------------------------------------------------------------------

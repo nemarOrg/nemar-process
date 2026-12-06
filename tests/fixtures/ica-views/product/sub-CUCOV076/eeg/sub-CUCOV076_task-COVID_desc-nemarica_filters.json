@@ -24,25 +24,40 @@
       50,
       60
     ],
+    "class": "line_present",
+    "collateral": {
+      "allChannels": {
+        "alpha": 0.008861,
+        "below": 0.085586,
+        "beta": 0.032189
+      },
+      "keptChannels": {
+        "alpha": 0.008861,
+        "below": 0.085586,
+        "beta": 0.032189
+      }
+    },
+    "dipDbAfter": 0.486532,
+    "dipDbBefore": 3.294065,
+    "excessDbAfter": 0.835,
+    "excessDbBefore": 7.48,
+    "mainsBasis": "declared",
+    "mainsHz": 60,
+    "peakDbAfter": 3.61662,
+    "peakDbBefore": 17.209303,
+    "peakHz": 60.009765625,
     "powerLineHzDeclared": 60,
     "remeasured": true,
+    "roundsFitted": 1,
+    "roundsKept": 1,
+    "status": "cleaned",
     "zapline": {
       "apply": "eegprep.zapline_plus_apply",
-      "excessDbBeforeExtraPass": [
-        2.544589
-      ],
-      "excessDbFinal": [
-        2.544589
-      ],
-      "extraPassDb": 3.0,
+      "frequencyHz": 60.009765625,
       "function": "eegprep.zapline_plus",
       "nChannels": 21,
       "nSamples": 56400,
-      "noiseFrequenciesHz": [
-        60.009765625
-      ],
       "projectorEncoding": "lowrank_factors_float64le_base64",
-      "spectrumWindowS": 35.0,
       "stages": [
         {
           "chunks": [
@@ -92,21 +107,11 @@
             }
           ],
           "frequencyHz": 60.009765625,
-          "noisePowerCleanDb": -2.581729,
-          "noisePowerRawDb": 10.384948,
-          "pass": 1,
-          "proportionAboveUpper": 0.0,
-          "proportionBelowLower": 0.0,
-          "proportionRemoved": 0.022949,
-          "proportionRemovedBelowNoise": 0.029098,
-          "proportionRemovedNoise": 0.949495,
-          "ratioNoiseClean": 1.796631,
-          "ratioNoiseRaw": 34.090722,
-          "sigmaFinal": 3.0
+          "round": 1
         }
       ]
     }
   },
   "recipe": "nemar-ica",
-  "recipeVersion": "1.0.0-b4"
+  "recipeVersion": "1.0.0-b5"
 }

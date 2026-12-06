@@ -286,8 +286,9 @@ def test_the_steps_are_a_constant_list_of_the_recipes_steps_not_taken_from_a_rec
     assert steps[0]["inputSources"][0]["location"] == "nemar:dataset/on007823@v1.0.0"
     assert steps[3]["parameters"]["transition"] == [0.25, 0.75]
     assert steps[5]["name"] == "eegprep.zapline_plus"
-    assert (steps[5]["parameters"]["minfreq"], steps[5]["parameters"]["maxfreq"]) == (47.0, 63.0)
-    assert steps[5]["parameters"]["noisefreqs"] is None
+    assert steps[5]["parameters"]["noisefreqs"] == "peak_near_mains"
+    assert steps[5]["parameters"]["rules"]["round_gain_db"] == 1.0
+    assert steps[7]["parameters"]["zthresholds"] == [None, 7.0]
     # the same list whatever the rows are
     steps_of_none = [s["stepId"] for s in build([])["processingSteps"]]
     assert steps_of_none == [s["stepId"] for s in steps]

@@ -11,7 +11,14 @@ with the upstream gap it stands for (docs/upstream.md):
   degenerate locations silently);
 * the samples ASR repaired (``asr_repaired``) are found by comparing its input and its output with
   eegprep's own rule from ``clean_artifacts`` (sccn/eegprep#684: ``clean_asr`` does not return its
-  repaired mask).
+  repaired mask);
+* the statistics of the mains line (``mains_spectrum``, ``mains_statistics``) are arithmetic on the
+  whole-recording spectrum of the line-noise engine itself (Zapline-plus's own ``pwelch``, a private
+  module of eegprep), so the floor's test for a line reads the spectrum the engine detects on;
+* the share of power a step removed in a band (``reference_spectrum``, ``removed_share``) is arithmetic
+  on SciPy's Welch estimate, the one import of ``scipy.signal`` in the recipes package
+  (``tests/recipes/test_upstream_first.py`` names it): eegprep has no public spectrum of a chosen
+  window (sccn/eegprep#536).
 
 The percentages are read from eegprep's own masks (``etc.clean_channel_mask`` for channels and the
 sample mask ``clean_windows`` returns), never recomputed from the data.
@@ -34,6 +41,13 @@ from eegprep.functions.sigprocfunc.spectopo import compute_spectra
 
 # sccn/eegprep#539: eegprep's own "has finite coordinates" test, also not documented API.
 from eegprep.plugins.EEG_BIDS.coords import chanloc_has_coords
+
+# The line-noise engine's own whole-recording spectrum (MATLAB's ``pwelch`` with a Hann window, half
+# overlap), a private module of eegprep's Zapline-plus port: the mains statistics are read from it.
+from eegprep.plugins.zapline_plus._zapline import pwelch
+
+# Measurement only (the module docstring): the Welch estimate of the collateral measure.
+from scipy.signal import welch
 
 from nemar_process.common.determinism import rounded
 from nemar_process.common.params import signature_defaults
@@ -212,11 +226,154 @@ def spectrum_summary(eeg: dict[str, Any]) -> dict[str, Any]:
     return {"frequenciesHz": hertz, "medianDb": medians}
 
 
+# ---- the mains line: the statistics the floor's line-noise step decides on -----------------------
+
+# The whole-recording spectrum's window, in seconds: an eighth of the recording, at least 1 s and at
+# most 300 s (the engine floors the eighth to whole seconds for its own spectrum; this one does not).
+MAINS_WINDOW_S = (1.0, 300.0)
+MAINS_WINDOW_SHARE = 8.0
+# The peak is the largest value within this of the mains; its baseline is the two bands from
+# ``PEAK_BASELINE_HZ[0]`` to ``PEAK_BASELINE_HZ[1]`` below and above the peak.
+PEAK_SEARCH_HZ = 0.5
+PEAK_BASELINE_HZ = (1.0, 3.0)
+# The dip is the median within this of the mains; its baseline is the two bands from
+# ``DIP_BASELINE_HZ[0]`` to ``DIP_BASELINE_HZ[1]`` below and above the mains.
+DIP_SEARCH_HZ = 0.25
+DIP_BASELINE_HZ = (1.5, 3.0)
+# The collateral measure's Welch estimate: Hann windows of 4 s, half overlap, no detrending.
+COLLATERAL_WINDOW_S = 4.0
+COLLATERAL_OVERLAP_S = 2.0
+# Its bands, in hertz: below the mains (from 11 to 1 Hz under it), alpha and beta.
+COLLATERAL_BELOW_HZ = (11.0, 1.0)
+COLLATERAL_ALPHA_HZ = (8.0, 13.0)
+COLLATERAL_BETA_HZ = (20.0, 30.0)
+
+
+def mains_spectrum(data: np.ndarray, rate: float) -> tuple[np.ndarray, np.ndarray]:
+    """``S(f)``: the mean over channels of the dB of the engine's own Welch spectrum of the whole copy
+    (channels by samples), over a window of an eighth of it (``MAINS_WINDOW_S``), and the frequencies."""
+    duration = data.shape[1] / rate
+    low, high = MAINS_WINDOW_S
+    length = round(max(low, min(high, duration / MAINS_WINDOW_SHARE)) * rate)
+    power, freqs = pwelch(np.ascontiguousarray(data.T), length, rate)
+    with np.errstate(divide="ignore"):
+        return (10.0 * np.log10(power)).mean(axis=1), np.asarray(freqs)
+
+
+def _two_bands(freqs: np.ndarray, center: float, inner: float, outer: float) -> np.ndarray:
+    return ((freqs >= center - outer) & (freqs <= center - inner)) | (
+        (freqs >= center + inner) & (freqs <= center + outer)
+    )
+
+
+def mains_statistics(
+    spectrum: np.ndarray, freqs: np.ndarray, mains: float
+) -> tuple[float, float | None, float | None]:
+    """The peak frequency, the peak statistic ``E`` and the dip statistic ``N`` of a spectrum
+    (``mains_spectrum``) at the mains.
+
+    The peak is the frequency of the largest value within ``PEAK_SEARCH_HZ`` of the mains (the first,
+    when several are equal). ``E`` is that value minus the mean over the two bands 1 to 3 Hz below and
+    above the peak. ``N`` is the median within ``DIP_SEARCH_HZ`` of the mains minus the mean over the
+    two bands 1.5 to 3 Hz below and above the mains: far below zero where the source filtered the
+    mains out. A statistic that is not finite is None.
+    """
+    near = np.abs(freqs - mains) <= PEAK_SEARCH_HZ
+    peak_hz = float(freqs[near][np.argmax(spectrum[near])])
+    with np.errstate(invalid="ignore"):
+        peak = float(
+            spectrum[near].max() - spectrum[_two_bands(freqs, peak_hz, *PEAK_BASELINE_HZ)].mean()
+        )
+        dip = float(
+            np.median(spectrum[np.abs(freqs - mains) <= DIP_SEARCH_HZ])
+            - spectrum[_two_bands(freqs, mains, *DIP_BASELINE_HZ)].mean()
+        )
+    return (
+        peak_hz,
+        peak if math.isfinite(peak) else None,
+        dip if math.isfinite(dip) else None,
+    )
+
+
+def reference_spectrum(data: np.ndarray, rate: float) -> tuple[np.ndarray, np.ndarray]:
+    """The mean over channels of the dB of the Welch spectrum (Hann, 4 s windows, 2 s overlap, no
+    detrending) of the copy re-referenced to its channel average, and the frequencies."""
+    referenced = data - data.mean(axis=0, keepdims=True)
+    freqs, power = welch(
+        referenced,
+        fs=rate,
+        window="hann",
+        nperseg=int(COLLATERAL_WINDOW_S * rate),
+        noverlap=int(COLLATERAL_OVERLAP_S * rate),
+        detrend=False,
+        axis=1,
+    )
+    with np.errstate(divide="ignore"):
+        return (10.0 * np.log10(power)).mean(axis=0), np.asarray(freqs)
+
+
+def removed_share(
+    freqs: np.ndarray, before: np.ndarray, after: np.ndarray, low: float, high: float
+) -> float | None:
+    """``R(low, high)``: one minus ``10 ** ((mean_after - mean_before) / 10)``, each mean over the bins
+    from ``low`` to ``high`` Hz of a ``reference_spectrum``. Signed: a negative share means power rose.
+    None where the band holds no bin or the result is not finite."""
+    band = (freqs >= low) & (freqs <= high)
+    if not band.any():
+        return None
+    with np.errstate(invalid="ignore", over="ignore"):
+        share = float(1.0 - 10.0 ** ((after[band].mean() - before[band].mean()) / 10.0))
+    return share if math.isfinite(share) else None
+
+
+def collateral(
+    before: np.ndarray, after: np.ndarray, rate: float, mains: float
+) -> dict[str, float | None]:
+    """The signed share of power removed between two copies (channels by samples) below the mains, in
+    alpha and in beta (``removed_share`` of their ``reference_spectrum``), to six decimals."""
+    spectrum_before, freqs = reference_spectrum(before, rate)
+    spectrum_after, _ = reference_spectrum(after, rate)
+    under, over = COLLATERAL_BELOW_HZ
+    bands = {
+        "below": (mains - under, mains - over),
+        "alpha": COLLATERAL_ALPHA_HZ,
+        "beta": COLLATERAL_BETA_HZ,
+    }
+    return {
+        name: rounded(removed_share(freqs, spectrum_before, spectrum_after, low, high), 6)
+        for name, (low, high) in bands.items()
+    }
+
+
+def collateral_parameters() -> dict[str, Any]:
+    """The collateral measure's constants, as the line-noise step's parameters state them."""
+    return {
+        "window_s": COLLATERAL_WINDOW_S,
+        "overlap_s": COLLATERAL_OVERLAP_S,
+        "below_mains_hz": list(COLLATERAL_BELOW_HZ),
+        "alpha_hz": list(COLLATERAL_ALPHA_HZ),
+        "beta_hz": list(COLLATERAL_BETA_HZ),
+        "reference": "channel_average",
+    }
+
+
+def mains_parameters() -> dict[str, Any]:
+    """The constants of the mains statistics, as the line-noise step's parameters state them."""
+    return {
+        "window_s": list(MAINS_WINDOW_S),
+        "window_share": MAINS_WINDOW_SHARE,
+        "peak_search_hz": PEAK_SEARCH_HZ,
+        "peak_baseline_hz": list(PEAK_BASELINE_HZ),
+        "dip_search_hz": DIP_SEARCH_HZ,
+        "dip_baseline_hz": list(DIP_BASELINE_HZ),
+    }
+
+
 # ---- amplitude, masks and counts --------------------------------------------------------------
 
 
 def robust_amplitude(data: np.ndarray) -> np.ndarray:
-    """Per channel: 1.4826 times the median absolute deviation, in the unit the loader delivered."""
+    """Per channel: 1.4826 times the median absolute deviation, in the unit of the samples."""
     centers = np.median(data, axis=1, keepdims=True)
     return MAD_SCALE * np.median(np.abs(data - centers), axis=1)
 
@@ -330,7 +487,8 @@ def floor_metrics(
     line_before: dict[int, float | None],
     line_after: dict[int, float | None],
     removed_hz: Sequence[float],
-    line_removal: Mapping[str, Any] | None,
+    line: Mapping[str, Any],
+    unit: str,
     duration_s: float,
     srate_hz: float,
 ) -> dict[str, Any]:
@@ -355,24 +513,25 @@ def floor_metrics(
             "beforeDb": _by_frequency(line_before),
             "afterDb": _by_frequency(line_after),
             "removedHz": sorted(removed_hz),
-            # what Zapline-plus measured of each frequency it cleaned, before its extra pass and at the
-            # end (its excess over the surroundings, dB), with the extra pass's threshold; null when the
-            # line-noise step was skipped. A final excess above the threshold is a line the floor left.
-            "zapline": None
-            if line_removal is None
-            else {
-                "frequenciesHz": list(line_removal["noiseFrequenciesHz"]),
-                "extraPassDb": line_removal["extraPassDb"],
-                "excessDbBeforeExtraPass": list(line_removal["excessDbBeforeExtraPass"]),
-                "excessDbFinal": list(line_removal["excessDbFinal"]),
-            },
+            # what the line-noise step decided at the dataset's mains: the mains and its basis, the
+            # status word, and the peak statistic before and after the step (null where the step
+            # measured none); a peak left after a kept round is a line the floor left
+            "mainsHz": line["mainsHz"],
+            "mainsBasis": line["mainsBasis"],
+            "status": line["status"],
+            "peakDbBefore": line["peakDbBefore"],
+            "peakDbAfter": line["peakDbAfter"],
+            "roundsKept": line["roundsKept"],
         },
         "robustAmplitude": {
-            "unit": "as loaded",
+            "unit": unit,
             "names": list(robust_names),
             "values": [rounded(value, 4) for value in robust],
         },
-        "spectrum": {"unit": "dB of power spectral density, as loaded", **spectrum_summary(work)},
+        "spectrum": {
+            "unit": "dB of power spectral density, {}^2/Hz".format(unit),
+            **spectrum_summary(work),
+        },
         "durationS": rounded(duration_s, 6),
         "samplingRateHz": rounded(srate_hz, 6),
     }

@@ -1,5 +1,5 @@
 {
-  "description": "nemar-ica 1.0.0-b4: dataset-level record of the decompositions (aggregates and per-recording summary table).",
+  "description": "nemar-ica 1.0.0-b5: dataset-level record of the decompositions (aggregates and per-recording summary table).",
   "extensions": {
     "nemar": {
       "counts": {
@@ -15,7 +15,8 @@
         "outcome": null,
         "rank_too_low": 0,
         "warnings": {
-          "line_noise_beyond_floor": 0
+          "line_noise_beyond_floor": 0,
+          "source_notched": 0
         }
       },
       "dataset": {
@@ -27,8 +28,8 @@
         {
           "location": "desc-nemarica_datagate.json",
           "role": "datagate.json",
-          "sha256": "102aa7d24d7a9fa66222af58268290f4013f9a773edd1e07f4bc5afc8c6c424d",
-          "size": 388
+          "sha256": "9f4cd81f0389635b9e0971590c4ca21965d32b530faa82c582180d5b24e0379a",
+          "size": 407
         }
       ],
       "devices": {
@@ -66,7 +67,7 @@
       "floor": {
         "recipe": {
           "id": "nemar-floor",
-          "version": "1.0.0-b4"
+          "version": "1.0.0-b5"
         },
         "source": "in_job"
       },
@@ -92,18 +93,18 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:04d2d89858f86eb118dda8bd532a6d6be172a984ddf52e7c1b5f38fd1c0df0a5": 1
+        "sha256:9171b004137108aeffc0d7a0a4858c6a6231748f5360daff648295cedcdac05f": 1
       },
       "plan_hashes_truncated": 0,
       "process": {
         "build": "source",
         "commit": null,
-        "version": "0.1.8-dev1"
+        "version": "0.1.10-dev2"
       },
       "profile": "dataset",
       "recipe": {
         "id": "nemar-ica",
-        "version": "1.0.0-b4"
+        "version": "1.0.0-b5"
       },
       "recordings": [
         [
@@ -117,7 +118,7 @@
           21,
           282.0,
           200.0,
-          "sha256:04d2d89858f86eb118dda8bd532a6d6be172a984ddf52e7c1b5f38fd1c0df0a5",
+          "sha256:9171b004137108aeffc0d7a0a4858c6a6231748f5360daff648295cedcdac05f",
           "pamica-torch",
           20,
           56400,
@@ -131,12 +132,12 @@
           "false",
           0.274521,
           100.0,
-          42.2908,
+          61.0709,
           7.48,
           55.0,
           0.023719,
           null,
-          "840b56cd0b80d69c832652ff23d3622ea82f7a2deafb1a38d8ef90a452f46d8f"
+          "70b56c06a4b540fbb4092c9f7e1626084a3404b0a80eed40e35617a7808ded4e"
         ]
       ],
       "recordings_table": {
@@ -175,20 +176,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "a1ff041cc0845757b65829c93a985fb89ffc7f144c341afdbe7ae21aeac47f3d",
+        "sha256": "7490fdb0c18764469f1178114b79c64d1935ccd02b6a8d5328a1990ae18c6761",
         "size": 719
       },
       "report": {
         "discovered_count": 1,
-        "engine_version": "nemar-ica@1.0.0-b4/eegprep==0.5.0+172b4d483ba64782a42a27fcc928162a39708db7/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "engine_version": "nemar-ica@1.0.0-b5/eegprep==0.5.0+172b4d483ba64782a42a27fcc928162a39708db7/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-04T18:20:12Z",
+        "finished_utc": "2026-12-06T10:33:15Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-04T18:20:04Z",
+        "started_utc": "2026-12-06T10:33:11Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -199,10 +200,10 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-04T18:20:12Z",
+    "executionDate": "2026-12-06T10:33:15Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
-    "version": "1.0.0-b4"
+    "version": "1.0.0-b5"
   },
   "processingSteps": [
     {
@@ -305,7 +306,10 @@
       ],
       "parameters": {
         "max_allowed_jitter": 20.0,
-        "max_flatline_duration": 5.0
+        "max_flatline_duration": 5.0,
+        "rules": {
+          "flat_all_min_s": 1.0
+        }
       },
       "qualityMetrics": {
         "recordingsSucceeded": 1,
@@ -420,7 +424,7 @@
       "dependsOn": [
         "line_noise_measure"
       ],
-      "description": "Remove line noise at 50 or 60 Hz and its harmonics with Zapline-plus (spatial filters fitted per chunk)",
+      "description": "Remove line noise at the dataset's mains frequency with Zapline-plus, where a line stands there (spatial filters fitted per chunk, kept only in chunks with a detected peak)",
       "inputSources": [
         {
           "outputId": "Annotations of every recording (see the recordings table)",
@@ -438,7 +442,7 @@
       ],
       "parameters": {
         "adaptiveNremove": true,
-        "adaptiveSigma": true,
+        "adaptiveSigma": false,
         "apply": "eegprep.zapline_plus_apply",
         "chunkLength": 0.0,
         "coarseFreqDetectLowerPowerDiff": 1.76091259055681,
@@ -452,23 +456,83 @@
           0.05
         ],
         "detectionWinsize": 6.0,
-        "extra_pass_db": 3.0,
+        "extra_pass_db": null,
         "fixedNremove": 1,
         "freqDetectMultFine": 2.0,
         "maxProportionAboveUpper": 0.005,
         "maxProportionBelowLower": 0.005,
-        "maxfreq": 63.0,
+        "maxfreq": 99.0,
         "maxsigma": 5.0,
         "minChunkLength": 30.0,
-        "minfreq": 47.0,
+        "minfreq": 17.0,
         "minsigma": 2.5,
         "nkeep": 0,
         "noiseCompDetectSigma": 3.0,
-        "noisefreqs": null,
+        "noisefreqs": "peak_near_mains",
         "projector_encoding": "lowrank_factors_float64le_base64",
         "prominenceQuantile": 0.95,
         "rules": {
-          "min_duration_s": 8.0
+          "chunks": "detected_peak_only",
+          "collateral": {
+            "alpha_hz": [
+              8.0,
+              13.0
+            ],
+            "below_mains_hz": [
+              11.0,
+              1.0
+            ],
+            "beta_hz": [
+              20.0,
+              30.0
+            ],
+            "overlap_s": 2.0,
+            "reference": "channel_average",
+            "window_s": 4.0
+          },
+          "components_cap_divisor": 5,
+          "line_present_db": 4.0,
+          "mains": {
+            "bases": [
+              "notch",
+              "line",
+              "line_with_harmonic",
+              "declared",
+              "undetermined"
+            ],
+            "harmonic_hz": 0.5,
+            "line_vote_db": 3.0,
+            "min_votes": 2,
+            "notch_share": 0.1,
+            "notch_vote_db": -3.0,
+            "stimulation_hz": [
+              3.0,
+              45.0
+            ],
+            "vote_ratio": 2
+          },
+          "max_rounds": 2,
+          "min_duration_s": 8.0,
+          "round_gain_db": 1.0,
+          "second_round_db": 3.0,
+          "source_notched_db": -6.0,
+          "statistics": {
+            "dip_baseline_hz": [
+              1.5,
+              3.0
+            ],
+            "dip_search_hz": 0.25,
+            "peak_baseline_hz": [
+              1.0,
+              3.0
+            ],
+            "peak_search_hz": 0.5,
+            "window_s": [
+              1.0,
+              300.0
+            ],
+            "window_share": 8.0
+          }
         },
         "searchIndividualNoise": true,
         "segmentLength": 1.0,
@@ -554,7 +618,7 @@
         }
       ],
       "parameters": {
-        "max_bad_channels": 0.2,
+        "max_bad_channels": 0.25,
         "max_dropout_fraction": 0.1,
         "min_clean_fraction": 0.25,
         "rules": {
@@ -586,8 +650,8 @@
         "window_len": 1.0,
         "window_overlap": 0.66,
         "zthresholds": [
-          -3.5,
-          5.0
+          null,
+          7.0
         ]
       },
       "qualityMetrics": {
@@ -898,7 +962,7 @@
       "unit": "count"
     },
     "lineNoiseBeforeDb": {
-      "description": "Line-noise excess before Zapline-plus, at whichever of 50 and 60 Hz had the larger excess before it.",
+      "description": "Line-noise excess at the dataset's mains frequency, before the line-noise step.",
       "histogram": {
         "counts": [
           0,
@@ -1042,16 +1106,16 @@
       "unit": "%"
     },
     "percentGoodSamples": {
-      "description": "Share of the samples outside the bad windows the floor found.",
+      "description": "Share of the samples outside the bad segments the floor found.",
       "histogram": {
         "counts": [
           0,
           0,
           0,
           0,
+          0,
+          0,
           1,
-          0,
-          0,
           0,
           0,
           0
@@ -1073,9 +1137,9 @@
         "overflow": 0,
         "underflow": 0
       },
-      "max": 42.2908,
-      "median": 42.2908,
-      "min": 42.2908,
+      "max": 61.0709,
+      "median": 61.0709,
+      "min": 61.0709,
       "n": 1,
       "unit": "%"
     },

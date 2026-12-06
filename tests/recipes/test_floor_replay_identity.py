@@ -39,12 +39,16 @@ def test_the_case_takes_the_branch_it_is_named_for(case_pair):
     assert bool((~ref.kept_after_flatline).any()) == case.flat
     assert bool((ref.kept_after_flatline & ~ref.kept_final).any()) == case.removed
     assert tuple(round(f) for f in ref.metrics["lineNoise"]["removedHz"]) == case.lines
+    assert ref.line["status"] == case.status
+    skip = case.status if case.status in steps.LINE_SKIPS else None
     skipped = [s["reason"] for s in ref.plan.skipped if s["step_id"] == "line_noise"]
-    assert skipped == ([] if case.line_skip is None else [case.line_skip])
-    assert ref.plan.has_step("line_noise") is (case.line_skip is None)
+    assert skipped == ([] if skip is None else [skip])
+    assert ref.plan.has_step("line_noise") is (skip is None)
     removal = ref.filters["lineNoise"]["zapline"]
-    extra = 0 if removal is None else sum(stage["pass"] == 2 for stage in removal["stages"])
-    assert extra == case.extra_passes
+    assert (
+        (0 if removal is None else len(removal["stages"])) == case.rounds == ref.line["roundsKept"]
+    )
+    assert len(ref.flat_stretches) == case.stretches
     assert bool(ref.bad_channels_branch is not None and ref.not_assessed.any()) == (
         case.not_assessed
     )
@@ -78,6 +82,13 @@ def test_the_channels_and_keep_vectors_are_the_same(case_run):
         rep.srate_hz,
         rep.n_input,
     )
+
+
+def test_the_flat_stretches_and_the_unit_are_the_same(case_run):
+    ref, rep = case_run.reference, case_run.replayed
+    assert rep.flat_stretches == ref.flat_stretches
+    assert rep.unit == ref.unit == "uV"
+    assert outputs.segment_texts(rep) == outputs.segment_texts(ref)
 
 
 def test_the_sample_mask_is_the_same(case_run):
@@ -195,29 +206,35 @@ def _zapline(document):
     return document["filters"]["lineNoise"]["zapline"]
 
 
+def _line(document):
+    return document["filters"]["lineNoise"]
+
+
 def test_a_skip_the_floors_rule_contradicts_is_refused(fixture_run):
-    """The fixture is 282 s with both frequencies measurable: Zapline-plus runs, so stored decisions
-    that say it was skipped (and stored no filters) are refused, never replayed without it."""
+    """The fixture is 282 s with its mains measurable: the step runs, so stored decisions that say it
+    was skipped (and stored no stage) are refused, never replayed without it."""
     document = _changed(fixture_run)
-    document["filters"]["lineNoise"]["zapline"] = None
+    _line(document).update(
+        zapline=None, status="too_short", roundsFitted=0, roundsKept=0, collateral=None
+    )
     document["steps"] = [s for s in document["steps"] if s["step_id"] != "line_noise"]
     document["skipped_steps"].append(
         {"step_id": "line_noise", "function": "eegprep.zapline_plus", "reason": "too_short"}
     )
     refused = _refused(fixture_run, resigned(document))
-    assert (refused.step, refused.detail) == ("line_noise", "filters")
+    assert (refused.step, refused.detail) == ("line_noise", "skip")
 
 
-def test_filters_where_the_rule_says_skip_are_refused(fixture_run):
-    """With neither line frequency measurable the rule skips the step: stored filters are refused."""
+def test_stages_where_the_rule_says_skip_are_refused(fixture_run):
+    """With the mains not measurable the rule skips the step: stored stages are refused."""
     document = _changed(fixture_run)
     for stated in (
-        document["filters"]["lineNoise"]["beforeDb"],
+        _line(document)["beforeDb"],
         next(s for s in document["steps"] if s["step_id"] == "line_noise_measure")["quality"][
             "beforeDb"
         ],
     ):
-        stated.update({"50": None, "60": None})
+        stated.update({"60": None})
     refused = _refused(fixture_run, resigned(document))
     assert (refused.step, refused.detail) == ("line_noise", "skip")
 
@@ -235,9 +252,13 @@ def test_filters_where_the_rule_says_skip_are_refused(fixture_run):
         ),
         pytest.param(lambda z: z["stages"][0]["chunks"].pop(0), id="a chunk missing"),
         pytest.param(lambda z: z.update(projectorEncoding="full"), id="another encoding"),
+        pytest.param(
+            lambda z: z["stages"][0]["chunks"][0].update(foundNoise=False),
+            id="a removal in a chunk without a detected peak",
+        ),
     ],
 )
-def test_stored_filters_that_cannot_be_applied_to_the_recording_are_refused(fixture_run, change):
+def test_stored_stages_that_cannot_be_applied_to_the_recording_are_refused(fixture_run, change):
     """Refused before anything is applied, as a mismatch and never as a failure of the step."""
     document = _changed(fixture_run)
     change(_zapline(document))
@@ -245,17 +266,29 @@ def test_stored_filters_that_cannot_be_applied_to_the_recording_are_refused(fixt
     assert (refused.step, refused.detail) == ("line_noise", "filters")
 
 
-def test_filters_json_without_the_zapline_key_is_refused(fixture_run):
-    """A ``lineNoise`` with no ``zapline`` key at all is neither a skip (null) nor filters: refused."""
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param(lambda line: line.pop("zapline"), id="no zapline key"),
+        pytest.param(lambda line: line.update(zapline=None), id="a kept round and no stage"),
+        pytest.param(lambda line: line.update(status="no_line"), id="a stage and no kept round"),
+        pytest.param(lambda line: line.update(status="tidied"), id="a word that is no status"),
+        pytest.param(lambda line: line.update(mainsHz=55), id="a mains that is none"),
+        pytest.param(lambda line: line.update(mainsBasis="undetermined"), id="a basis without"),
+        pytest.param(lambda line: line.update(roundsKept=3), id="more rounds than fitted"),
+    ],
+)
+def test_a_line_block_that_contradicts_itself_is_no_document(fixture_run, change):
+    """Held when the document is read, before a replay starts (``decisions.verify``)."""
     document = _changed(fixture_run)
-    del document["filters"]["lineNoise"]["zapline"]
-    refused = _refused(fixture_run, resigned(document))
-    assert (refused.step, refused.detail) == ("line_noise", "filters")
+    change(_line(document))
+    with pytest.raises(decisions.DecisionsError, match="format"):
+        replay.replay(fixture_run.load(), resigned(document))
 
 
-def test_stored_filters_are_applied_and_never_fitted_again(fixture_run):
+def test_stored_stages_are_applied_and_never_fitted_again(fixture_run):
     """Applied as stored: a chunk's smoothing period moved in the decisions moves the replayed
-    samples, so the samples come from the stored filters, not from a new fit."""
+    samples, so the samples come from the stored stages, not from a new fit."""
     document = _changed(fixture_run)
     chunk = _zapline(document)["stages"][0]["chunks"][0]
     chunk["smoothingPeriod"] = chunk["smoothingPeriod"] * 1.001
@@ -265,53 +298,52 @@ def test_stored_filters_are_applied_and_never_fitted_again(fixture_run):
     assert replayed.work["data"].tobytes() != reference.tobytes()
 
 
-def test_another_noise_frequency_than_the_steps_is_refused(fixture_run):
-    """The step's measurements are read from the stored filters: filters that name another frequency
-    than the stored step are refused."""
+def test_another_frequency_than_the_steps_is_refused(fixture_run):
+    """The step's measurements are read from the stored block: stages at another frequency than the
+    stored step names are refused."""
     document = _changed(fixture_run)
-    zapline_filters = _zapline(document)
-    zapline_filters["noiseFrequenciesHz"] = [59.5]
-    zapline_filters["stages"][0]["frequencyHz"] = 59.5
+    stages = _zapline(document)
+    stages["frequencyHz"] = 59.5
+    stages["stages"][0]["frequencyHz"] = 59.5
     refused = _refused(fixture_run, resigned(document))
     assert refused.step in ("line_noise", "line_noise_measure")
     assert refused.detail == "quality"
 
 
-def test_a_line_frequency_that_is_not_the_rows_is_refused(fixture_run):
+def test_a_line_frequency_that_is_not_the_filters_mains_is_no_document(fixture_run):
+    """The table names the dataset's mains, which the filters state: a row that names another is
+    refused when the document is read."""
     document = _changed(fixture_run)
     document["row"]["line_hz"] = 50
-    refused = _refused(fixture_run, document)
-    assert (refused.step, refused.detail) == ("line_noise_measure", "line_hz")
+    with pytest.raises(decisions.DecisionsError, match="format"):
+        replay.replay(fixture_run.load(), document)
 
 
-def _tied(fixture_run, line_hz):
-    """The fixture's decisions with the stored excess at 50 Hz set to the one at 60 Hz, everywhere it
-    is stated (filters, the measurement step, the metrics): a three-decimal tie."""
+def test_another_mains_than_the_floor_decided_with_is_refused(fixture_run):
+    """The mains is read from the filters, never decided again: filters and a row that state 50 Hz
+    for stages fitted at 60 Hz contradict what the step recorded."""
     document = _changed(fixture_run)
-    tie = document["filters"]["lineNoise"]["beforeDb"]["60"]
-    document["filters"]["lineNoise"]["beforeDb"]["50"] = tie
-    step = next(s for s in document["steps"] if s["step_id"] == "line_noise_measure")
-    step["quality"]["beforeDb"]["50"] = tie
-    document["metrics"]["lineNoise"]["beforeDb"]["50"] = tie
-    document["row"]["line_hz"] = line_hz
-    return resigned(document)
-
-
-@pytest.mark.parametrize("line_hz", [50, 60])
-def test_on_a_tie_of_the_stored_excess_the_rows_line_frequency_decides(fixture_run, line_hz):
-    replayed = replay.replay(fixture_run.load(), _tied(fixture_run, line_hz))
-    assert replayed.line_before[50] == replayed.line_before[60]
-
-
-def test_without_a_tie_a_line_frequency_that_is_not_the_rows_is_still_refused(fixture_run):
-    document = _changed(fixture_run)
-    assert (
-        document["filters"]["lineNoise"]["beforeDb"]["50"]
-        != (document["filters"]["lineNoise"]["beforeDb"]["60"])
-    )
+    _line(document).update(mainsHz=50, mainsBasis="line")
     document["row"]["line_hz"] = 50
-    refused = _refused(fixture_run, document)
-    assert (refused.step, refused.detail) == ("line_noise_measure", "line_hz")
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("line_noise", "quality")
+
+
+def test_another_status_than_the_step_recorded_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    assert _line(document)["status"] == "cleaned"
+    _line(document)["status"] = "reduced"
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("line_noise", "quality")
+
+
+def test_a_flat_stretch_the_recording_does_not_have_is_refused(fixture_run):
+    document = _changed(fixture_run)
+    flat = next(s for s in document["steps"] if s["step_id"] == "flatline")
+    flat["quality"].update(nFlatAllChannels=1, flatAllChannels=[[100, 900]])
+    document["files"] = [dict(entry) for entry in document["files"]]
+    refused = _refused(fixture_run, resigned(document))
+    assert (refused.step, refused.detail) == ("flatline", "flat_stretches")
 
 
 def test_another_recordings_input_is_refused(fixture_run):

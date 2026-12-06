@@ -7,6 +7,8 @@ are compared with hand-built masks.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 from nemar_process.common import io, qc
@@ -466,13 +468,16 @@ def assembled(**overrides):
         "line_before": {60: None, 50: 1.23456},
         "line_after": {50: 1.0, 60: None},
         "removed_hz": [60, 50],
-        "line_removal": {
-            "noiseFrequenciesHz": [60.01, 50.0],
-            "extraPassDb": 3.0,
-            "excessDbBeforeExtraPass": [7.5, 1.2],
-            "excessDbFinal": [2.1, None],
-            "stages": [],
+        "line": {
+            "mainsHz": 50,
+            "mainsBasis": "line",
+            "status": "reduced",
+            "peakDbBefore": 12.5,
+            "peakDbAfter": 5.25,
+            "roundsKept": 2,
+            "roundsFitted": 2,  # not a metric: the block holds more than the metrics read
         },
+        "unit": "uV",
         "duration_s": 30.0,
         "srate_hz": 200.0,
     }
@@ -489,24 +494,47 @@ def test_the_floor_metrics_are_the_counts_the_line_noise_and_the_rounded_measure
         "beforeDb": {"50": 1.235, "60": None},
         "afterDb": {"50": 1.0, "60": None},
         "removedHz": [50, 60],
-        "zapline": {
-            "frequenciesHz": [60.01, 50.0],
-            "extraPassDb": 3.0,
-            "excessDbBeforeExtraPass": [7.5, 1.2],
-            "excessDbFinal": [2.1, None],
-        },
+        "mainsHz": 50,
+        "mainsBasis": "line",
+        "status": "reduced",
+        "peakDbBefore": 12.5,
+        "peakDbAfter": 5.25,
+        "roundsKept": 2,
     }
     assert metrics["robustAmplitude"] == {
-        "unit": "as loaded",
+        "unit": "uV",
         "names": ["a", "b", "c"],
         "values": [1.2346, 2.0, 3.0],
     }
     assert metrics["spectrum"]["frequenciesHz"] == list(range(1, 71))
+    assert metrics["spectrum"]["unit"] == "dB of power spectral density, uV^2/Hz"
     assert (metrics["durationS"], metrics["samplingRateHz"]) == (30.0, 200.0)
 
 
-def test_a_skipped_line_noise_step_leaves_zaplines_measurements_null():
-    assert assembled(line_removal=None)["lineNoise"]["zapline"] is None
+def test_the_amplitude_and_the_spectrum_state_the_unit_the_input_states():
+    """In place of "as loaded": the unit is the one handed in, which the floor reads from the input
+    (the loaders' microvolts, or what a store of the serving copy states)."""
+    metrics = assembled(unit="mV")
+    assert metrics["robustAmplitude"]["unit"] == "mV"
+    assert metrics["spectrum"]["unit"] == "dB of power spectral density, mV^2/Hz"
+    assert "as loaded" not in json.dumps(metrics)
+
+
+def test_a_skipped_line_noise_step_states_its_word_and_no_peak():
+    skipped = {
+        "mainsHz": None,
+        "mainsBasis": "undetermined",
+        "status": "mains_undetermined",
+        "peakDbBefore": None,
+        "peakDbAfter": None,
+        "roundsKept": 0,
+    }
+    line = assembled(line=skipped, removed_hz=[])["lineNoise"]
+    assert (line["status"], line["mainsHz"], line["peakDbAfter"]) == (
+        "mains_undetermined",
+        None,
+        None,
+    )
 
 
 def test_a_skipped_window_step_leaves_the_samples_null_and_never_a_hundred_percent():
@@ -518,3 +546,105 @@ def test_the_qc_name_the_records_use_is_the_function_in_the_common_layer():
     import nemar_process.qc
 
     assert nemar_process.qc.floor_metrics is qc.floor_metrics
+
+
+# ---- the statistics of the mains line ------------------------------------------------------------
+
+
+def flat_spectrum(step=0.25):
+    freqs = np.arange(40.0, 60.0 + step / 2, step)
+    return np.zeros(freqs.size), freqs
+
+
+def test_the_peak_statistic_is_the_largest_value_near_the_mains_over_its_two_side_bands():
+    spectrum, freqs = flat_spectrum()
+    spectrum[freqs == 50.25] = 10.0
+    spectrum[(freqs >= 47.25) & (freqs <= 49.25)] = 2.0  # 1 to 3 Hz below the peak
+    peak_hz, peak_db, dip_db = qc.mains_statistics(spectrum, freqs, 50)
+    assert peak_hz == 50.25
+    assert peak_db == pytest.approx(10.0 - 1.0)  # the side bands hold 2 below and 0 above: mean 1
+    # the dip reads the median within 0.25 Hz of the mains (0, 0 and the peak) over 1.5 to 3 Hz away
+    side = spectrum[((freqs >= 47.0) & (freqs <= 48.5)) | ((freqs >= 51.5) & (freqs <= 53.0))]
+    assert dip_db == pytest.approx(0.0 - side.mean())
+    assert side.mean() > 0.5
+
+
+def test_the_peak_is_looked_for_within_half_a_hertz_and_the_first_of_equals_wins():
+    spectrum, freqs = flat_spectrum()
+    spectrum[freqs == 50.75] = 30.0  # outside the half hertz: not the peak
+    spectrum[freqs == 49.5] = 5.0
+    spectrum[freqs == 50.5] = 5.0
+    peak_hz, peak_db, _dip_db = qc.mains_statistics(spectrum, freqs, 50)
+    assert peak_hz == 49.5
+    # its side bands, 1 to 3 Hz away, are 18 bins that hold the other two values
+    assert peak_db == pytest.approx(5.0 - (5.0 + 30.0) / 18)
+
+
+def test_a_source_notch_is_a_dip_far_under_its_side_bands_and_no_peak():
+    spectrum, freqs = flat_spectrum()
+    spectrum[np.abs(freqs - 50.0) <= 1.0] = -20.0
+    _peak_hz, peak_db, dip_db = qc.mains_statistics(spectrum, freqs, 50)
+    assert dip_db == pytest.approx(-20.0)
+    assert peak_db is not None
+    assert peak_db < 0.0
+
+
+def test_a_statistic_that_is_not_finite_has_no_value():
+    spectrum, freqs = flat_spectrum()
+    spectrum[freqs == 52.0] = -np.inf  # a bin of no power in a side band
+    _peak_hz, peak_db, dip_db = qc.mains_statistics(spectrum, freqs, 50)
+    assert (peak_db, dip_db) == (None, None)
+
+
+def test_the_mains_spectrum_is_the_engines_own_over_an_eighth_of_the_recording():
+    from eegprep.plugins.zapline_plus._zapline import pwelch
+
+    data = noise(4, 300, 250)
+    spectrum, freqs = qc.mains_spectrum(data, 250.0)
+    # 300 s: windows of 37.5 s, 9,375 samples, which the engine pads to 16,384
+    power, expected = pwelch(np.ascontiguousarray(data.T), 9375, 250.0)
+    assert np.array_equal(freqs, expected)
+    assert freqs.size == 8193
+    assert np.array_equal(spectrum, (10.0 * np.log10(power)).mean(axis=1))
+    # under 8 s the window is 1 s, and over 40 minutes it stays 300 s
+    assert qc.mains_spectrum(noise(2, 6, 250), 250.0)[1].size == 129
+    assert qc.MAINS_WINDOW_S == (1.0, 300.0)
+
+
+def test_the_removed_share_is_signed_and_reads_its_band_alone():
+    freqs = np.arange(0.0, 60.0, 0.25)
+    before = np.zeros(freqs.size)
+    after = before.copy()
+    after[(freqs >= 8) & (freqs <= 13)] = -3.0103  # half the power in alpha
+    after[(freqs >= 20) & (freqs <= 30)] = 3.0103  # twice the power in beta
+    assert qc.removed_share(freqs, before, after, 8.0, 13.0) == pytest.approx(0.5, abs=1e-4)
+    assert qc.removed_share(freqs, before, after, 20.0, 30.0) == pytest.approx(-1.0, abs=1e-4)
+    assert qc.removed_share(freqs, before, after, 39.0, 49.0) == 0.0
+    assert qc.removed_share(freqs, before, after, 70.0, 80.0) is None  # no bin in the band
+
+
+def test_the_collateral_is_the_welch_estimate_of_the_average_referenced_copies():
+    from scipy import signal
+
+    rate = 250.0
+    before = noise(6, 60, rate)
+    t = np.arange(before.shape[1]) / rate
+    gains = np.arange(1.0, 7.0)[:, None]
+    after = before - 0.3 * gains * np.sin(2 * np.pi * 10.0 * t)
+    found = qc.collateral(before, after, rate, 50)
+
+    def spectrum(data):
+        referenced = data - data.mean(axis=0, keepdims=True)
+        freqs, power = signal.welch(
+            referenced, fs=rate, window="hann", nperseg=1000, noverlap=500, detrend=False, axis=1
+        )
+        return freqs, (10.0 * np.log10(power)).mean(axis=0)
+
+    freqs, one = spectrum(before)
+    _, two = spectrum(after)
+    band = (freqs >= 8.0) & (freqs <= 13.0)
+    assert found["alpha"] == round(1.0 - 10.0 ** ((two[band].mean() - one[band].mean()) / 10.0), 6)
+    assert set(found) == {"below", "alpha", "beta"}
+    assert found["alpha"] != 0.0
+    assert found["beta"] is not None
+    assert abs(found["beta"]) < 1e-6  # nothing was changed in beta

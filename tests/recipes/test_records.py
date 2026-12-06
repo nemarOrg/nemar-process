@@ -315,7 +315,7 @@ def test_the_summary_metrics_are_the_scalars_of_the_qc_file(record, floor_produc
         "nNoiseOnlyChannels": 2,
         "nNotAssessedChannels": 0,
         "percentGoodChannels": 100.0,
-        "percentGoodSamples": 42.2908,
+        "percentGoodSamples": 61.0709,
         "durationS": 282.0,
         "samplingRateHz": 200.0,
         "lineNoiseBeforeDb": {"50": 0.072, "60": 7.48},
@@ -329,10 +329,15 @@ def test_the_per_step_quality_metrics_are_the_measurements(record):
     assert quality["load"]["locationSource"] == "electrodes.tsv"
     assert quality["load"]["powerLineHzDeclared"] == 60
     assert quality["drift"]["kernelLength"] == 1005
-    assert quality["line_noise"]["noiseFrequenciesHz"] == [60.009765625]
+    assert quality["line_noise"]["peakHz"] == 60.009765625
+    assert (quality["line_noise"]["mainsHz"], quality["line_noise"]["mainsBasis"]) == (
+        60,
+        "declared",
+    )
+    assert quality["line_noise"]["status"] == "cleaned"
     assert quality["line_noise"]["componentsRemoved"] == [[4, 2, 4, 4]]
     assert quality["bad_channels"]["removedChannels"] == []
-    assert quality["bad_windows"]["nSegments"] == 40
+    assert quality["bad_windows"]["nSegments"] == 36
 
 
 def test_the_raw_data_are_never_in_the_record_or_its_files(floor_product):

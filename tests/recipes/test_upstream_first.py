@@ -19,6 +19,17 @@ An abstract syntax tree (AST) scan of every Python file under `recipes/nemar_pro
 A step id such as `bad_windows` is data (a string), not a definition, so it passes. The scanner is
 tested on snippets that must be flagged and snippets that must pass, so a scanner that stopped
 flagging would not leave the guard green.
+
+Two pieces of method logic are held in the floor all the same, by the owner's decision, each until
+eegprep offers it as an option (`METHOD_LOGIC`, and the tests under it): which chunks of a
+Zapline-plus stage keep their removal (`linenoise.one_round`: those with a detected peak), and which
+samples `clean_flatlines` judges the channels on (`pipeline.flat_stretches`: those outside a stretch
+that is flat in every channel). Neither is a transform the scan looks for, so they are named here,
+where the rule is kept, and a test fails when one moves or goes without this list being changed.
+
+One measurement imports SciPy's signal module: `common/qc.py` takes its Welch estimate for the
+collateral measure of the line-noise step (`SIGNAL_ALLOWED`), which changes no sample and decides
+nothing. Every other file is held to the rule.
 """
 
 from __future__ import annotations
@@ -33,6 +44,15 @@ PACKAGE = ROOT / "recipes" / "nemar_process"
 # The one file that may import torch: the device facts (is a GPU usable, its name, the versions torch
 # reports), never numerics. Every other file, nemar-ica's included, is held to the rule.
 TORCH_ALLOWED = frozenset({"common/device.py"})
+# The one file that may import SciPy's signal module, for one measurement: the Welch estimate of the
+# collateral measure (``qc.reference_spectrum``). It filters nothing and decides nothing.
+SIGNAL_ALLOWED = frozenset({"common/qc.py"})
+# The method logic the floor holds itself, by the owner's decision, until eegprep offers each as an
+# option: the file, the function, and the words its docstring says it with.
+METHOD_LOGIC = (
+    ("nemar_floor/linenoise.py", "one_round", "the recipe's own selection of chunks"),
+    ("nemar_floor/pipeline.py", "flat_stretches", "method logic held in the recipe"),
+)
 # The plotting libraries: imported by no file of the recipes package.
 PLOTTING_MODULES = frozenset(
     {"matplotlib", "seaborn", "plotly", "bokeh", "PIL", "pyqtgraph", "vispy", "eegprep_lean.plot"}
@@ -192,6 +212,8 @@ def allowance(relative: str) -> frozenset[str]:
     allowed: set[str] = set()
     if relative in TORCH_ALLOWED:
         allowed.add("torch")
+    if relative in SIGNAL_ALLOWED:
+        allowed.add("scipy.signal")
     return frozenset(allowed)
 
 
@@ -217,6 +239,42 @@ def test_torch_is_imported_in_the_device_module_and_nowhere_else():
         )
     )
     assert importers == sorted(TORCH_ALLOWED)
+
+
+def test_scipy_signal_is_imported_for_one_measurement_and_nowhere_else():
+    """`common/qc.py` imports `welch` and nothing else of the module, and no other file imports any."""
+    importers = {}
+    for path in package_files():
+        found = [
+            problem
+            for problem in scan(path.read_text(encoding="utf-8"))
+            if "scipy.signal" in problem
+        ]
+        if found:
+            importers[path.relative_to(PACKAGE).as_posix()] = found
+    assert importers == {"common/qc.py": ["imports scipy.signal.welch", "uses scipy.signal.welch"]}
+    # the allowance is for that one file, and for that module alone
+    assert scan("from scipy.signal import welch", allowance("nemar_floor/linenoise.py"))
+    assert scan("from scipy.linalg import svd", allowance("common/qc.py"))
+    assert scan("import numpy as np\nnp.fft.rfft(x)", allowance("common/qc.py"))
+
+
+def test_the_method_logic_the_floor_holds_is_the_two_named_exceptions():
+    """The chunk selection and the flat-line selection are where this file says they are, each
+    saying in its own docstring that it is an exception: retiring one (when eegprep offers it) or
+    adding a third changes this list."""
+    assert len(METHOD_LOGIC) == 2
+    for relative, name, words in METHOD_LOGIC:
+        tree = ast.parse((PACKAGE / relative).read_text(encoding="utf-8"))
+        (function,) = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == name
+        ]
+        source = ast.get_source_segment((PACKAGE / relative).read_text(encoding="utf-8"), function)
+        assert source is not None
+        assert words in source, (relative, name)
+        assert "test_upstream_first" in (PACKAGE / relative).read_text(encoding="utf-8")
 
 
 def test_the_device_module_is_not_allowed_anything_but_torch():

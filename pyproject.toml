@@ -167,6 +167,8 @@ include = [
     "tests/recipe_support.py",
     "tests/floor_replay_support.py",
     "tests/zarr_support.py",
+    "tests/line_synthetic.py",
+    "tests/mains_support.py",
 ]
 
 [tool.ty.overrides.rules]

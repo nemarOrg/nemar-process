@@ -50,15 +50,19 @@ if _port:
     zarr_input.ZarrSource.adopt = classmethod(adopt)
 _die = os.environ.get("GC1_DIE_AFTER_LOAD")
 if _die:
+    import sys as _die_sys
+
     from nemar_process.common import zarr_input as _die_zarr
 
     _load = _die_zarr.ZarrSource.load
 
     def _load_then_die(self, path):
         # the worker that read this store in full ends before the recording does, as one killed
-        # mid-recording would: its row is the run's, and its read is never reported
+        # mid-recording would: its row is the run's, and its read is never reported. Only a worker
+        # ends (a worker is the interpreter run with ``-c``): the run's own process reads every store
+        # once, for the survey that decides the dataset's mains, and goes on
         loaded = _load(self, path)
-        if path == _die:
+        if path == _die and _die_sys.argv[0] == "-c":
             os._exit(9)
         return loaded
 
