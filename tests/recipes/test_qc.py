@@ -596,6 +596,16 @@ def test_a_statistic_that_is_not_finite_has_no_value():
     assert (peak_db, dip_db) == (None, None)
 
 
+def test_a_dip_band_that_holds_no_bin_gives_neither_statistic():
+    """8.1 s at 250 Hz: the mains spectrum's window is 253 samples, padded to 256, a grid of 0.977 Hz
+    whose bins nearest 60 Hz (59.57 and 60.55) are both more than 0.25 Hz from it. The dip band holds
+    nothing, so the dip has no value, and then neither statistic has one."""
+    spectrum, freqs = qc.mains_spectrum(noise(4, 8.1, 250), 250.0)
+    assert not (np.abs(freqs - 60.0) <= qc.DIP_SEARCH_HZ).any()
+    _peak_hz, peak_db, dip_db = qc.mains_statistics(spectrum, freqs, 60)
+    assert (peak_db, dip_db) == (None, None)
+
+
 def test_the_mains_spectrum_is_the_engines_own_over_an_eighth_of_the_recording():
     from eegprep.plugins.zapline_plus._zapline import pwelch
 

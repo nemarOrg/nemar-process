@@ -28,6 +28,7 @@ sample mask ``clean_windows`` returns), never recomputed from the data.
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -301,7 +302,9 @@ def mains_statistics(
     above the peak. ``N`` is the median within ``DIP_SEARCH_HZ`` of the mains minus the mean over the
     two bands 1.5 to 3 Hz below and above the mains: far below zero where the source filtered the
     mains out. When any value of the spectrum that either statistic reads is not finite (a bin of
-    no power), neither has a value: both are None (``linenoise.Examined.unmeasurable``).
+    no power), or either statistic is not finite (a band that holds no bin of the grid, as within
+    0.25 Hz of the mains on a coarse one), neither has a value: both are None
+    (``linenoise.Examined.unmeasurable``).
     """
     near = np.abs(freqs - mains) <= PEAK_SEARCH_HZ
     peak_hz = float(freqs[near][np.argmax(spectrum[near])])
@@ -310,8 +313,13 @@ def mains_statistics(
     dip_sides = _two_bands(freqs, mains, *DIP_BASELINE_HZ)
     if not np.isfinite(spectrum[near | peak_sides | middle | dip_sides]).all():
         return peak_hz, None, None
-    peak = float(spectrum[near].max() - spectrum[peak_sides].mean())
-    dip = float(np.median(spectrum[middle]) - spectrum[dip_sides].mean())
+    # an empty band's median or mean is nan, with numpy's warning: the guard below says so instead
+    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        peak = float(spectrum[near].max() - spectrum[peak_sides].mean())
+        dip = float(np.median(spectrum[middle]) - spectrum[dip_sides].mean())
+    if not (math.isfinite(peak) and math.isfinite(dip)):
+        return peak_hz, None, None
     return peak_hz, peak, dip
 
 
