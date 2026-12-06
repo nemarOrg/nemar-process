@@ -787,7 +787,7 @@ def signal_window(channels=None, segments=None, *, table=True, declare_segments=
 
 def test_a_signal_window_names_the_floors_tables_as_the_recordings():
     view = signal_window()
-    assert view.declaration["source"] == {"recipe": {"name": "nemar-ica", "version": "1.0.0-b4"}}
+    assert view.declaration["source"] == {"recipe": {"name": "nemar-ica", "version": "1.0.0-b5"}}
     assert [i["role"] for i in view.declaration["inputs"]] == ["signal", "channels", "badsegments"]
     assert view.files == ()  # the floor writes its tables; the view only names them
     assert views.declaration_errors(view.declaration) == []
@@ -1013,7 +1013,7 @@ def test_a_serving_store_names_its_digest():
 
 
 def test_a_recipe_view_over_the_caps_is_skipped_and_any_other_refusal_is_the_recipes():
-    view_set = views.ViewSet("nemar-ica", "1.0.0-b4")
+    view_set = views.ViewSet("nemar-ica", "1.0.0-b5")
     header = ["c{}".format(n) for n in range(300)]
     text = views.table_text(header, [[1] * 300] * 900)  # 270,000 cells, over the cap of 262,144
     big = views.view_file(RECORDING, LABEL, "big", "tsv", text, "qc", "cells")
@@ -1031,19 +1031,19 @@ def test_a_recipe_view_over_the_caps_is_skipped_and_any_other_refusal_is_the_rec
 
 
 def test_the_view_set_holds_the_record_checks():
-    view_set = views.ViewSet("nemar-ica", "1.0.0-b4")
+    view_set = views.ViewSet("nemar-ica", "1.0.0-b5")
     view_set.add(signal_window())
     with pytest.raises(ValueError, match="view_key_repeated"):
         view_set.add(signal_window())
     with pytest.raises(ValueError, match="view_key_repeated"):
-        views.ViewSet("nemar-ica", "1.0.0-b4").add_run(
+        views.ViewSet("nemar-ica", "1.0.0-b5").add_run(
             {"p": [signal_window()]},
             [{"key": "midsegment", "kind": "nemar.signal-window", "reason": "plugin_failed"}],
         )
     floor = views.ViewSet("nemar-floor", "1.0.0")
     with pytest.raises(ValueError, match="view_source_mismatch"):
         floor.add(signal_window())
-    many = views.ViewSet("nemar-ica", "1.0.0-b4")
+    many = views.ViewSet("nemar-ica", "1.0.0-b5")
     for number in range(views.MAX_VIEWS):
         many.skip("v{}".format(number), "nemar.table", "step_skipped")
     with pytest.raises(ValueError, match="at most 32"):
@@ -1519,7 +1519,7 @@ def test_two_view_files_at_one_location_are_refused(loaded):
     )
     (first, second) = result.views["fx-views"]
     clash = replace(second, key="other", files=(replace(first.files[0], text="changed\n"),))
-    view_set = views.ViewSet("nemar-ica", "1.0.0-b4")
+    view_set = views.ViewSet("nemar-ica", "1.0.0-b5")
     view_set.add(first)
     view_set.add(replace(clash, declaration={**clash.declaration, "key": "other"}))
     with pytest.raises(ValueError, match="two view files at one location"):
@@ -1949,7 +1949,7 @@ def test_a_long_floor_table_skips_its_view(loaded):
     """70,000 bad segments, 280,000 cells: over the cap, so the view is skipped (``cap_exceeded``),
     never a failure of the recipe."""
     rows = [[float(n), 0.5, "bad_window", "clean_windows"] for n in range(70_000)]
-    view_set = views.ViewSet("nemar-ica", "1.0.0-b4")
+    view_set = views.ViewSet("nemar-ica", "1.0.0-b5")
     view_set.add_recipe_view(
         "midsegment", "nemar.signal-window", lambda: signal_window(segments=segments_file(rows))
     )

@@ -1242,7 +1242,16 @@ def produce(
     document = None if stored is None else floor_source.document_for(stored, recording.path)
     resolution = tally.begin(device.resolve("cpu" if settings.native else settings.device))
     inputs = loaded.inputs
-    fit = pipeline.process(loaded, settings, resolution, recording.path, floor_document=document)
+    fit = pipeline.process(
+        loaded,
+        settings,
+        resolution,
+        recording.path,
+        floor_document=document,
+        # the dataset's mains as the run decided it, for a floor run in the job; a replayed floor
+        # reads its own from the stored decisions
+        mains=None if document is not None else floor_outputs.mains_of(context),
+    )
     product = write_product(
         recording,
         context,

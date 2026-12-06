@@ -56,11 +56,13 @@ from nemar_process.common import plan as plans
 from nemar_process.common.errors import RecordingError
 from nemar_process.common.recipe import RecordingProduct, RunContext
 from nemar_process.nemar_floor import outputs as floor_outputs
+from nemar_process.nemar_floor.mains import Mains
 from nemar_process.nemar_ica import RECIPE, outputs, pipeline, steps
 from nemar_process.nemar_ica.options import Settings
 from recipe_support import make_context, read_matrix_tsv
 
 STORE = "sub-30/eeg/sub-30_task-rest_eeg.edf"  # microvolts, with the micro sign
+MAINS = Mains(50, "line")
 STORE_MV = "sub-31/eeg/sub-31_task-rest_eeg.edf"  # millivolts: the factor to microvolts is 1000
 TYPED = "sub-32/eeg/sub-32_task-rest_eeg.edf"  # one ECG row, one row that states no type
 # the types TYPED states, row by row in ORDER: E5 is an electrocardiogram, E3 states none
@@ -247,7 +249,8 @@ def decompose(served, path: str, directory: Path) -> Run:
     recording = source.recording(source.index.store(path))
     inputs = loaded.inputs
     with determinism.pinned_threads(1), command.quiet():
-        fit = pipeline.process(loaded, settings, device.resolve("cpu"))
+        # the dataset's mains as a run's survey would hand it (the stores carry a line at 50 Hz)
+        fit = pipeline.process(loaded, settings, device.resolve("cpu"), mains=MAINS)
         product = outputs.write_product(
             recording,
             context,

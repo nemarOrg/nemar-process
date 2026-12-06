@@ -63,7 +63,7 @@ from nemar_process.common.io import Loaded
 from nemar_process.common.params import signature_defaults
 from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor import pipeline as floor
-from nemar_process.nemar_floor import steps as floor_steps
+from nemar_process.nemar_floor.mains import Mains
 from nemar_process.nemar_ica import engines, floor_source, steps, tally
 from nemar_process.nemar_ica.options import Settings
 
@@ -154,27 +154,33 @@ def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, An
     }
 
 
-def line_noise_warning(
-    sufficiency: Mapping[str, Any], result: floor.FloorResult
-) -> dict[str, Any] | None:
-    """The warning ``line_noise_beyond_floor`` when the floor left the recording's line in for a reason
-    of ``steps.LINE_NOISE_BEYOND_FLOOR_SKIPS`` (Zapline-plus does not run under 8 s), read from what the
-    gate was judged on (``eligibility``'s ``line_noise_skipped``, the floor plan's skip), with the line
-    noise the floor measured and left: the excess at 50 and 60 Hz in dB (the floor's
-    ``line_noise_measure``, unchanged after a skipped step) and the line frequency it names. None
-    otherwise."""
-    skipped = sufficiency.get("line_noise_skipped")
-    if skipped not in steps.LINE_NOISE_BEYOND_FLOOR_SKIPS:
+def line_noise_warning(result: floor.FloorResult) -> dict[str, Any] | None:
+    """What the record warns of, from the status word of the floor's line-noise step: the warning
+    ``line_noise_beyond_floor`` under a status of ``steps.LINE_NOISE_BEYOND_FLOOR_STATUSES`` (line noise
+    may be left in the recording), the warning ``source_notched`` when the source filtered the mains
+    out, None otherwise (``cleaned``, ``no_line``, ``frequency_not_measurable``). The warning carries
+    the status, the dataset's mains and its basis, and the line noise the floor measured after its
+    step: the excess at 50 and 60 Hz in dB (the floor's ``line_noise_measure``) and, where the floor
+    examined the spectrum, the peak and the dip at the mains."""
+    line = result.line
+    status = line["status"]
+    if status in steps.LINE_NOISE_BEYOND_FLOOR_STATUSES:
+        word = steps.LINE_NOISE_BEYOND_FLOOR
+    elif status == steps.SOURCE_NOTCHED:
+        word = steps.SOURCE_NOTCHED
+    else:
         return None
     return {
-        "warning": steps.LINE_NOISE_BEYOND_FLOOR,
-        "floor_skip": skipped,
-        "zapline_min_duration_s": floor_steps.ZAPLINE_MIN_DURATION_S,
+        "warning": word,
+        "floor_status": status,
         "line_hz": floor_outputs.line_frequency(result),
+        "line_basis": line["mainsBasis"],
         "residual_excess_db": {
             str(f): None if v is None else rounded(v, 3)
             for f, v in sorted(result.line_after.items())
         },
+        "peak_db": line["peakDbAfter"],
+        "dip_db": line["dipDbAfter"],
     }
 
 
@@ -383,7 +389,7 @@ def decomposition_input(
 
     ``preprocessing`` names, in the order they ran, the steps of the plan that changed the data the fit
     received (the functions of ``steps.PREPROCESSING_FUNCTIONS``: channel selection and removal, the
-    drift filter, Zapline-plus when it cleaned a noise frequency, ASR, the average reference); their
+    drift filter, Zapline-plus when the floor kept a round of it, ASR, the average reference); their
     parameters are those steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
     of the recording (on the serving copy, store row order).
 
@@ -395,8 +401,9 @@ def decomposition_input(
     """
     shaped = []
     for step in plan.steps:
-        # Zapline-plus that found no noise frequency ran and left the samples as they were
-        unchanged = step.step_id == "line_noise" and not step.quality.get("noiseFrequenciesHz")
+        # a line-noise step that kept no round (no line, a source notch, a round undone) ran and
+        # left the samples as they were
+        unchanged = step.step_id == "line_noise" and not step.quality.get("roundsKept")
         if step.function in steps.PREPROCESSING_FUNCTIONS and not unchanged:
             shaped.append({"step": step.step_id, "function": step.function})
     typed = channel_types(result)
@@ -488,9 +495,9 @@ def position_facts(loaded: Loaded) -> dict[str, Any]:
 
 def good_sample_mask(result: floor.FloorResult, bursts: dict[str, Any]) -> np.ndarray:
     """The samples the floor read that no row of ``_badsegments.tsv`` covers (True is good): outside
-    the floor's bad windows (its sample mask; every sample when the window step was skipped) and
-    outside the spans ASR repaired (``bursts["spans"]``, ``[start, stop)``, the table's ``burst``
-    rows)."""
+    the floor's bad windows (its sample mask; every sample when the window step was skipped), outside
+    the stretches the floor found flat in every channel and outside the spans ASR repaired
+    (``bursts["spans"]``, ``[start, stop)``, the table's ``burst`` rows)."""
     count = int(result.work["pnts"])
     if result.sample_mask is None:
         good = np.ones(count, dtype=bool)
@@ -498,7 +505,7 @@ def good_sample_mask(result: floor.FloorResult, bursts: dict[str, Any]) -> np.nd
         good = np.array(result.sample_mask, dtype=bool)
     if good.shape != (count,):
         raise RecordingError(INTERNAL_ERROR, "iclabel", "sample_mask_inconsistent")
-    for start, stop in bursts["spans"]:
+    for start, stop in (*result.flat_stretches, *bursts["spans"]):
         good[int(start) : int(stop)] = False
     return good
 
@@ -693,13 +700,15 @@ def process(
     path: str | None = None,
     *,
     floor_document: Mapping[str, Any] | None = None,
+    mains: Mains | None = None,
 ) -> Decomposition:
     """Run the recipe on a loaded recording. Consumes ``loaded.eeg``; ``loaded.serving`` names the
     store of a recording of the serving copy (``decomposition_input``).
 
     ``floor_document`` is the recording's document of the stored floor's decisions
     (``floor_source.document_for``): the floor is then replayed from it (``floor_source.replayed``),
-    and without one it runs here (``nemar_floor.pipeline.process``), with the floor's own values
+    and without one it runs here (``nemar_floor.pipeline.process``, with the dataset's ``mains`` as the
+    run decided it; a recording outside a run is its own dataset), with the floor's own values
     either way, under this recipe's name. ``floor_plan_hash`` is the floor's part of the plan hashed
     as ``nemar-floor`` at the version of the floor it came from (the stored floor's own, one of
     ``steps.FLOOR_VERSIONS_ACCEPTED``, or ``steps.FLOOR_VERSION`` in the job): that floor's own plan
@@ -719,7 +728,7 @@ def process(
     sidecar = views.sidecar_fields(etc.get("BIDS") if isinstance(etc, dict) else None)
     if floor_document is None:
         result = floor.process(
-            loaded, recipe_id=steps.RECIPE_ID, recipe_version=steps.RECIPE_VERSION
+            loaded, mains, recipe_id=steps.RECIPE_ID, recipe_version=steps.RECIPE_VERSION
         )
     else:
         result = floor_source.replayed(loaded, floor_document)
@@ -869,5 +878,5 @@ def process(
             good_sample_mask(result, bursts), result.srate_hz, steps.MIDSEGMENT_DURATION_S
         ),
         sufficiency=sufficiency,
-        warnings=[w for w in (line_noise_warning(sufficiency, result),) if w is not None],
+        warnings=[w for w in (line_noise_warning(result),) if w is not None],
     )
