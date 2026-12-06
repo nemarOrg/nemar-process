@@ -237,6 +237,13 @@ def _lowered(before: float | None, after: float | None) -> bool:
     return before is not None and after is not None and before - after >= steps.ROUND_GAIN_DB
 
 
+def second_round_due(left: float | None) -> bool:
+    """Whether a second round runs after a kept first one: the floor's own excess at the mains
+    (``excess_at``, not the peak statistic) on the first round's copy has a value above
+    ``steps.SECOND_ROUND_DB``, and the recipe allows two rounds."""
+    return steps.MAX_ROUNDS > 1 and left is not None and left > steps.SECOND_ROUND_DB
+
+
 def fit(work: Mapping[str, Any], mains: int, examined: Examined) -> Fitted:
     """At most two rounds on the working copy at the peak ``examined`` located on it, each kept only
     when it lowers the peak statistic by at least ``steps.ROUND_GAIN_DB`` (the module docstring). The
@@ -250,8 +257,7 @@ def fit(work: Mapping[str, Any], mains: int, examined: Examined) -> Fitted:
         return Fitted(1, None)  # undone: the recording keeps the copy it came with
     kept = [_stage(1, peak_hz, stage, found)]
     fitted = 1
-    left = excess_at(first, rate, mains)
-    if steps.MAX_ROUNDS > 1 and left is not None and left > steps.SECOND_ROUND_DB:
+    if second_round_due(excess_at(first, rate, mains)):
         second, stage, found = one_round(first, rate, peak_hz)
         del first  # the second round's copy is all that is still read
         fitted = 2

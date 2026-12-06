@@ -280,6 +280,33 @@ def test_a_second_round_that_does_not_lower_the_line_is_undone(brain8):
     assert done.line["peakDbAfter"] == linenoise.statistic(after_first)
 
 
+def test_the_second_round_is_gated_on_the_floors_excess_above_three_decibels(monkeypatch):
+    assert linenoise.second_round_due(3.000001)
+    assert not linenoise.second_round_due(3.0)
+    assert not linenoise.second_round_due(-1.0)
+    assert not linenoise.second_round_due(None)
+    monkeypatch.setattr(steps, "MAX_ROUNDS", 1)
+    assert not linenoise.second_round_due(30.0)
+
+
+def test_the_second_round_reads_the_floors_excess_not_the_peak_statistic(brain8):
+    """A narrow, weak line 0.3 Hz beside the mains line: after the first round the peak statistic
+    still stands far above 3 dB (the narrow peak), while the floor's excess, in bins of 1 Hz, is under
+    it. The gate reads the excess, so no second round runs."""
+    data = (
+        brain8
+        + syn.line(8, 50.0, np.random.default_rng(6))
+        + 0.1 * syn.line(8, 50.3, np.random.default_rng(8))
+    )
+    _recipe, done = stepped(data, 50)
+    first = reference_round(data, done.line["peakHz"])
+    assert known(linenoise.examine(first, syn.FS, 50).peak_db) > steps.SECOND_ROUND_DB + 1.0
+    assert known(linenoise.excess_at(first, syn.FS, 50)) < steps.SECOND_ROUND_DB
+    assert (done.line["roundsFitted"], done.line["roundsKept"]) == (1, 1)
+    assert done.line["status"] == "cleaned"
+    assert difference(done.work["data"], first) == 0.0
+
+
 # ---- the collateral is recorded, signed, and discards nothing -----------------------------------
 
 

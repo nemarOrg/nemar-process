@@ -120,6 +120,8 @@ def test_a_recordings_votes_read_its_excess_and_its_stimulation():
     assert mains.votes_of({50: 9.0, 60: 9.0}, (12.0,)) == {50: "line", 60: "line_with_harmonic"}
     assert mains.votes_of({50: 9.0, 60: 9.0}, (9.25,)) == {50: "line", 60: "line"}
     assert mains.harmonic_at((12.4,), 50.0)  # 49.6 Hz: within 0.5 Hz
+    assert mains.harmonic_at((16.5,), 50.0)  # 49.5 Hz: exactly 0.5 Hz away counts
+    assert not mains.harmonic_at((16.49,), 50.0)  # 49.47 Hz: not
     assert not mains.harmonic_at((12.37,), 50.0)  # 49.48 Hz: not
     assert mains.measured({50: None, 60: 0.0})
     assert not mains.measured({50: None, 60: None})
