@@ -12,17 +12,18 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from nemar_process.common import io, qc
-from nemar_process.nemar_floor import process, steps
+from nemar_process.nemar_floor import linenoise, pipeline, process, steps
+from nemar_process.nemar_floor.mains import Mains
 from recipe_support import correlated_channels, sphere_positions, step_of, write_set
 
 RATE = 250.0
 MINUTE = 15_000  # 60 s at 250 Hz, written out so that it does not move with the constant it tests
 
 
-def floor_of(tmp_path, data, rate=RATE, **options):
+def floor_of(tmp_path, data, rate=RATE, mains=None, **options):
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data, srate=rate, **options)
     (recording,) = io.discover(tmp_path)
-    return process(io.load(recording))
+    return process(io.load(recording), mains)
 
 
 def reasons(result, step_id):
@@ -142,7 +143,9 @@ def test_clean_channels_judges_noise_at_101_hertz_and_not_at_100(tmp_path):
 def line_noise_floor(tmp_path, samples, rate=RATE):
     time = np.arange(samples) / rate
     data = correlated_channels(np.random.default_rng(50), 8, samples)
-    return floor_of(tmp_path, data + 2.0 * np.sin(2 * np.pi * 50.0 * time), rate=rate)
+    return floor_of(
+        tmp_path, data + 2.0 * np.sin(2 * np.pi * 50.0 * time), rate=rate, mains=Mains(50, "line")
+    )
 
 
 @pytest.mark.parametrize(
@@ -154,7 +157,12 @@ def line_noise_floor(tmp_path, samples, rate=RATE):
 )
 def test_zapline_plus_needs_eight_seconds(tmp_path, samples, short):
     """Under 8 s Zapline-plus has no whole-recording spectrum (it refuses the recording): the step is
-    skipped and the 50 Hz line stays; from 8 s it runs and removes it."""
+    skipped and the 50 Hz line stays; from 8 s it runs and removes it.
+
+    At 8 s the whole-recording spectrum has windows of 1 s, so its grid is about 1 Hz and the peak is
+    located at 49.8 Hz for a line at 50 Hz, outside the 0.05 Hz within which Zapline-plus looks for a
+    chunk's peak: the frequency given to the engine is located on one window as long as the copy
+    (``linenoise.given_frequency``), within 0.05 Hz of the line."""
     result = line_noise_floor(tmp_path, samples)
     assert result.duration_s == samples / RATE
     assert result.plan.has_step("line_noise") is not short
@@ -164,9 +172,18 @@ def test_zapline_plus_needs_eight_seconds(tmp_path, samples, short):
         assert result.filters["lineNoise"]["zapline"] is None
         assert result.line_after == result.line_before
     else:
-        # 8 s give Zapline-plus a 1 s spectrum window, so it finds the line to within a bin
-        (found,) = step_of(result.plan, "line_noise").quality["noiseFrequenciesHz"]
-        assert abs(found - 50.0) < 0.5
+        quality = step_of(result.plan, "line_noise").quality
+        assert abs(quality["peakHz"] - 50.0) <= 0.5
+        assert quality["class"] == "line_present"
+        assert (quality["status"], quality["roundsFitted"], quality["roundsKept"]) == (
+            "cleaned",
+            1,
+            1,
+        )
+        (only,) = quality["rounds"]
+        assert abs(only["frequencyHz"] - 50.0) <= 0.05
+        assert abs(quality["peakHz"] - 50.0) > 0.05  # the coarse grid missed it
+        assert (only["nChunks"], only["nChunksWithPeak"], only["kept"]) == (1, 1, True)
         assert result.line_after[50] < result.line_before[50] - 10.0
 
 
@@ -178,11 +195,71 @@ def test_zapline_plus_needs_eight_seconds(tmp_path, samples, short):
     ],
 )
 def test_zapline_plus_needs_a_measurable_line_frequency(tmp_path, rate, measurable):
-    """The step runs when the floor can measure 50 or 60 Hz (the band-stops' rule before it): at 111 Hz
-    the tenth neighbor of 50 Hz is past the last bin and neither is measurable; at 112 Hz 50 Hz is."""
+    """The step runs when the floor can measure the excess at the mains: at 111 Hz the tenth neighbor
+    of 50 Hz is past the last bin and it is not measurable; at 112 Hz it is."""
     result = line_noise_floor(tmp_path, int(rate * 70), rate=rate)
     assert (result.line_before[50] is not None) is measurable
     assert result.line_before[60] is None
     assert result.plan.has_step("line_noise") is measurable
     expected = set() if measurable else {"frequency_not_measurable"}
     assert reasons(result, "line_noise") == expected
+
+
+# ---- the line-noise step's own rules: each flips exactly at its constant ------------------------
+
+
+def test_a_line_stands_from_four_decibels_and_a_source_notch_from_six_under():
+    def examined(peak_db, dip_db):
+        return linenoise.Examined(50.0, peak_db, dip_db).line_class
+
+    assert examined(4.0, 0.0) == "line_present"
+    assert examined(3.999999, 0.0) == "no_line"
+    assert examined(3.999999, -6.0) == "source_notched"
+    assert examined(3.999999, -5.999999) == "no_line"
+    assert examined(4.0, -30.0) == "line_present"  # a peak is read before a dip
+    assert examined(None, None) == "no_line"  # a statistic without a value shows nothing
+    assert (steps.LINE_PRESENT_DB, steps.SOURCE_NOTCHED_DB) == (4.0, -6.0)
+
+
+def test_a_round_is_kept_from_one_decibel_lower():
+    assert linenoise._lowered(12.0, 11.0)
+    assert not linenoise._lowered(12.0, 11.000001)
+    assert not linenoise._lowered(12.0, 13.0)  # a round that raised the peak
+    assert not linenoise._lowered(12.0, None)
+    assert steps.ROUND_GAIN_DB == 1.0
+
+
+def test_a_kept_round_is_cleaned_up_to_three_decibels_left_and_reduced_above():
+    examined = linenoise.Examined(50.0, 20.0, 0.0)
+    stored = {"stages": [{}]}
+    one = ({"round": 1, "kept": True},)
+    two = (*one, {"round": 2, "kept": False})
+    assert pipeline.status_of(examined, linenoise.Fitted(one, stored), 3.0) == "cleaned"
+    assert pipeline.status_of(examined, linenoise.Fitted(one, stored), 3.000001) == "reduced"
+    assert pipeline.status_of(examined, linenoise.Fitted(two, stored), None) == "reduced"
+    undone = ({"round": 1, "kept": False},)
+    assert pipeline.status_of(examined, linenoise.Fitted(undone, None), 0.0) == "not_reduced"
+    assert pipeline.status_of(examined, None, 0.0) == "line_present"
+    assert pipeline.status_of(linenoise.Examined(50.0, 1.0, -9.0), None, 0.0) == "source_notched"
+    assert pipeline.status_of(linenoise.Examined(50.0, 1.0, 0.0), None, 0.0) == "no_line"
+    assert steps.SECOND_ROUND_DB == 3.0
+
+
+@pytest.mark.parametrize(
+    ("channels", "status"),
+    [
+        pytest.param(2, "too_few_channels", id="2 channels, a cap of no component"),
+        pytest.param(3, "cleaned", id="3 channels, a cap of one"),
+    ],
+)
+def test_the_line_noise_step_needs_a_cap_of_one_component(tmp_path, channels, status):
+    samples = int(RATE * 30)
+    time = np.arange(samples) / RATE
+    data = correlated_channels(np.random.default_rng(51), channels, samples)
+    gains = np.arange(1, channels + 1)[:, None]
+    result = floor_of(
+        tmp_path, data + 2.0 * gains * np.sin(2 * np.pi * 50.0 * time), mains=Mains(50, "line")
+    )
+    assert result.line["status"] == status
+    assert reasons(result, "line_noise") == ({status} if channels == 2 else set())
+    assert (result.filters["lineNoise"]["zapline"] is None) is (channels == 2)

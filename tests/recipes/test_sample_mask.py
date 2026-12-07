@@ -31,7 +31,7 @@ def test_the_mask_sits_beside_the_bad_segments_and_has_the_declared_columns(floo
     directory, _ = floor_product
     header, rows = table(directory / (PREFIX + "samplemask.tsv"))
     assert header == COLUMNS
-    assert len(rows) == 40  # the fixture's 40 bad segments (the golden decisions)
+    assert len(rows) == 36  # the fixture's 36 bad segments (the golden decisions)
     assert (directory / (PREFIX + "badsegments.tsv")).is_file()  # which stays
     assert {(row[2], row[3]) for row in rows} == {("bad_window", "clean_windows")}
 
@@ -41,7 +41,7 @@ def test_every_row_is_the_matching_bad_segment_row_multiplied_out_by_the_rate(fl
     rate = grid_of(product.record)["rate"]
     _, masks = table(directory / (PREFIX + "samplemask.tsv"))
     _, segments = table(directory / (PREFIX + "badsegments.tsv"))
-    assert len(masks) == len(segments) == 40
+    assert len(masks) == len(segments) == 36
     for mask, segment in zip(masks, segments, strict=True):
         start, stop = int(mask[0]), int(mask[1])
         assert "{:.6f}".format(start / rate) == segment[0]  # onset

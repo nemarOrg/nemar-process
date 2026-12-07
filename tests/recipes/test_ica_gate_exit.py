@@ -31,7 +31,7 @@ LINE = "sub-03/eeg/sub-03_task-x_eeg.set"  # decomposed, line_noise_beyond_floor
 GARBAGE = "sub-04/eeg/sub-04_task-x_eeg.edf"  # fails at load
 UNSUPPORTED = "sub-05/eeg/sub-05_task-x_eeg.cnt"  # skipped for its format
 RANK = "sub-06/eeg/sub-06_task-x_eeg.set"  # rank_too_low
-NO_WARNINGS = {"line_noise_beyond_floor": 0}
+NO_WARNINGS = {"line_noise_beyond_floor": 0, "source_notched": 0}
 
 
 def dataset(root: Path, *names: str) -> Path:
@@ -103,7 +103,7 @@ def test_a_dataset_the_gate_rules_out_whole_ends_17_and_says_what_concatenation_
     assert gate["counts"] == {"insufficient_data": 2, "rank_too_low": 1}
     assert gate["floor"] == {
         "source": "in_job",
-        "recipe": {"id": "nemar-floor", "version": "1.0.0-b4"},
+        "recipe": {"id": "nemar-floor", "version": "1.0.0-b5"},
     }
     by_path = {entry["path"]: entry for entry in gate["recordings"]}
     assert by_path[SHORT] == {
@@ -147,21 +147,29 @@ def test_a_dataset_of_too_low_ranks_ends_17_and_is_no_concatenation_candidate(cl
 
 def test_a_line_left_in_is_a_warning_and_the_recording_is_decomposed(cli, tmp_path):
     """One recording the gate let through, its line left in, is a success: the run ends 0, and the gate
-    document and the dataset record count its warning beside the gated recording."""
+    document and the dataset record count its warning beside the gated recording. The recordings are
+    sets, which declare no power-line frequency, and show no line: the dataset has no mains, the
+    floor's line-noise step is skipped on each (``mains_undetermined``), and the one that is decomposed
+    says so."""
     code, gate, record, word = run(cli, dataset(tmp_path / "ds", SHORT, LINE), tmp_path / "out")
     assert (code, word) == (0, "ok")
     assert gate["outcome"] is record["data_gate"]["outcome"] is None
     assert gate["concatenation_candidate"] is False
     assert [entry["path"] for entry in gate["recordings"]] == [SHORT]
     assert (
-        gate["warning_counts"] == record["data_gate"]["warnings"] == {"line_noise_beyond_floor": 1}
+        gate["warning_counts"]
+        == record["data_gate"]["warnings"]
+        == {"line_noise_beyond_floor": 1, "source_notched": 0}
     )
     (warning,) = gate["warnings"]
-    assert (warning["path"], warning["warning"], warning["floor_skip"]) == (
+    assert (warning["path"], warning["warning"], warning["floor_status"]) == (
         LINE,
         "line_noise_beyond_floor",
-        "too_short",
+        "mains_undetermined",
     )
+    assert (warning["line_hz"], warning["line_basis"]) == (None, "undetermined")
+    # the survey's counts are the floor's dataset record's to state, not nemar-ica's
+    assert "mains" not in record
     (path,) = (tmp_path / "out").rglob("sub-03_task-x_desc-nemarica_signalJourney.json")
     block = json.loads(path.read_text(encoding="utf-8"))["extensions"]["nemar"]["ica"]
     assert [{"path": LINE, **w} for w in block["warnings"]] == gate["warnings"]

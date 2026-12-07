@@ -13,11 +13,15 @@ the clock, and the table and the decisions file are in discovery order.
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import json
 import os
+import platform
 import subprocess
 import sys
 import threading
+import weakref
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -249,6 +253,92 @@ def test_the_measured_values_are_the_rule():
     assert (parallel.MARGIN, parallel.PARENT_MIB) == (1.25, 256)
     assert parallel.largest("zarr") == zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE
     assert parallel.largest("bids") == 10**9  # the header check's limit
+
+
+def test_release_memory_collects_then_trims_under_glibc_and_only_collects_elsewhere():
+    class Cycle:
+        def __init__(self) -> None:
+            self.self = self
+
+    held = Cycle()
+    alive = weakref.ref(held)
+    del held
+    gc.disable()  # only the helper's own collection may free the cycle
+    try:
+        trimmed = parallel.release_memory()
+    finally:
+        gc.enable()
+    assert alive() is None
+    if platform.libc_ver()[0] == "glibc":
+        assert callable(ctypes.CDLL(None).malloc_trim)
+        assert trimmed is True
+    else:
+        assert trimmed is False
+
+
+# A thread's heap under glibc, in a process of its own: one large block allocated and freed first,
+# which raises glibc's thresholds as a survey's first large free does, then a thread allocates and
+# frees 32 MiB in blocks of 64 KiB through the C library. The script prints the bytes the allocator
+# holds free after the join beyond what it held before the thread (``mallinfo2().fordblks``).
+THREAD_HEAP = """
+import ctypes, sys, threading
+
+libc = ctypes.CDLL(None)
+libc.malloc.argtypes = [ctypes.c_size_t]
+libc.malloc.restype = ctypes.c_void_p
+libc.free.argtypes = [ctypes.c_void_p]
+
+
+class Mallinfo2(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_size_t) for name in (
+        "arena", "ordblks", "smblks", "hblks", "hblkhd",
+        "usmblks", "fsmblks", "uordblks", "fordblks", "keepcost",
+    )]
+
+
+libc.mallinfo2.restype = Mallinfo2
+
+if sys.argv[1] == "fixed":
+    from nemar_process.nemar_floor import parallel
+
+    assert parallel.fix_malloc_thresholds() is True
+
+large = libc.malloc(30 << 20)
+libc.free(large)
+before = libc.mallinfo2().fordblks
+
+
+def churn():
+    blocks = [libc.malloc(64 << 10) for _ in range(512)]
+    for block in reversed(blocks):
+        libc.free(block)
+
+
+thread = threading.Thread(target=churn)
+thread.start()
+thread.join()
+print(libc.mallinfo2().fordblks - before)
+"""
+
+
+@pytest.mark.real_malloc_thresholds
+def test_fixed_malloc_thresholds_let_a_threads_heap_return_what_it_frees():
+    if platform.libc_ver()[0] != "glibc":
+        assert parallel.fix_malloc_thresholds() is False
+        pytest.skip("the thresholds are glibc's; another C library keeps its allocator's own")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(ROOT / "recipes")
+
+    def held(mode: str) -> int:
+        argv = [sys.executable, "-c", THREAD_HEAP, mode]
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+        assert done.returncode == 0, done.stderr[-3000:]
+        return int(done.stdout)
+
+    control = held("default")
+    fixed = held("fixed")
+    assert control >= 24 << 20, f"without the helper the thread's heap kept only {control} bytes"
+    assert fixed <= 1 << 20, f"with the helper the thread's heap still holds {fixed} bytes"
 
 
 def test_the_width_never_takes_the_job_past_its_read_budget():

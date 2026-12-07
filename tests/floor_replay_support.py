@@ -117,8 +117,8 @@ def _harmonics(root: Path, with_line: bool = True) -> Path:
 
 def _line_at_128_hz(root: Path) -> Path:
     """Sixteen correlated channels with positions at 128 Hz for 70 s with a 60 Hz line of one gain on
-    every channel: a 60 Hz period is 2.13 samples, the boxcar passes the line at -20.4 dB, and even after
-    Zapline-plus's extra pass an excess above 3 dB is left (recorded, ``excessDbFinal``)."""
+    every channel: at 128 Hz the floor's excess at 60 Hz has no neighborhood under Nyquist, so in a
+    dataset whose mains is 60 Hz the line-noise step is skipped (``frequency_not_measurable``)."""
     names = ["E{}".format(i + 1) for i in range(16)]
     samples = 128 * 70
     t = np.arange(samples) / 128.0
@@ -149,6 +149,16 @@ def _short_with_line(root: Path) -> Path:
     return _set_dataset(root, data + 2.0 * gains * np.sin(2 * np.pi * 50.0 * t))
 
 
+def _no_bin_at_the_mains(root: Path) -> Path:
+    """Eight correlated channels at 250 Hz for 8.1 s with a 60 Hz line: long enough for Zapline-plus,
+    but the mains spectrum's grid (0.977 Hz) has no bin within 0.25 Hz of 60 Hz, so the dip band is
+    empty and the recording is not assessed (``frequency_not_measurable``, ``no_bin_in_band``)."""
+    samples = round(250 * 8.1)
+    data = correlated_channels(np.random.default_rng(84), 8, samples)
+    t = np.arange(samples) / 250.0
+    return _set_dataset(root, data + 2.0 * np.sin(2 * np.pi * 60.0 * t))
+
+
 def _few(root: Path) -> Path:
     return _set_dataset(root, np.random.default_rng(4).standard_normal((3, 250 * 70)))
 
@@ -173,45 +183,88 @@ class Case:
     change: Callable[[Any], Any] | None = None
     # what the floor does on it, held by test_floor_replay_identity.py: the bad-channel branch (None
     # when the step was skipped), whether flatline and the branch removed a channel, the line
-    # frequencies Zapline-plus cleaned (to the nearest hertz, in order) or why it was skipped, whether a
-    # channel was left not assessed by the branch, and whether the window step ran
+    # frequency the line-noise step cleaned (to the nearest hertz), the status word it ended with (a
+    # skip's reason among them) and the rounds it kept, whether a channel was left not assessed by the
+    # branch, whether the window step ran, and the all-channel flat stretches the flatline step flagged
     branch: str | None = None
     flat: bool = False
     removed: bool = False
     lines: tuple[int, ...] = ()
-    extra_passes: int = 0
-    line_skip: str | None = None
+    status: str = "mains_undetermined"
+    rounds: int = 0
     not_assessed: bool = False
     windows: bool = True
+    stretches: int = 0
+    # the dataset's mains the recording is processed with, as a run's survey would hand it (basis
+    # ``line``); None is a recording that stands alone: its declared value, which only the fixture has
+    mains: int | None = None
+    # the detail of the line-noise block (``steps.LINE_NOT_MEASURABLE_DETAILS``), or None
+    detail: str | None = None
+
+
+def _shared_pause(root: Path) -> Path:
+    """Eight correlated channels at 250 Hz for 70 s whose last 8 s are constant on every channel, and
+    whose fourth channel is also flat for 6 s of its own: one all-channel flat stretch, one channel
+    removed by flatline."""
+    data = 10.0 * correlated_channels(np.random.default_rng(91), 8, 250 * 70)
+    data[:, -2000:] = data[:, [-2001]]
+    data[3, 5000:6500] = data[3, 5000]
+    return _set_dataset(root, data)
 
 
 CASES = (
-    Case("fixture", branch="ransac", lines=(60,)),
-    Case("fixture_flat_ransac", change=_flat_fixture, branch="ransac", flat=True, lines=(60,)),
+    Case("fixture", branch="ransac", lines=(60,), status="cleaned", rounds=1),
+    Case(
+        "fixture_flat_ransac",
+        change=_flat_fixture,
+        branch="ransac",
+        flat=True,
+        lines=(60,),
+        status="cleaned",
+        rounds=1,
+    ),
+    # a line at 50 Hz beside the fixture's own at 60 Hz, its declared mains: only 60 Hz is cleaned
     Case(
         "fixture_line_50",
         change=_line_noise((50.0,)),
         branch="ransac",
-        lines=(50, 60),
-        extra_passes=1,
+        lines=(60,),
+        status="cleaned",
+        rounds=1,
     ),
+    # the same recording in a dataset whose mains is 50 Hz: only 50 Hz is cleaned, and the fixture's
+    # own line at 60 Hz stays (RANSAC then removes a channel, as it did before Zapline-plus took it)
+    Case(
+        "fixture_line_50_mains_50",
+        change=_line_noise((50.0,)),
+        branch="ransac",
+        removed=True,
+        lines=(50,),
+        status="cleaned",
+        rounds=1,
+        mains=50,
+    ),
+    # a second line at 60 Hz on the fixture's own: two rounds are kept and the line still stands
     Case(
         "fixture_line_60",
         change=_line_noise((60.0,)),
         branch="ransac",
         lines=(60,),
-        extra_passes=1,
+        status="reduced",
+        rounds=2,
     ),
+    # harmonics with spatial patterns of their own, as strong as the fundamental: the one component a
+    # round removes is not the fundamental's, the peak at 60 Hz stays, and the round is undone
+    Case("line_with_harmonics", _harmonics, branch="ransac", status="not_reduced", mains=60),
+    Case("no_line_noise", _no_line, branch="ransac", status="no_line", mains=60),
+    # at 128 Hz the excess at 60 Hz has no neighborhood under Nyquist
     Case(
-        "fixture_line_50_60",
-        change=_line_noise((50.0, 60.0)),
+        "line_60_at_128_hz",
+        _line_at_128_hz,
         branch="ransac",
-        lines=(50, 60),
-        extra_passes=1,
+        status="frequency_not_measurable",
+        mains=60,
     ),
-    Case("line_with_harmonics", _harmonics, branch="ransac", lines=(60,)),
-    Case("no_line_noise", _no_line, branch="ransac"),
-    Case("line_60_at_128_hz", _line_at_128_hz, branch="ransac", lines=(60,), extra_passes=1),
     Case("nolocs_removal", _nolocs, branch="nolocs", removed=True),
     Case("flat_then_nolocs", _flat_nolocs, branch="nolocs", flat=True),
     Case("flat_nolocs_removal", _flat_nolocs_removal, branch="nolocs", flat=True, removed=True),
@@ -221,14 +274,38 @@ CASES = (
         _ransac_low_rate_unlocated,
         branch="ransac",
         removed=True,
-        line_skip="frequency_not_measurable",
+        status="frequency_not_measurable",
         not_assessed=True,
+        mains=50,
     ),
-    Case("few_channels", _few),
-    Case("low_rate_without_locations", _low_rate, line_skip="frequency_not_measurable"),
+    Case("few_channels", _few, status="no_line", mains=50),
+    Case("low_rate_without_locations", _low_rate, status="frequency_not_measurable", mains=60),
     Case("short_smoke", _smoke, flat=True, windows=False),
-    Case("short_with_line", _short_with_line, lines=(50,), windows=False),
-    Case("too_short_for_zapline", _too_short_for_zapline, line_skip="too_short", windows=False),
+    Case(
+        "short_with_line",
+        _short_with_line,
+        lines=(50,),
+        status="cleaned",
+        rounds=1,
+        windows=False,
+        mains=50,
+    ),
+    Case(
+        "no_bin_at_the_mains",
+        _no_bin_at_the_mains,
+        status="frequency_not_measurable",
+        windows=False,
+        mains=60,
+        detail="no_bin_in_band",
+    ),
+    Case(
+        "too_short_for_zapline",
+        _too_short_for_zapline,
+        status="too_short",
+        windows=False,
+        mains=50,
+    ),
+    Case("shared_pause", _shared_pause, branch="nolocs", flat=True, stretches=1),
 )
 
 
@@ -264,6 +341,7 @@ def loader(case: Case, root: Path) -> tuple[Any, Callable[[], Any]]:
 def run(case: Case, root: Path) -> Run:
     from nemar_process.common import determinism
     from nemar_process.nemar_floor import decisions, outputs, replay
+    from nemar_process.nemar_floor.mains import Mains
     from nemar_process.nemar_floor.pipeline import process
 
     recording, load = loader(case, root)
@@ -271,7 +349,8 @@ def run(case: Case, root: Path) -> Run:
     with determinism.pinned_threads():
         first = load()
         inputs = first.inputs
-        reference = process(first)
+        mains = None if case.mains is None else Mains(case.mains, "line")
+        reference = process(first, mains)
         product = outputs.write_product(recording, make_context(), directory, reference, inputs)
         document_bytes = decisions.text(
             decisions.from_product(directory, product.record_path, product.row)

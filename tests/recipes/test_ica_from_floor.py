@@ -345,14 +345,26 @@ def other_dataset_version(found: dict) -> None:
     ("change", "word"),
     [
         (other_floor_version, "floor_version_refused"),
-        (lambda f: unknown_floor_version(f, "1.0.0-b5"), "floor_version_refused"),
-        (lambda f: unknown_floor_version(f, "1.0.0-b3 "), "floor_version_refused"),
-        (lambda f: unknown_floor_version(f, "1.0.0-B3"), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-b6"), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-b4"), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-b3"), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-b5 "), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-B5"), "floor_version_refused"),
         (lambda f: f["engine"].update(version="0.4.0"), "floor_engine_differs"),
         (other_dataset_version, "floor_dataset_differs"),
         (lambda f: f.update(input="zarr"), "floor_input_differs"),
     ],
-    ids=["version", "b5", "b3 and a space", "upper-case b3", "engine", "dataset", "input"],
+    ids=[
+        "version",
+        "b6",
+        "b4, the floor before this one",
+        "b3",
+        "b5 and a space",
+        "upper-case b5",
+        "engine",
+        "dataset",
+        "input",
+    ],
 )
 def test_a_floor_that_is_not_the_runs_refuses_the_run_and_writes_nothing(
     stored_floor, tmp_path, change, word
@@ -586,31 +598,26 @@ def test_the_command_writes_the_refused_recordings_row(stored_floor, tmp_path):
     assert dataset["extensions"]["nemar"]["floor"]["source"] == "stored"
 
 
-# ---- a line-noise tie -------------------------------------------------------------------------------
+# ---- the dataset's mains ----------------------------------------------------------------------------
 
 
-def test_on_a_tie_of_the_stored_excess_the_floors_own_line_frequency_is_written(both):
-    """The stored excess is rounded, so 50 and 60 Hz can tie where the floor's unrounded values did
-    not: the replayed result names the floor's row's frequency, and every writer reads it."""
+def test_the_replayed_result_names_the_mains_the_stored_floor_decided_with(both, stored_floor):
+    """The mains is read from the stored floor's filters, never decided again: the replayed result,
+    the row and what a quality plugin is handed name the same frequency."""
     _, (fit, _), _, _ = both
-    tied = dataclasses.replace(
-        fit.floor_result,
-        line_before={50: 3.0, 60: 3.0},
-        line_after={50: 1.0, 60: 2.0},
-        line_hz=None,
-    )
-    assert floor_outputs.line_frequency(tied) == 50  # unnamed, a tie goes to 50
-    named = dataclasses.replace(tied, line_hz=60)
-    assert floor_outputs.line_frequency(named) == 60
-    assert floor_outputs.metric_values(named)["lineNoiseAfterDb"] == 2.0
-    decomposition = dataclasses.replace(fit, floor_result=named)
-    assert outputs.plugin_inputs(decomposition, make_host())["nemar-floor"] == {"line_hz": 60}
-
-
-def test_the_replayed_result_names_the_floors_row_frequency(both, stored_floor):
-    _, (fit, _), _, _ = both
-    assert fit.floor_result.line_hz == stored_floor[1]["recordings"][0]["row"]["line_hz"]
+    row = stored_floor[1]["recordings"][0]["row"]
+    line = stored_floor[1]["recordings"][0]["filters"]["lineNoise"]
+    assert floor_outputs.line_frequency(fit.floor_result) == row["line_hz"] == line["mainsHz"] == 60
+    assert fit.floor_result.line["mainsBasis"] == line["mainsBasis"] == "declared"
+    assert outputs.plugin_inputs(fit, make_host())["nemar-floor"] == {"line_hz": 60}
     assert floor_steps.RECIPE_VERSION in steps.FLOOR_VERSIONS_ACCEPTED
+
+
+def test_only_the_floors_current_version_is_replayed():
+    """1.0.0-b5 changed the floor's decisions (the line-noise step, the flat-line rule, the window
+    step's call), so nothing of an earlier floor is reused: the accepted set is that one version."""
+    assert frozenset({floor_steps.RECIPE_VERSION}) == steps.FLOOR_VERSIONS_ACCEPTED
+    assert frozenset({"1.0.0-b5"}) == steps.FLOOR_VERSIONS_ACCEPTED
 
 
 # ---- the stored floor is shared, never copied per recording -----------------------------------------
@@ -651,77 +658,3 @@ def test_a_large_file_is_looked_up_once_per_recording(stored_floor, tmp_path):
     assert command.frozen({"floor_decisions": stored})["floor_decisions"] is stored
     assert len(stored.by_path) == 2000
     assert floor_source.document_for(stored, "r1999.edf")["recording"]["path"] == "r1999.edf"
-
-
-# ---- a floor stored at 1.0.0-b3 --------------------------------------------------------------------
-
-B3 = "1.0.0-b3"
-
-
-@pytest.fixture(scope="module")
-def stored_b3_floor(tmp_path_factory):
-    """The floor's product of the tiny recording as nemar-floor 1.0.0-b3 wrote it: the floor's own code
-    run under that version (between 1.0.0-b3 and 1.0.0-b4 only the Zarr dataset record's input block
-    changed, so on a dataset directory the floor at 1.0.0-b3 is this code named 1.0.0-b3), its product
-    written and its dataset decisions file built as the command builds it."""
-    root = tmp_path_factory.mktemp("floor-b3")
-    (recording,) = io.discover(DATASET)
-    context = make_context()
-    info = dataclasses.replace(
-        floor_outputs.INFO,
-        version=B3,
-        recording_description=floor_outputs.INFO.recording_description.replace(
-            floor_steps.RECIPE_VERSION, B3
-        ),
-        dataset_description=floor_outputs.INFO.dataset_description.replace(
-            floor_steps.RECIPE_VERSION, B3
-        ),
-    )
-    directory = root / "product"
-    with determinism.pinned_threads():
-        loaded = cut_fixture()
-        inputs = loaded.inputs
-        result = floor_process(loaded, recipe_version=B3)
-        product = floor_outputs.write_product(
-            recording, context, directory, result, inputs, info=info
-        )
-    found = decisions.for_dataset(
-        directory,
-        "nemarfloor",
-        [product.row],
-        recipe={"id": floor_steps.RECIPE_ID, "version": B3},
-        dataset={"id": DATASET_ID, "version": DATASET_VERSION, "source_commit": SOURCE_COMMIT},
-        engine=context.engine,
-        input_kind="bids",
-        table=TABLE,
-        image_digest=FLOOR_IMAGE,
-    )
-    return floor_file(found, root / "desc-nemarfloor_decisions.json"), found
-
-
-def test_a_floor_stored_at_b3_is_admitted_and_replayed_to_the_same_decomposition(
-    stored_b3_floor, both, tmp_path
-):
-    """nemar-ica 1.0.0-b4 replays a floor stored at 1.0.0-b3: the run is admitted, the replay holds
-    every step and the b3 plan hash, the decomposition is the in-job one, and the record names the
-    floor it came from, b3, with that floor's own plan hash."""
-    path, found = stored_b3_floor
-    assert found["recipe"] == {"id": "nemar-floor", "version": B3}
-    (document,) = found["recordings"]
-    assert document["recipe"]["version"] == B3
-    stored = floor_source.read(str(path))
-    identity = Identity(DATASET_ID, DATASET_VERSION, SOURCE_COMMIT, None, "b3-floor")
-    assert floor_source.admit(stored, identity, "bids") is stored
-    fit, written = ica_run(tmp_path / "product", stored)
-    (job, _), _, _, _ = both
-    for name in ("data", "icaweights", "icasphere", "icawinv"):
-        assert np.asarray(fit.eeg[name]).tobytes() == np.asarray(job.eeg[name]).tobytes(), name
-    assert fit.floor_result.plan.hash() == job.floor_result.plan.hash()
-    # the floor's part of the plan named as the floor it came from: b3's own plan hash, which is not
-    # the hash of the same plan named b4
-    assert fit.floor_plan_hash == document["plan_hash"]
-    assert fit.floor_plan_hash != job.floor_plan_hash
-    lineage = written.record["extensions"]["nemar"]["ica"]["floor"]
-    assert lineage["source"] == "stored"
-    assert lineage["recipe"] == {"id": "nemar-floor", "version": B3}
-    assert lineage["plan_hash"] == document["plan_hash"]

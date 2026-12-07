@@ -8,7 +8,11 @@ channels it found are already removed from its working copy;
 ``clean_asr`` with its state kept and the owner's cutoff of 30, the share of samples it repairs
 measured (``asrBurstFraction``; nothing is cut); ``pop_reref`` to the average;
 ``pop_runica`` with the engine asked for and AMICA's convergence stops (its sample rejection's
-schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy; ``pop_iclabel``.
+schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy, its components then
+scaled to mixing columns of root mean square 1 by eegprep's ``scale_ica_to_rms_microvolt``
+(``scale_components``, EEGLAB's default; a fit eegprep left unscaled ends ``rms_scale_not_applied``,
+one it scaled whose columns still miss 1 ``rms_scale_inexact``);
+``pop_iclabel``.
 The chain is the same on both inputs, and the record states what the fit
 was given (``decomposition_input``: the steps that shaped it, the channels, the unit and the
 reference, and on the Zarr serving copy the store it was read from). A step that raises ends the
@@ -63,7 +67,7 @@ from nemar_process.common.io import Loaded
 from nemar_process.common.params import signature_defaults
 from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor import pipeline as floor
-from nemar_process.nemar_floor import steps as floor_steps
+from nemar_process.nemar_floor.mains import Mains
 from nemar_process.nemar_ica import engines, floor_source, steps, tally
 from nemar_process.nemar_ica.options import Settings
 
@@ -154,27 +158,33 @@ def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, An
     }
 
 
-def line_noise_warning(
-    sufficiency: Mapping[str, Any], result: floor.FloorResult
-) -> dict[str, Any] | None:
-    """The warning ``line_noise_beyond_floor`` when the floor left the recording's line in for a reason
-    of ``steps.LINE_NOISE_BEYOND_FLOOR_SKIPS`` (Zapline-plus does not run under 8 s), read from what the
-    gate was judged on (``eligibility``'s ``line_noise_skipped``, the floor plan's skip), with the line
-    noise the floor measured and left: the excess at 50 and 60 Hz in dB (the floor's
-    ``line_noise_measure``, unchanged after a skipped step) and the line frequency it names. None
-    otherwise."""
-    skipped = sufficiency.get("line_noise_skipped")
-    if skipped not in steps.LINE_NOISE_BEYOND_FLOOR_SKIPS:
+def line_noise_warning(result: floor.FloorResult) -> dict[str, Any] | None:
+    """What the record warns of, from the status word of the floor's line-noise step: the warning
+    ``line_noise_beyond_floor`` under a status of ``steps.LINE_NOISE_BEYOND_FLOOR_STATUSES`` (line noise
+    may be left in the recording), the warning ``source_notched`` when the source filtered the mains
+    out, None otherwise (``cleaned``, ``no_line``, ``frequency_not_measurable``). The warning carries
+    the status, the dataset's mains and its basis, and the line noise the floor measured after its
+    step: the excess at 50 and 60 Hz in dB (the floor's ``line_noise_measure``) and, where the floor
+    examined the spectrum, the peak and the dip at the mains."""
+    line = result.line
+    status = line["status"]
+    if status in steps.LINE_NOISE_BEYOND_FLOOR_STATUSES:
+        word = steps.LINE_NOISE_BEYOND_FLOOR
+    elif status == steps.SOURCE_NOTCHED:
+        word = steps.SOURCE_NOTCHED
+    else:
         return None
     return {
-        "warning": steps.LINE_NOISE_BEYOND_FLOOR,
-        "floor_skip": skipped,
-        "zapline_min_duration_s": floor_steps.ZAPLINE_MIN_DURATION_S,
+        "warning": word,
+        "floor_status": status,
         "line_hz": floor_outputs.line_frequency(result),
+        "line_basis": line["mainsBasis"],
         "residual_excess_db": {
             str(f): None if v is None else rounded(v, 3)
             for f, v in sorted(result.line_after.items())
         },
+        "peak_db": line["peakDbAfter"],
+        "dip_db": line["dipDbAfter"],
     }
 
 
@@ -383,7 +393,7 @@ def decomposition_input(
 
     ``preprocessing`` names, in the order they ran, the steps of the plan that changed the data the fit
     received (the functions of ``steps.PREPROCESSING_FUNCTIONS``: channel selection and removal, the
-    drift filter, Zapline-plus when it cleaned a noise frequency, ASR, the average reference); their
+    drift filter, Zapline-plus when the floor kept a round of it, ASR, the average reference); their
     parameters are those steps'. ``channels`` are the decomposition's channels, the columns of its unmixing, in the order
     of the recording (on the serving copy, store row order).
 
@@ -395,8 +405,9 @@ def decomposition_input(
     """
     shaped = []
     for step in plan.steps:
-        # Zapline-plus that found no noise frequency ran and left the samples as they were
-        unchanged = step.step_id == "line_noise" and not step.quality.get("noiseFrequenciesHz")
+        # a line-noise step that kept no round (no line, a source notch, a round undone) ran and
+        # left the samples as they were
+        unchanged = step.step_id == "line_noise" and not step.quality.get("roundsKept")
         if step.function in steps.PREPROCESSING_FUNCTIONS and not unchanged:
             shaped.append({"step": step.step_id, "function": step.function})
     typed = channel_types(result)
@@ -488,9 +499,9 @@ def position_facts(loaded: Loaded) -> dict[str, Any]:
 
 def good_sample_mask(result: floor.FloorResult, bursts: dict[str, Any]) -> np.ndarray:
     """The samples the floor read that no row of ``_badsegments.tsv`` covers (True is good): outside
-    the floor's bad windows (its sample mask; every sample when the window step was skipped) and
-    outside the spans ASR repaired (``bursts["spans"]``, ``[start, stop)``, the table's ``burst``
-    rows)."""
+    the floor's bad windows (its sample mask; every sample when the window step was skipped), outside
+    the stretches the floor found flat in every channel and outside the spans ASR repaired
+    (``bursts["spans"]``, ``[start, stop)``, the table's ``burst`` rows)."""
     count = int(result.work["pnts"])
     if result.sample_mask is None:
         good = np.ones(count, dtype=bool)
@@ -498,7 +509,7 @@ def good_sample_mask(result: floor.FloorResult, bursts: dict[str, Any]) -> np.nd
         good = np.array(result.sample_mask, dtype=bool)
     if good.shape != (count,):
         raise RecordingError(INTERNAL_ERROR, "iclabel", "sample_mask_inconsistent")
-    for start, stop in bursts["spans"]:
+    for start, stop in (*result.flat_stretches, *bursts["spans"]):
         good[int(start) : int(stop)] = False
     return good
 
@@ -659,6 +670,61 @@ def decompose(
     return fitted, fit, refit, call
 
 
+def component_scale() -> dict[str, Any]:
+    """What the plan's ``ica`` step and ``_ica.json`` state of the components' scale (``scale_components``):
+    the function's qualified name and the root mean square each mixing column is scaled to."""
+    return {"function": steps.RMS_SCALE_FUNCTION, "target_rms": steps.RMS_SCALE_TARGET}
+
+
+# The mark eegprep's ``scale_ica_to_rms_microvolt`` leaves in ``EEG["etc"]`` when, and only when, it
+# scales a fit (its copies of the weights and the sphere before the scaling).
+RMS_SCALE_MARKS = ("icaweights_beforerms", "icasphere_beforerms")
+
+
+def check_rms_scale(eeg: dict[str, Any], applied: bool) -> None:
+    """The fit eegprep's scaling returned, held to it; the recording fails (``internal_error`` at
+    ``ica``) otherwise, and ICLabel never classifies at another scale.
+
+    ``applied`` is eegprep's own word on whether it scaled (``scale_components`` reads its mark), never
+    inferred from the size of a miss. Not applied: ``rms_scale_not_applied`` (eegprep's
+    ``option_scaleicarms`` off, or a fit it returns as given). Applied, and a column of ``icawinv``
+    misses a root mean square of ``steps.RMS_SCALE_TARGET`` by more than ``steps.RMS_SCALE_TOLERANCE``:
+    ``rms_scale_inexact`` (eegprep recomputes the mixing as the pseudo-inverse of the scaled unmixing,
+    so an unmixing too badly conditioned for it, or an engine's mixing that is not that
+    pseudo-inverse, leaves the scale off)."""
+    if not applied:
+        raise RecordingError(INTERNAL_ERROR, "ica", steps.RMS_SCALE_NOT_APPLIED)
+    mixing = np.atleast_2d(np.asarray(eeg.get("icawinv", []), dtype=np.float64))
+    rms = np.sqrt(np.mean(mixing**2, axis=0)) if mixing.size else np.empty(0)
+    if rms.size == 0 or not np.all(
+        np.abs(rms - steps.RMS_SCALE_TARGET) <= steps.RMS_SCALE_TOLERANCE
+    ):
+        raise RecordingError(INTERNAL_ERROR, "ica", steps.RMS_SCALE_INEXACT)
+
+
+def scale_components(eeg: dict[str, Any]) -> dict[str, Any]:
+    """The fit with each component scaled so its mixing column has a root mean square of 1, by
+    eegprep's own ``scale_ica_to_rms_microvolt`` (``steps.RMS_SCALE_FUNCTION``), as EEGLAB's
+    ``eeg_checkset`` does by default: each activation times a positive gain, its mixing column divided
+    by it. It scales ``eeg`` in place and returns it. The decomposition, the back-projection, each
+    component's variance and the sphere are unchanged, up to floating-point rounding; the weights, the
+    mixing and the unmixing are the scaled ones.
+
+    Whether eegprep scaled is read from eegprep itself: the function writes ``RMS_SCALE_MARKS`` into
+    ``etc`` only when it scales, so any earlier mark is cleared before the call and its presence after
+    it is the answer; then the result is checked (``check_rms_scale``), never assumed."""
+    from eegprep.functions.popfunc._ica_utils import scale_ica_to_rms_microvolt
+
+    etc = eeg.get("etc")
+    if isinstance(etc, dict):
+        for mark in RMS_SCALE_MARKS:
+            etc.pop(mark, None)
+    scaled = scale_ica_to_rms_microvolt(eeg)
+    etc = scaled.get("etc")
+    check_rms_scale(scaled, isinstance(etc, dict) and RMS_SCALE_MARKS[0] in etc)
+    return scaled
+
+
 def component_variance(eeg: dict[str, Any], rank: int) -> list[float]:
     """The percent of the data's variance each component accounts for on its own, by eegprep's
     ``eeg_pvaf``, to four decimals."""
@@ -693,13 +759,15 @@ def process(
     path: str | None = None,
     *,
     floor_document: Mapping[str, Any] | None = None,
+    mains: Mains | None = None,
 ) -> Decomposition:
     """Run the recipe on a loaded recording. Consumes ``loaded.eeg``; ``loaded.serving`` names the
     store of a recording of the serving copy (``decomposition_input``).
 
     ``floor_document`` is the recording's document of the stored floor's decisions
     (``floor_source.document_for``): the floor is then replayed from it (``floor_source.replayed``),
-    and without one it runs here (``nemar_floor.pipeline.process``), with the floor's own values
+    and without one it runs here (``nemar_floor.pipeline.process``, with the dataset's ``mains`` as the
+    run decided it; a recording outside a run is its own dataset), with the floor's own values
     either way, under this recipe's name. ``floor_plan_hash`` is the floor's part of the plan hashed
     as ``nemar-floor`` at the version of the floor it came from (the stored floor's own, one of
     ``steps.FLOOR_VERSIONS_ACCEPTED``, or ``steps.FLOOR_VERSION`` in the job): that floor's own plan
@@ -719,7 +787,7 @@ def process(
     sidecar = views.sidecar_fields(etc.get("BIDS") if isinstance(etc, dict) else None)
     if floor_document is None:
         result = floor.process(
-            loaded, recipe_id=steps.RECIPE_ID, recipe_version=steps.RECIPE_VERSION
+            loaded, mains, recipe_id=steps.RECIPE_ID, recipe_version=steps.RECIPE_VERSION
         )
     else:
         result = floor_source.replayed(loaded, floor_document)
@@ -801,6 +869,9 @@ def process(
         if path is not None:
             resolution = tally.before_fit(path, resolution)
         eeg, fit, resolution, call = decompose(eeg, settings, resolution, rank, path)
+        # every later step (the checks, the variance, the browser matrix, the plugins, ICLabel) and
+        # every stored matrix sees the components at EEGLAB's default scale
+        eeg = scale_components(eeg)
         check_components(eeg, rank)
         variance = component_variance(eeg, rank)
         plan.add_step(
@@ -808,6 +879,7 @@ def process(
             steps.ICA_FUNCTION,
             {
                 **call,
+                "component_scale": component_scale(),
                 "rules": {
                     "channel_types_sha256": given["channel_types_sha256"],
                     "min_frames_per_squared_rank": steps.MIN_FRAMES_PER_SQUARED_RANK,
@@ -869,5 +941,5 @@ def process(
             good_sample_mask(result, bursts), result.srate_hz, steps.MIDSEGMENT_DURATION_S
         ),
         sufficiency=sufficiency,
-        warnings=[w for w in (line_noise_warning(sufficiency, result),) if w is not None],
+        warnings=[w for w in (line_noise_warning(result),) if w is not None],
     )

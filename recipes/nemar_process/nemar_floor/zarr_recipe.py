@@ -25,7 +25,7 @@ from nemar_process.common.recipe import (
     RecordingProduct,
     RunContext,
 )
-from nemar_process.nemar_floor import outputs, parallel, steps
+from nemar_process.nemar_floor import mains, outputs, parallel, steps
 from nemar_process.nemar_floor import recipe as floor
 from nemar_process.nemar_floor.pipeline import process
 
@@ -102,9 +102,13 @@ def run_recording(
     loaded: Loaded | None = None,
 ) -> RecordingProduct:
     """Read the store whole (unless a loaded recording is handed in, as tests do), process, write."""
+    parallel.fix_malloc_thresholds()
+    parallel.release_memory()
     source: zarr_input.ZarrSource = context.source
     loaded = loaded if loaded is not None else source.load(recording.path)
-    result = process(loaded, recipe_id=INFO.id, recipe_version=INFO.version)
+    result = process(
+        loaded, outputs.mains_of(context), recipe_id=INFO.id, recipe_version=INFO.version
+    )
     return outputs.write_product(
         recording,
         context,
@@ -116,10 +120,68 @@ def run_recording(
     )
 
 
-def dataset_extras(context: RunContext) -> dict[str, Any]:
-    """The dataset record's ``input`` and ``reader``: every store in scope, every byte read."""
+def input_extras(context: RunContext) -> dict[str, Any]:
+    """The dataset record's ``input`` and ``reader``: every store in scope, every byte read (the
+    survey's among them)."""
     source: zarr_input.ZarrSource = context.source
     return source.dataset_extras()
+
+
+def dataset_extras(context: RunContext) -> dict[str, Any]:
+    """What the floor's dataset record adds: its input (``input_extras``) and the dataset's mains
+    block."""
+    return {**input_extras(context), **floor.mains_block(context)}
+
+
+def survey_stores(context: RunContext) -> dict[str, Any]:
+    """``Recipe.prepare`` on the serving copy: the mains block of the dataset from every EEG store of
+    its index, whichever the run was restricted to (``mains.survey``), each with the stimulation
+    frequencies its entry declares (the keys of ``trial_types`` that read as numbers,
+    ``mains.stimulation_frequencies``).
+
+    The stores are read through a source of the survey's own, built from the run's verified index
+    (``ZarrSource.adopt``), so that the run's account of the stores in its scope (what was read in
+    full, with which digest or which failure) holds only what the run's own recordings read; the
+    bytes, requests and hosts of the survey are added to the run's counts, so the dataset record
+    states every byte read.
+    """
+    source: zarr_input.ZarrSource = context.source
+    own = zarr_input.ZarrSource.adopt(source.handoff(), 1)
+    declared = {
+        entry.get("path"): mains.stimulation_frequencies(entry.get("trial_types"))
+        for entry in source.document.get("stores", [])
+        if isinstance(entry, dict)
+    }
+    mark = own.mark()
+    readers = [
+        (lambda path=store.path, own=own: own.load(path), declared.get(store.path, ()))
+        for store in own.eeg_stores()
+        if own.producible(store.path)
+    ]
+    try:
+        block = mains.survey(readers)
+    finally:
+        read = own.report("", mark)
+        source.take(
+            {
+                **read,
+                "store_bytes": None,
+                "store_hosts": None,
+                "content": None,
+                "failure": None,
+                "reader_locations": (False, None),
+            }
+        )
+    del readers, own
+    parallel.release_memory()  # before the first recording or the workers start
+    return {outputs.MAINS_KEY: block}
+
+
+def prepare_stores(context: RunContext) -> dict[str, Any]:
+    """``Recipe.prepare`` on the serving copy: glibc's thresholds fixed
+    (``parallel.fix_malloc_thresholds``), then ``survey_stores``."""
+    parallel.fix_malloc_thresholds()
+    return survey_stores(context)
 
 
 ZARR_RECIPE = Recipe(
@@ -134,6 +196,8 @@ ZARR_RECIPE = Recipe(
     checkpoints=steps.CHECKPOINTS,
     dataset_documents=(floor.DECISIONS,),
     width=parallel.width,
+    prepare=prepare_stores,
+    table_extras=floor.line_steps,
 )
 """The floor on the Zarr input: every EEG store of a dataset's serving copy (EEG resampled to 250 Hz,
 16 bit), not the archived recordings, and the records say so. Nothing is downloaded to disk."""

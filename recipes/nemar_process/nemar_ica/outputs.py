@@ -244,6 +244,9 @@ def facts(
         # the binary reads the 32-bit data file eegprep writes for it, so it sees the data rounded
         # to float32 (about 1e-7 relative); the weights it gives back are float64
         "engine_input_dtype": "float32" if settings.native else "float64",
+        # each component scaled so its mixing column has a root mean square of 1 after the fit
+        # (``pipeline.scale_components``): the stored matrices are the scaled ones
+        "component_scale": pipeline.component_scale(),
         **{
             key: account[key]
             for key in (
@@ -1242,7 +1245,16 @@ def produce(
     document = None if stored is None else floor_source.document_for(stored, recording.path)
     resolution = tally.begin(device.resolve("cpu" if settings.native else settings.device))
     inputs = loaded.inputs
-    fit = pipeline.process(loaded, settings, resolution, recording.path, floor_document=document)
+    fit = pipeline.process(
+        loaded,
+        settings,
+        resolution,
+        recording.path,
+        floor_document=document,
+        # the dataset's mains as the run decided it, for a floor run in the job; a replayed floor
+        # reads its own from the stored decisions
+        mains=None if document is not None else floor_outputs.mains_of(context),
+    )
     product = write_product(
         recording,
         context,

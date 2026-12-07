@@ -66,7 +66,11 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
     "eegprep.pop_loadset": {"dtype": "str", "loadmode": "str", "memmap": "any"},
     "eegprep_lean.load_recording": {"group": "any", "max_bytes": "int"},
     "eegprep.pop_select": {"channel_types": "strs"},
-    "eegprep.clean_flatlines": {"max_flatline_duration": "float", "max_allowed_jitter": "float"},
+    "eegprep.clean_flatlines": {
+        "max_flatline_duration": "float",
+        "max_allowed_jitter": "float",
+        "rules": {"flat_all_min_s": "float"},
+    },
     "eegprep.clean_drifts": {"transition": "floats", "attenuation": "float", "method": "str"},
     "eegprep.functions.sigprocfunc.spectopo.compute_spectra": {
         "frequencies_hz": "ints",
@@ -79,8 +83,9 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "neighbor_bin_offsets": "ints",
         "statistic": "str",
     },
-    # The line-noise step (nemar-floor 1.0.0-b3): Zapline-plus's options under their MATLAB names, how
-    # the fitted filters are applied and stored, and the rule that gates the step.
+    # The line-noise step (nemar-floor 1.0.0-b5): Zapline-plus's options under their MATLAB names, how
+    # the fitted filters are applied and stored, and the rules that gate the step, choose its
+    # frequency and its chunks, and keep or undo a round.
     "eegprep.zapline_plus": {
         "noisefreqs": "any",
         "fixedNremove": "int",
@@ -109,7 +114,20 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "extra_pass_db": "float",
         "apply": "str",
         "projector_encoding": "str",
-        "rules": {"min_duration_s": "float"},
+        "rules": {
+            "min_duration_s": "float",
+            "components_cap_divisor": "int",
+            "line_present_db": "float",
+            "source_notched_db": "float",
+            "round_gain_db": "float",
+            "second_round_db": "float",
+            "max_rounds": "int",
+            "engine_peak_tolerance_hz": "float",
+            "chunks": "str",
+            "statistics": "any",
+            "collateral": "any",
+            "mains": "any",
+        },
     },
     "eegprep.clean_channels": {
         "corr_threshold": "float",
@@ -131,7 +149,8 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
     },
     "eegprep.clean_windows": {
         "max_bad_channels": "float",
-        "zthresholds": "floats",
+        # a bound that is infinite (none on that side) is stated as null: JSON holds no infinity
+        "zthresholds": "any",
         "window_len": "float",
         "window_overlap": "float",
         "max_dropout_fraction": "float",
@@ -178,6 +197,10 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         # rows, as their digest (``decomposition_input.channel_types``); and the least frames per squared
         # rank a recording must have to be decomposed (``eligibility``)
         "rules": {"channel_types_sha256": "str", "min_frames_per_squared_rank": "float"},
+        # the components' scale after the fit, not an argument of the fit: the function that scaled
+        # each mixing column and the root mean square it scaled it to (nemar-ica's
+        # ``pipeline.component_scale``)
+        "component_scale": {"function": "str", "target_rms": "float"},
         # AMICA's sample rejection: pAMICA's names (`maxrej`) or the binary's (`numrej`)
         "do_reject": "bool",
         "rejsig": "float",

@@ -428,6 +428,8 @@ def _do_work(
                 terminator,
                 log,
                 oom_check=oom_check,
+                # an engine's word on the kill is sometimes lost; the kernel's count is the second
+                kernel_kills=None if oom_check is None else run.KernelOomKills(),
                 environment=environment,
                 secrets=_secrets(job, env, state),
             )

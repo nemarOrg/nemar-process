@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 RECIPE_ID = "nemar-ica"
-RECIPE_VERSION = "1.0.0-b4"
+RECIPE_VERSION = "1.0.0-b5"
 
 # The floor nemar-ica starts from: ``nemar-floor`` with the floor's own values, either run in the job (at
 # ``FLOOR_VERSION``, the floor's current version) or replayed from a stored floor's decisions
@@ -28,13 +28,14 @@ RECIPE_VERSION = "1.0.0-b4"
 # floor's part of the plan hashed under the floor's name and the version of the floor it came from (the
 # stored floor's, or ``FLOOR_VERSION`` in the job), which is that floor's own plan hash.
 FLOOR_RECIPE_ID = "nemar-floor"
-FLOOR_VERSION = "1.0.0-b4"
+FLOOR_VERSION = "1.0.0-b5"
 # The stored floor versions nemar-ica replays, written out (an exact set, never a pattern): versions whose
-# steps, decisions, plan and decisions file are the same. 1.0.0-b4 changed only the Zarr dataset record's
-# input block (the input digest of version 3, nemarOrg/nemar-process#162), so the floor products stored
-# at 1.0.0-b3 stay usable. A floor version that changes a decision is added here only if nemar-ica's
-# version moves with it; ``tests/recipes/test_nemar_ica.py`` holds the set to contain ``FLOOR_VERSION``.
-FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b3", "1.0.0-b4"})
+# steps, decisions, plan and decisions file are the same. 1.0.0-b5 changed the floor's line-noise step,
+# its flatline step, its window step's call and what its files state, so nothing of 1.0.0-b3 or
+# 1.0.0-b4 is replayed: a stored floor of either is refused (``floor_version_refused``). A floor version
+# that changes a decision is added here only if nemar-ica's version moves with it;
+# ``tests/recipes/test_nemar_ica.py`` holds the set to contain ``FLOOR_VERSION``.
+FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b5"})
 
 STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 
@@ -162,14 +163,39 @@ MIN_RANK = 2
 # recording is skipped (`ica_ineligible`, `insufficient_data`), and its frames, rank and ratio are
 # written in its row; such recordings are to be pooled across a dataset later, by a design of its own.
 MIN_FRAMES_PER_SQUARED_RANK = 20.0
-# The floor's reasons for skipping its line-noise step that leave line noise in the recording, beyond
-# what the floor can clean (Zapline-plus does not run under 8 s): the owner's ruling of 2026-12-02 makes
-# this a warning, not a gate. Such a recording is decomposed when the gate lets it through (rank and K),
-# on the floor's data as it is (Zapline-plus did not run on it, and no notch filter is ever applied), and
+# The status words of the floor's line-noise step (the floor's ``line_step``) under which line noise may
+# be left in the recording, beyond what the floor cleaned: a round was kept and the line still stands
+# (`reduced`), the round did not help and was undone (`not_reduced`), or the step did not run
+# (`too_short`: Zapline-plus does not run under 8 s; `too_few_channels`; `mains_undetermined`). The
+# owner's ruling of 2026-12-02 makes this a warning, not a gate. Such a recording is decomposed when the
+# gate lets it through (rank and K), on the floor's data as it is (no notch filter is ever applied), and
 # its record carries the warning `line_noise_beyond_floor` (``pipeline.line_noise_warning``).
-LINE_NOISE_BEYOND_FLOOR_SKIPS = ("too_short",)
+LINE_NOISE_BEYOND_FLOOR_STATUSES = (
+    "reduced",
+    "not_reduced",
+    "too_short",
+    "too_few_channels",
+    "mains_undetermined",
+)
 LINE_NOISE_BEYOND_FLOOR = "line_noise_beyond_floor"
+# A recording whose source filtered the mains out (the floor's `source_notched`) is decomposed as it is,
+# labeled with the warning `source_notched` (the owner's ruling of 2026-12-05). The floor's `cleaned`,
+# `no_line` and `frequency_not_measurable` warn of nothing.
+SOURCE_NOTCHED = "source_notched"
 DEFAULT_MAX_ITER = 4000
+# The components' scale: right after the fit, on both engines and on a fit moved to the CPU alike, each
+# component is scaled so that its mixing column (of `icawinv`) has a root mean square of 1, by eegprep's
+# own function, the rule EEGLAB's `eeg_checkset` applies by default (`option_scaleicarms`); ICLabel's
+# spectral feature is not scale invariant, so its classes follow the scale (docs/recipes.md). The four
+# stored matrices are the scaled ones and the sphere is unchanged. Two failures end the recording at
+# `ica` with `internal_error`, both decided after the call: RMS_SCALE_NOT_APPLIED when eegprep did not
+# scale (its option off, or a fit it returns as given: it leaves no mark in `etc`), RMS_SCALE_INEXACT
+# when it scaled and a column still misses the target by more than RMS_SCALE_TOLERANCE.
+RMS_SCALE_FUNCTION = "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt"
+RMS_SCALE_TARGET = 1.0
+RMS_SCALE_TOLERANCE = 1e-9
+RMS_SCALE_NOT_APPLIED = "rms_scale_not_applied"
+RMS_SCALE_INEXACT = "rms_scale_inexact"
 
 ICLABEL_FUNCTION = "eegprep.pop_iclabel"
 ICLABEL_VERSION = "default"

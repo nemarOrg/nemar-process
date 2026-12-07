@@ -571,7 +571,11 @@ def test_an_index_that_declares_a_huge_store_still_counts_it_as_too_large(
     )
     assert code == 4
     assert json.loads(stdout.strip().splitlines()[-1])["too_large"] == 1
-    assert documents.urls == [z.INDEX_URL]  # no signal was requested
+    # no signal of the huge store was requested, by the run or by the survey for the dataset's mains
+    # (which asks for the other stores of the index, none of which this stand-in serves)
+    huge = z.HUGE.rsplit(".", 1)[0] + ".zarr"
+    assert documents.urls[0] == z.INDEX_URL
+    assert not [url for url in documents.urls if huge in url]
 
 
 # ---- --zarr-base -------------------------------------------------------------------------------

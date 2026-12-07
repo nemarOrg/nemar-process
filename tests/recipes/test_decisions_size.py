@@ -16,7 +16,7 @@ step and once in the QC amplitudes) with Zapline-plus filters of ``n`` chunks of
 
 the last term being one chunk's two factors as base64 (``16 * C * k`` bytes of float64), from above
 and, within ``SLACK``, from below, so a change that grows or shrinks the document moves this test and
-the paragraph with it. ``BASE`` holds the fixture's 40 bad windows; each further window adds two sample
+the paragraph with it. ``BASE`` holds the fixture's 36 bad windows; each further window adds two sample
 indices (about ``2 * d + 4`` bytes at ``d`` digits).
 """
 
@@ -37,7 +37,7 @@ from test_record_size import widened, with_filters, write
 
 ROOT = Path(__file__).resolve().parents[2]
 CAP = 256 * 1024 * 1024
-BASE = 9_600
+BASE = 10_800
 PER_CHANNEL = 212
 PER_CHUNK = 180
 SLACK = 0.97
@@ -149,10 +149,10 @@ def test_the_dataset_file_is_its_documents_and_a_short_header(fixture_result, tm
 @pytest.mark.parametrize(
     ("n_channels", "ks", "recordings"),
     [
-        pytest.param(22, [4, 2, 4, 4], 12_445, id="the fixture's envelope"),
-        pytest.param(64, [4] * 30, 1_394, id="64 channels, an hour"),
-        pytest.param(128, [4] * 30, 725, id="128 channels, an hour"),
-        pytest.param(256, [4] * 30, 370, id="256 channels, an hour"),
+        pytest.param(22, [4, 2, 4, 4], 11_789, id="the fixture's envelope"),
+        pytest.param(64, [4] * 30, 1_385, id="64 channels, an hour"),
+        pytest.param(128, [4] * 30, 723, id="128 channels, an hour"),
+        pytest.param(256, [4] * 30, 369, id="256 channels, an hour"),
     ],
 )
 def test_the_recordings_at_the_cap_are_the_ones_the_docs_state(n_channels, ks, recordings):

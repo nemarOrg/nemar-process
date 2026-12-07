@@ -141,6 +141,7 @@ from nemar_process.common.recipe import (
     STEP_RE,
     Identity,
     Option,
+    PrepareRefused,
     Recipe,
     RunContext,
     RunRefused,
@@ -550,7 +551,7 @@ def finalize(
             out / naming.dataset_path(label, zarr_input.STORES_SUFFIX, "json"),
             context.source.stores_text(),
         )
-    extras = recipe.dataset_extras(context)
+    extras = {**recipe.dataset_extras(context), **recipe.table_extras(rows)}
     written = write_dataset_documents(recipe, out, rows, context, table_info)
     if written:
         extras = {**extras, "dataset_files": written}
@@ -967,6 +968,18 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
                 with table.TableWriter(table_path, recipe.columns) as writer:
                     if tracker is not None:
                         tracker.discovered(len(items))  # every item gets exactly one row
+                    # what the recipe decides from the whole dataset before any recording
+                    # (``Recipe.prepare``: the floor's survey of every recording for the dataset's
+                    # mains), after the progress file exists, so the run is not silent meanwhile;
+                    # every recording gets it. A refusal ends the run with no table and no record
+                    try:
+                        context = replace(context, prepared=frozen(recipe.prepare(context)))
+                    except (PrepareRefused, OSError) as error:
+                        writer.close()
+                        table_path.unlink(missing_ok=True)
+                        word = getattr(error, "word", type(error).__name__)
+                        print("prepare_refused: {}".format(word), file=sys.stderr)
+                        return EXIT_DATASET_UNREADABLE
                     if width > 1:
                         try:
                             run_at_once(
@@ -1097,6 +1110,7 @@ class WorkerSetup:
     parent: int
     width: int
     source: zarr_input.Handoff | None = None
+    prepared: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1153,6 +1167,7 @@ def worker_main(task_fd: str, result_fd: str) -> None:
                 sj.validator(),
                 frozen(options),
                 source=source,
+                prepared=frozen(setup.prepared),
             )
             results.send(("ready",))
             while True:
@@ -1396,6 +1411,7 @@ def run_at_once(
         parent=os.getpid(),
         width=width,
         source=None if source is None else source.handoff(),
+        prepared=copy.deepcopy(dict(context.prepared)),
     )
     (out / PARTIAL).mkdir(parents=True, exist_ok=True)
     workers = Workers(setup, min(width, runnable))
