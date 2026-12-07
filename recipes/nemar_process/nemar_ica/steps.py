@@ -183,6 +183,17 @@ LINE_NOISE_BEYOND_FLOOR = "line_noise_beyond_floor"
 # `no_line` and `frequency_not_measurable` warn of nothing.
 SOURCE_NOTCHED = "source_notched"
 DEFAULT_MAX_ITER = 4000
+# The components' scale: right after the fit, on both engines and on a fit moved to the CPU alike, each
+# component is scaled so that its mixing column (of `icawinv`) has a root mean square of 1, by eegprep's
+# own function, the rule EEGLAB's `eeg_checkset` applies by default (`option_scaleicarms`); ICLabel's
+# spectral feature is not scale invariant, so its classes follow the scale (docs/recipes.md). The four
+# stored matrices are the scaled ones and the sphere is unchanged. A fit whose columns are not at the
+# target within RMS_SCALE_TOLERANCE afterwards (the function returns the EEG unchanged when eegprep's
+# option is off) ends the recording at `ica` with `internal_error` and RMS_SCALE_NOT_APPLIED.
+RMS_SCALE_FUNCTION = "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt"
+RMS_SCALE_TARGET = 1.0
+RMS_SCALE_TOLERANCE = 1e-9
+RMS_SCALE_NOT_APPLIED = "rms_scale_not_applied"
 
 ICLABEL_FUNCTION = "eegprep.pop_iclabel"
 ICLABEL_VERSION = "default"
