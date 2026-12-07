@@ -158,22 +158,35 @@ def test_a_file_that_is_not_an_edf_fails_to_load_with_a_word_and_no_message(tmp_
     assert caught.value.detail == "unreadable_header"
 
 
-def test_a_failure_of_the_reader_itself_keeps_only_its_error_class(tmp_path):
-    """A header the check can parse and eegprep's EDF reader refuses (its channels at different
-    rates, which the reader asks to be read another way, naming the file): the failure is the
-    reader's, so the detail is the class of its error and nothing it said."""
-    (tmp_path / "dataset_description.json").write_text(
+def edf_in_tree(root, content: bytes):
+    (root / "dataset_description.json").write_text(
         '{"Name": "t", "BIDSVersion": "1.9.0", "DatasetType": "raw"}', encoding="utf-8"
     )
-    target = tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.edf"
+    target = root / "sub-01" / "eeg" / "sub-01_task-x_eeg.edf"
     target.parent.mkdir(parents=True)
-    target.write_bytes(edf_bytes(3, 4, [10, 20, 5]))
-    (recording,) = io.discover(tmp_path)
+    target.write_bytes(content)
+    (recording,) = io.discover(root)
+    return recording, target
+
+
+def test_a_failure_of_the_reader_itself_keeps_only_its_error_class(tmp_path):
+    """A header the check can parse and eegprep's EDF reader refuses (it announces four records and
+    holds no complete one, which the reader refuses naming the file): the failure is the reader's,
+    so the detail is the class of its error and nothing it said."""
+    recording, target = edf_in_tree(tmp_path, edf_bytes(3, 4, 10, with_data=False))
     with pytest.raises(RecordingError) as caught:
         io.load(recording)
     assert (caught.value.code, caught.value.step) == ("load_failed", "load")
     assert caught.value.detail == "ValueError"
     assert str(target) not in str(caught.value)
+
+
+def test_channels_at_different_rates_load_repeated_up_to_their_common_rate(tmp_path):
+    """eegprep's EDF reader refused channels at different rates until sccn/eegprep#868; since then
+    it repeats each up to their common rate, as BioSig does (docs/upstream.md, the move to #1139)."""
+    recording, _ = edf_in_tree(tmp_path, edf_bytes(3, 4, [10, 20, 5]))
+    loaded = io.load(recording)
+    assert (loaded.eeg["nbchan"], loaded.eeg["pnts"], loaded.eeg["srate"]) == (3, 4 * 20, 20.0)
 
 
 def set_in_tree(root, variables):
