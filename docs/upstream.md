@@ -167,6 +167,40 @@ Together the two moves bring the commits on `develop` between `4df5bbe8` and the
 
 The floor's golden files moved with Zapline-plus (docs/recipes.md), not with this move: before Zapline-plus was put in, the floor's golden decisions, gate I1 and its step and line-noise tests passed at the new commit unchanged.
 
+### The move to #1139 (pAMICA's log-likelihood history, 2026-12-07)
+
+`eeg_pamica` read the fitted model's whole log-likelihood history to compute `iterations`, `best_ll` and `best_iter`, and then dropped it, so a fit that ended at `max_iter` could not say whether it was still improving (sccn/eegprep#1137).
+sccn/eegprep#1139, which closes it, keeps it: `EEG['etc']['pamica']['ll_history']` is the history as float64, one value an iteration, 0-based like `best_iter`, so with the rejection off (as `nemar-ica` runs it) `ll_history[best_iter]` is `best_ll`.
+The images take eegprep from the `develop` merge commit of #1139, `4e98308309cce706970d890834a763eadae7dca1` (`0.5.0+4e98308309cce706970d890834a763eadae7dca1`); eegprep-lean stays at its own pin, `2736f992`, and `uv lock --check` passes with only the eegprep lines moved.
+The `pamica` block is `EEG['etc']['pamica']` copied whole, so the history reaches `_ica.json` and the recording's record with no change of the recipe's code or version (docs/recipes.md, "What a change stands for").
+On the repository's EEG fixture the four matrices, the sphere, `_components.tsv`, `_icclasses.json` and the spectrum are byte-identical at both commits, and `_ica.json` differs only by `pamica.ll_history` and the commit text.
+The history adds about 28 bytes an iteration to `_ica.json` and about 32 to the record (indented JSON), about 0.13 MB at 4000 iterations and 0.26 MB at 8000, well inside the record's limit of 4 MiB; the dataset record, the recordings table and the `dataQuality` document do not carry the `pamica` block.
+
+The move brings the commits on `develop` between `172b4d48` and `4e983083`: 462 commits, every commit and not only merges (`gh api repos/sccn/eegprep/compare/172b4d48...4e983083 --jq .ahead_by`; 60 merges on `develop`'s first-parent line; behind by 0), most of them the graphical interface, readers the recipes do not use, help pages and tests.
+Unchanged at both commits, every module a recipe computes with: the ICLabel and Zapline-plus plugins; `clean_asr`, `clean_windows`, `clean_channels`, `clean_channels_nolocs`, `clean_flatlines`, `clean_drifts`, `asr_state` and `clean_rawdata/private`; `spectopo.py` (`compute_spectra`); `topoplot`; `_ica_utils.py`; `pop_runica`; `eeg_pvaf`; `eeg_mir`; `pop_reref`; `pop_load_frombids.py` and the BIDS modules it imports (`bids`, `coords`, `montage`, `raw`, `sidecar`); `miscfunc/misc.py`; and `packages/eegprep-lean`.
+These changed and reach a recipe:
+
+1. `eeg_pamica`: `ll_history` (#1139), in `nemar-ica` only; nothing else in the module changed.
+2. `EEG_BIDS/edf_bdf.read_edf_bdf` (sccn/eegprep#868 with #1067), which `pop_load_frombids` uses for every EDF and BDF file, in both recipes:
+   with no `Status` channel, a last channel whose label matches `status|trig|event|marker|^sti` and that holds at most 20 values in its first 100 samples and at most 1000 overall becomes events and is removed, as EEGLAB's `biosig2eeglab` does;
+   an `EDF+D` or `BDF+D` file with gaps is joined natively with one boundary event a gap, where it went to MNE through `pop_mneio`;
+   channels at mixed rates are repeated up to their common rate, where the reader raised;
+   a file holding fewer records than announced is read to its last complete record, where it raised, and an announced count of 0 reads every record;
+   the data start at the header-length field;
+   annotations are parsed one record at a time, and BDF `Status` words are decoded from the records already read.
+   The mixed rates and the short files turn recordings that failed to load into processed ones; the event channel drops one channel from the data (a BIDS `channels.tsv` row is matched by label, and a missing one is skipped with a warning).
+   The repository's EEG fixture is none of these: a plain EDF of 22 signals, a 5888-byte header, 47 records of 6 s, its last channel `ECG`.
+3. `eeg_checkset` (called by `pop_load_frombids` and on the Zarr input) fills the `reject` and `stats` defaults, normalizes `session`, `run`, `urchanlocs`, `urevent`, the descriptions and `icachansind`, and matches `nbchan`, `pnts` and `trials` to the data's shape: fields only, no sample.
+4. `pop_loadset` (the `.set` input) and `eeg_emptyset`: an empty history loads as text, and field types follow EEGLAB (through the new helpers `_matlab_fields` and `_file_io`): fields only.
+5. `pop_select`: the removed-channel bookkeeping when `chanlocs` is shorter than the data, and a point-range branch no recipe calls.
+   The signatures of `pop_loadset`, `pop_select` and `eeg_checkset` did not change, and the plan leaves out the engine (`common/plan.py`), so the plan hashes do not move.
+6. `clean_artifacts`, which no recipe calls: when ASR leaves no unchanged stretch, nothing is rejected, as in EEGLAB.
+   `common/qc.py` mirrors only that function's rule for a sample ASR changed (a summed change across the channels of at least 1e-8 µV), which did not change, so `asrBurstFraction` does not move.
+7. eegprep's `pyproject.toml`: the floors of the `biosig` extra and of IPython (the console extra and the dev group), neither of which the runtime group installs; eegprep's version stays `0.5.0`.
+
+The floor's golden decisions on the fixture did not move.
+sccn/eegprep#1141, the fix of sccn/eegprep#1140 (eegprep's AMICA paths return components without EEGLAB's RMS scaling), is not at this commit; the recipe scales them itself (docs/recipes.md, "The components' scale").
+
 ### Gaps found by the `nemar-floor` recipe (phase 3, 2026-11-04 and 2026-11-05)
 
 Every reproduction was run against eegprep 0.5.0; the first and the eighth were also read on the `develop` branch of the same day.
@@ -195,6 +229,8 @@ Public wording only: "a processing pipeline wants X".
 | [sccn/eegprep#684](https://github.com/sccn/eegprep/issues/684) | `clean_asr` returns the repaired data and its state, not which samples its repair changed | `common/qc.py` (`asr_repaired`) applies eegprep's own rule from `clean_artifacts` to the data before and after: a sample whose summed change across the channels is at least 1e-8 µV; `asrBurstFraction` is the share of those samples |
 | [sccn/eegprep#689](https://github.com/sccn/eegprep/issues/689) | `compute_spectra` calls `welch` with `detrend=False` (EEGLAB's `spectopo` does) and takes no argument to change it, and it lives in `spectopo.py`, which imports matplotlib | `plugins/nemar_spectrum` (`mean_power`) cuts Welch's windows itself, takes out each window's mean, and hands each window to `compute_spectra` as one epoch; the tests hold every cell to scipy's `welch(detrend="constant")`, and `test_compute_spectra_detrends_each_window_by_its_mean_when_asked`, a strict xfail until the pin reached `detrend` (#690, with the move to #1061), holds `compute_spectra(detrend="constant")` to the same reference, so the plugin's own cutting can go in its next version |
 | [sccn/eegprep#692](https://github.com/sccn/eegprep/issues/692) (found in phase P5) | `pop_load_frombids` reads every coordinate system but EEGLAB's as RAS unless the coordsystem's description is `EEGLAB`, so electrode positions in `CTF`, `4DBti` and `KitYokogawa`, which BIDS defines as ALS, come out turned by 90 degrees | fixed by sccn/eegprep#693, at the pin since 2026-11-26: the frames are read as stated, nemar-ica's withholding (`frame_rotated`, nemarOrg/nemar-process#94) is removed, and a test holds the three frames to their stated positions |
+| [sccn/eegprep#1137](https://github.com/sccn/eegprep/issues/1137) | `eeg_pamica` drops the log-likelihood history it reads, so the record cannot say whether a fit that ended at `max_iter` was still improving | closed by sccn/eegprep#1139, at the pin since 2026-12-07: `pamica.ll_history`, copied whole into `_ica.json` and the record ("The move to #1139" above); the recipe computes nothing from it |
+| [sccn/eegprep#1140](https://github.com/sccn/eegprep/issues/1140) | `eeg_amica` and `eeg_pamica` return components without the RMS scaling of `eeg_runica` and `eeg_picard`, and ICLabel's labels change with it | open, with the fix sccn/eegprep#1141 open and not at the pin: the recipe scales each mixing column to an RMS of 1 with eegprep's own `scale_ica_to_rms_microvolt` right after the fit (docs/recipes.md, "The components' scale") |
 
 ### What `nemar-floor` 1.0.0-b5 holds until eegprep offers it (2026-12-06)
 
