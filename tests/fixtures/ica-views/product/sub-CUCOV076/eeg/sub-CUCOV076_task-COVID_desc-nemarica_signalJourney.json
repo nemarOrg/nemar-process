@@ -387,6 +387,10 @@
           "unit": "uV"
         },
         "browser_transform_reason": null,
+        "component_scale": {
+          "function": "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt",
+          "target_rms": 1.0
+        },
         "data_sufficiency": {
           "frames": 56400,
           "frames_per_squared_rank": 141.0,
@@ -998,12 +1002,12 @@
             "IC019",
             "IC020"
           ],
-          "sha256": "adf2454941e063aa4fd081e83db8d8ec1a0a9c061b9b0304362d6a5ed028bbe6",
+          "sha256": "15c646d9210a46ec4b296d98f926499cbd7d90d354921daf7d4db14eda6891dd",
           "shape": [
             20,
             21
           ],
-          "size": 9231
+          "size": 9183
         },
         {
           "columnLabels": [
@@ -1054,12 +1058,12 @@
             "IC019",
             "IC020"
           ],
-          "sha256": "52ca40b3ab8aa5904f6588f594ebbb08427555e0f449c0b2590ad00de49b9464",
+          "sha256": "fa67ac9d0d06ea08e59daa2c35fd62526b376f4921ba6c7e9adea3b7e0814778",
           "shape": [
             20,
             20
           ],
-          "size": 9099
+          "size": 9070
         },
         {
           "columnLabels": [
@@ -1168,24 +1172,24 @@
             "Pg1",
             "Pg2"
           ],
-          "sha256": "6b3e25006c233538e6974b9fd0e423729379787b81ea98dee7497d942479c28f",
+          "sha256": "1447ac165f47f31358d701cda56169e5c18f8810cbf0cb38fa4a4ff75dc723e0",
           "shape": [
             21,
             20
           ],
-          "size": 8619
+          "size": 8664
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_components.tsv",
           "role": "components.tsv",
-          "sha256": "4b0d841ad3972b7e0496b8d2b72e349770e11c8d6e7c8dbccd8bf25698fee61c",
+          "sha256": "290c49a3191d7f92d9b2353fa68abf55eb8d67cd410466b9432ea1758f931e43",
           "size": 1600
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_ica.json",
           "role": "ica.json",
-          "sha256": "f629f9d28834f4fc475593bf487c0f0a846446ef90030b595f1ff3c008bc314b",
-          "size": 10094
+          "sha256": "1a9b57f01d6220cf70c53e10c4533d5bcf3effa86b9c350476fc625d4b0ec56a",
+          "size": 10227
         },
         {
           "columnLabels": [
@@ -1237,12 +1241,12 @@
             "IC019",
             "IC020"
           ],
-          "sha256": "515909c8483bf44c12a3202eca5d290561b3d288c8e4e38420926b4f5207f733",
+          "sha256": "e874df54115b01c544b531c966293d9e1045e92566e92c1f866b6b3b7c0084db",
           "shape": [
             20,
             21
           ],
-          "size": 9243
+          "size": 9174
         },
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_chanlocs.tsv",
@@ -1263,7 +1267,7 @@
           "size": 84197
         }
       ],
-      "plan_hash": "sha256:e57d793d78012476750d6fbb91c9bd8cd57c062d78f00cb7ce478c2960557e4d",
+      "plan_hash": "sha256:9031959fdddae1d0bddebad1f1fec33406e98320fddc4993ccc6531fa866a9f2",
       "plugins": [
         {
           "checkpoint": "quality",
@@ -1417,8 +1421,8 @@
               "format": "tsv",
               "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_mixing.tsv",
               "role": "values",
-              "sha256": "6b3e25006c233538e6974b9fd0e423729379787b81ea98dee7497d942479c28f",
-              "size": 8619
+              "sha256": "1447ac165f47f31358d701cda56169e5c18f8810cbf0cb38fa4a4ff75dc723e0",
+              "size": 8664
             },
             {
               "columns": [
@@ -1511,7 +1515,7 @@
               "format": "tsv",
               "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_components.tsv",
               "role": "components",
-              "sha256": "4b0d841ad3972b7e0496b8d2b72e349770e11c8d6e7c8dbccd8bf25698fee61c",
+              "sha256": "290c49a3191d7f92d9b2353fa68abf55eb8d67cd410466b9432ea1758f931e43",
               "size": 1600
             }
           ],
@@ -1533,8 +1537,8 @@
             {
               "file": {
                 "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_servingunmixing.tsv",
-                "sha256": "515909c8483bf44c12a3202eca5d290561b3d288c8e4e38420926b4f5207f733",
-                "size": 9243
+                "sha256": "e874df54115b01c544b531c966293d9e1045e92566e92c1f866b6b3b7c0084db",
+                "size": 9174
               },
               "role": "unmixing"
             },
@@ -1550,7 +1554,7 @@
             {
               "file": {
                 "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_components.tsv",
-                "sha256": "4b0d841ad3972b7e0496b8d2b72e349770e11c8d6e7c8dbccd8bf25698fee61c",
+                "sha256": "290c49a3191d7f92d9b2353fa68abf55eb8d67cd410466b9432ea1758f931e43",
                 "size": 1600
               },
               "role": "components"
@@ -2052,7 +2056,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition: the quality floor, ASR with its state, the average reference, pAMICA's independent components and ICLabel (eegprep).",
-    "executionDate": "2026-12-06T22:16:59Z",
+    "executionDate": "2026-12-07T05:42:03Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b5"
@@ -2060,7 +2064,7 @@
   "processingSteps": [
     {
       "description": "Load recording",
-      "executionDateTime": "2026-12-06T22:16:55Z",
+      "executionDateTime": "2026-12-07T05:42:00Z",
       "inputSources": [
         {
           "entityLabels": {
@@ -2116,7 +2120,7 @@
         "load"
       ],
       "description": "Select the channels typed EEG",
-      "executionDateTime": "2026-12-06T22:16:55Z",
+      "executionDateTime": "2026-12-07T05:42:00Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after load",
@@ -2158,7 +2162,7 @@
         "signal_channels"
       ],
       "description": "Detect flat-line channels",
-      "executionDateTime": "2026-12-06T22:16:55Z",
+      "executionDateTime": "2026-12-07T05:42:00Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after signal_channels",
@@ -2201,7 +2205,7 @@
         "flatline"
       ],
       "description": "Remove slow drifts",
-      "executionDateTime": "2026-12-06T22:16:55Z",
+      "executionDateTime": "2026-12-07T05:42:00Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after flatline",
@@ -2242,7 +2246,7 @@
         "drift"
       ],
       "description": "Measure line noise",
-      "executionDateTime": "2026-12-06T22:16:55Z",
+      "executionDateTime": "2026-12-07T05:42:00Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after drift",
@@ -2321,7 +2325,7 @@
         "line_noise_measure"
       ],
       "description": "Remove line noise at the dataset's mains frequency with Zapline-plus, where a line stands there (spatial filters fitted per chunk, kept only in chunks with a detected peak)",
-      "executionDateTime": "2026-12-06T22:16:55Z",
+      "executionDateTime": "2026-12-07T05:42:00Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after line_noise_measure",
@@ -2489,7 +2493,7 @@
         "line_noise"
       ],
       "description": "Detect bad channels",
-      "executionDateTime": "2026-12-06T22:16:56Z",
+      "executionDateTime": "2026-12-07T05:42:01Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after line_noise",
@@ -2556,7 +2560,7 @@
         "bad_channels"
       ],
       "description": "Detect bad windows",
-      "executionDateTime": "2026-12-06T22:16:57Z",
+      "executionDateTime": "2026-12-07T05:42:01Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after bad_channels",
@@ -2649,7 +2653,7 @@
         "bad_windows"
       ],
       "description": "Quality metrics",
-      "executionDateTime": "2026-12-06T22:16:57Z",
+      "executionDateTime": "2026-12-07T05:42:01Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after bad_windows",
@@ -2699,7 +2703,7 @@
         "qc"
       ],
       "description": "Repair bursts with artifact subspace reconstruction, keeping its calibration state, and measure the share of samples it repairs",
-      "executionDateTime": "2026-12-06T22:16:57Z",
+      "executionDateTime": "2026-12-07T05:42:02Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after qc",
@@ -2763,7 +2767,7 @@
         "asr"
       ],
       "description": "Re-reference to the average of the good channels",
-      "executionDateTime": "2026-12-06T22:16:57Z",
+      "executionDateTime": "2026-12-07T05:42:02Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after asr",
@@ -2799,7 +2803,7 @@
         "reref"
       ],
       "description": "Decompose the repaired, re-referenced data into independent components",
-      "executionDateTime": "2026-12-06T22:16:58Z",
+      "executionDateTime": "2026-12-07T05:42:03Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after reref",
@@ -2883,6 +2887,10 @@
       ],
       "parameters": {
         "block_size": 131072,
+        "component_scale": {
+          "function": "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt",
+          "target_rms": 1.0
+        },
         "device": "cpu",
         "do_reject": false,
         "icatype": "pamica",
@@ -2930,7 +2938,7 @@
         "ica"
       ],
       "description": "Classify the components with ICLabel",
-      "executionDateTime": "2026-12-06T22:16:59Z",
+      "executionDateTime": "2026-12-07T05:42:03Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after ica",
@@ -2997,7 +3005,7 @@
         "iclabel"
       ],
       "description": "Quality plugin nemar-quality 0.2.0 (quality)",
-      "executionDateTime": "2026-12-06T22:16:59Z",
+      "executionDateTime": "2026-12-07T05:42:03Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after iclabel",
@@ -3035,7 +3043,7 @@
             "version": "0.2.0"
           },
           "unit": "nat",
-          "value": 0.02371879822191758
+          "value": 0.023718798221906923
         },
         "nemar-quality:percentBrainComponents": {
           "bounds": {
@@ -3063,7 +3071,7 @@
         "nemar-quality"
       ],
       "description": "Quality plugin nemar-spectrum 0.1.0 (quality)",
-      "executionDateTime": "2026-12-06T22:16:59Z",
+      "executionDateTime": "2026-12-07T05:42:03Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after nemar-quality",

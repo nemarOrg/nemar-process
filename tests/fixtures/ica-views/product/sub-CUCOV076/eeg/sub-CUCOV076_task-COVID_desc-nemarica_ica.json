@@ -350,6 +350,10 @@
     "unit": "uV"
   },
   "browser_transform_reason": null,
+  "component_scale": {
+    "function": "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt",
+    "target_rms": 1.0
+  },
   "data_sufficiency": {
     "frames": 56400,
     "frames_per_squared_rank": 141.0,

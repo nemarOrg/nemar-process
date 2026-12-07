@@ -8,7 +8,11 @@ channels it found are already removed from its working copy;
 ``clean_asr`` with its state kept and the owner's cutoff of 30, the share of samples it repairs
 measured (``asrBurstFraction``; nothing is cut); ``pop_reref`` to the average;
 ``pop_runica`` with the engine asked for and AMICA's convergence stops (its sample rejection's
-schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy; ``pop_iclabel``.
+schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy, its components then
+scaled to mixing columns of root mean square 1 by eegprep's ``scale_ica_to_rms_microvolt``
+(``scale_components``, EEGLAB's default; a fit eegprep left unscaled ends ``rms_scale_not_applied``,
+one it scaled whose columns still miss 1 ``rms_scale_inexact``);
+``pop_iclabel``.
 The chain is the same on both inputs, and the record states what the fit
 was given (``decomposition_input``: the steps that shaped it, the channels, the unit and the
 reference, and on the Zarr serving copy the store it was read from). A step that raises ends the
@@ -666,6 +670,61 @@ def decompose(
     return fitted, fit, refit, call
 
 
+def component_scale() -> dict[str, Any]:
+    """What the plan's ``ica`` step and ``_ica.json`` state of the components' scale (``scale_components``):
+    the function's qualified name and the root mean square each mixing column is scaled to."""
+    return {"function": steps.RMS_SCALE_FUNCTION, "target_rms": steps.RMS_SCALE_TARGET}
+
+
+# The mark eegprep's ``scale_ica_to_rms_microvolt`` leaves in ``EEG["etc"]`` when, and only when, it
+# scales a fit (its copies of the weights and the sphere before the scaling).
+RMS_SCALE_MARKS = ("icaweights_beforerms", "icasphere_beforerms")
+
+
+def check_rms_scale(eeg: dict[str, Any], applied: bool) -> None:
+    """The fit eegprep's scaling returned, held to it; the recording fails (``internal_error`` at
+    ``ica``) otherwise, and ICLabel never classifies at another scale.
+
+    ``applied`` is eegprep's own word on whether it scaled (``scale_components`` reads its mark), never
+    inferred from the size of a miss. Not applied: ``rms_scale_not_applied`` (eegprep's
+    ``option_scaleicarms`` off, or a fit it returns as given). Applied, and a column of ``icawinv``
+    misses a root mean square of ``steps.RMS_SCALE_TARGET`` by more than ``steps.RMS_SCALE_TOLERANCE``:
+    ``rms_scale_inexact`` (eegprep recomputes the mixing as the pseudo-inverse of the scaled unmixing,
+    so an unmixing too badly conditioned for it, or an engine's mixing that is not that
+    pseudo-inverse, leaves the scale off)."""
+    if not applied:
+        raise RecordingError(INTERNAL_ERROR, "ica", steps.RMS_SCALE_NOT_APPLIED)
+    mixing = np.atleast_2d(np.asarray(eeg.get("icawinv", []), dtype=np.float64))
+    rms = np.sqrt(np.mean(mixing**2, axis=0)) if mixing.size else np.empty(0)
+    if rms.size == 0 or not np.all(
+        np.abs(rms - steps.RMS_SCALE_TARGET) <= steps.RMS_SCALE_TOLERANCE
+    ):
+        raise RecordingError(INTERNAL_ERROR, "ica", steps.RMS_SCALE_INEXACT)
+
+
+def scale_components(eeg: dict[str, Any]) -> dict[str, Any]:
+    """The fit with each component scaled so its mixing column has a root mean square of 1, by
+    eegprep's own ``scale_ica_to_rms_microvolt`` (``steps.RMS_SCALE_FUNCTION``), as EEGLAB's
+    ``eeg_checkset`` does by default: each activation times a positive gain, its mixing column divided
+    by it. It scales ``eeg`` in place and returns it. The decomposition, the back-projection, each
+    component's variance and the sphere are unchanged, up to floating-point rounding; the weights, the
+    mixing and the unmixing are the scaled ones.
+
+    Whether eegprep scaled is read from eegprep itself: the function writes ``RMS_SCALE_MARKS`` into
+    ``etc`` only when it scales, so any earlier mark is cleared before the call and its presence after
+    it is the answer; then the result is checked (``check_rms_scale``), never assumed."""
+    from eegprep.functions.popfunc._ica_utils import scale_ica_to_rms_microvolt
+
+    etc = eeg.get("etc")
+    if isinstance(etc, dict):
+        for mark in RMS_SCALE_MARKS:
+            etc.pop(mark, None)
+    scaled = scale_ica_to_rms_microvolt(eeg)
+    etc = scaled.get("etc")
+    check_rms_scale(scaled, isinstance(etc, dict) and RMS_SCALE_MARKS[0] in etc)
+    return scaled
+
+
 def component_variance(eeg: dict[str, Any], rank: int) -> list[float]:
     """The percent of the data's variance each component accounts for on its own, by eegprep's
     ``eeg_pvaf``, to four decimals."""
@@ -810,6 +869,9 @@ def process(
         if path is not None:
             resolution = tally.before_fit(path, resolution)
         eeg, fit, resolution, call = decompose(eeg, settings, resolution, rank, path)
+        # every later step (the checks, the variance, the browser matrix, the plugins, ICLabel) and
+        # every stored matrix sees the components at EEGLAB's default scale
+        eeg = scale_components(eeg)
         check_components(eeg, rank)
         variance = component_variance(eeg, rank)
         plan.add_step(
@@ -817,6 +879,7 @@ def process(
             steps.ICA_FUNCTION,
             {
                 **call,
+                "component_scale": component_scale(),
                 "rules": {
                     "channel_types_sha256": given["channel_types_sha256"],
                     "min_frames_per_squared_rank": steps.MIN_FRAMES_PER_SQUARED_RANK,

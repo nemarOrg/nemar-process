@@ -197,6 +197,10 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         # rows, as their digest (``decomposition_input.channel_types``); and the least frames per squared
         # rank a recording must have to be decomposed (``eligibility``)
         "rules": {"channel_types_sha256": "str", "min_frames_per_squared_rank": "float"},
+        # the components' scale after the fit, not an argument of the fit: the function that scaled
+        # each mixing column and the root mean square it scaled it to (nemar-ica's
+        # ``pipeline.component_scale``)
+        "component_scale": {"function": "str", "target_rms": "float"},
         # AMICA's sample rejection: pAMICA's names (`maxrej`) or the binary's (`numrej`)
         "do_reject": "bool",
         "rejsig": "float",

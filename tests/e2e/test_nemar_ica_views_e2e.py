@@ -308,6 +308,21 @@ def test_the_plugins_views_are_what_their_kinds_read(produced):
     assert sum(content["counts"]) == content["n_components"] == rank
 
 
+def test_every_mixing_column_of_the_product_and_the_kept_copy_is_at_an_rms_of_one(produced):
+    """The components are stored at EEGLAB's default scale (nemar-ica's ``scale_components``): every
+    column of ``_mixing.tsv`` has a root mean square of 1 within 1e-9, fresh and in the kept copy."""
+    from nemar_process.common import views
+
+    found = []
+    for root in (produced, SNAPSHOT):
+        _, rows = views.read_tsv((root / (STEM + "mixing.tsv")).read_bytes())
+        values = [[float(value) for value in row] for row in rows]
+        for column in range(len(values[0])):
+            rms = (sum(row[column] ** 2 for row in values) / len(values)) ** 0.5
+            found.append(abs(rms - 1))
+    assert max(found) <= 1e-9
+
+
 # ---- the record and its dataQuality entry -------------------------------------------------------------
 
 
