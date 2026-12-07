@@ -137,6 +137,29 @@ def test_d_the_check_refuses_the_fits_unscaled_mixing_and_passes_the_scaled_one(
         )
 
 
+def test_an_earlier_scale_mark_is_cleared_so_an_unscaled_fit_is_not_taken_for_scaled(unscaled):
+    """``scale_components`` decides that eegprep scaled from the mark eegprep's function writes only
+    when it scales, so a mark already in ``etc`` (a fit scaled once before, then changed) is cleared
+    before the call: with eegprep's option off, a copy of the unscaled fit that carries an earlier
+    mark still fails ``rms_scale_not_applied``, not ``rms_scale_inexact``."""
+    from eegprep.functions.popfunc import _ica_utils
+
+    planted = copy.deepcopy(unscaled)
+    planted["etc"] = {
+        "icaweights_beforerms": np.array(planted["icaweights"], copy=True),
+        "icasphere_beforerms": np.array(planted["icasphere"], copy=True),
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_ica_utils, "option_scaleicarms", False)
+        with pytest.raises(RecordingError) as raised:
+            pipeline.scale_components(planted)
+    assert (raised.value.code, raised.value.step, raised.value.detail) == (
+        "internal_error",
+        "ica",
+        "rms_scale_not_applied",
+    )
+
+
 def test_a_fit_eegprep_left_unscaled_fails_the_recording_and_writes_nothing(monkeypatch, tmp_path):
     """The recipe does not rely on eegprep's ``option_scaleicarms`` being on: with it off, eegprep's
     function returns the fit unchanged, and the recording fails (``internal_error``,
