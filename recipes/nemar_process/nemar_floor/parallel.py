@@ -39,7 +39,11 @@ the production job's resident peak of 354 MB sits under the rule. The command's 
 the table and the serving copy's index, and before the first recording reads every recording once
 for the survey of the dataset's mains (``Recipe.prepare``); it then releases that memory
 (``release_memory``: the garbage collector, then glibc's ``malloc_trim``), as each recording does
-when it starts, and is counted as one more ``BASE_MIB`` (``PARENT_MIB``).
+when it starts, and is counted as one more ``BASE_MIB`` (``PARENT_MIB``). ``malloc_trim`` shrinks
+only the main heap, and the survey's reads run on threads whose heaps glibc shrinks only by a free
+past its trim threshold, which a large free raises; so before the survey, and in each worker before
+its first recording, ``fix_malloc_thresholds`` fixes glibc's trim and mmap thresholds (``mallopt``)
+and the thread heaps return what they free. Both settings apply under glibc only, as in the image.
 
 Each worker pins its threads to the recipe's one, as a run of one recording at a time does
 (``determinism.pinned_threads``), so the width is also the number of busy threads. A width-1 run
@@ -135,6 +139,24 @@ def release_memory() -> bool:
     trim.restype = ctypes.c_int
     trim(0)
     return True
+
+
+def fix_malloc_thresholds() -> bool:
+    """Fix glibc's trim and mmap thresholds at 128 KiB (``mallopt``), which also stops the C library
+    from raising them after a large free. Raised, the trim threshold is past anything a thread's heap
+    frees at its top, and ``malloc_trim`` reaches only the main heap's, so the heaps of the survey's
+    reader threads kept what they had freed; fixed, a thread's heap returns its freed top as glibc's
+    main heap does. Where the C library has no ``mallopt`` (macOS) or does not take the setting
+    (musl) nothing changes. True when both settings took."""
+    try:
+        mallopt = ctypes.CDLL(None).mallopt
+    except (AttributeError, OSError):  # no C library, or one without the symbol
+        return False
+    mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+    mallopt.restype = ctypes.c_int
+    trim = mallopt(-1, 131072)  # M_TRIM_THRESHOLD
+    mmap = mallopt(-3, 131072)  # M_MMAP_THRESHOLD
+    return trim == 1 and mmap == 1
 
 
 def unknown(value: int | None) -> str:
