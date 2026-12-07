@@ -4,8 +4,10 @@ The recipe's fit on the repository's EEG fixture, cut as ``test_nemar_ica`` cuts
 seconds, 50 iterations of pAMICA on the CPU in float64 with one thread), is scaled by eegprep's own
 ``scale_ica_to_rms_microvolt`` right after the fit (``pipeline.scale_components``). The same fit
 before the scaling is the recipe's own ``decompose`` run again on the decomposition's input (the data
-the scaled fit holds), which on the CPU with one thread and the fixed seed is the same fit, bit for bit;
-the tests check that it is (the sphere identical) before they compare. Nothing is imitated: the
+the scaled fit holds) with eegprep's ``option_scaleicarms`` off, which on the CPU with one thread and the
+fixed seed is the same fit, bit for bit; the tests check that it is (the sphere identical) and that it
+is off the scale before they compare. eegprep's function scales its argument in place, so every
+comparison is made on copies. Nothing is imitated: the
 scaling, the variance, the mutual information reduction and the back-projection are eegprep's.
 """
 
@@ -51,16 +53,26 @@ def scaled(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def unscaled(scaled):
-    """The same fit before the scaling: ``decompose`` on the decomposition's input, as the recipe calls it."""
+    """The same fit before the scaling: ``decompose`` on the decomposition's input, as the recipe calls
+    it, with eegprep's ``option_scaleicarms`` off for the call (the fixture is module-scoped, so the
+    patch is a context of its own), and asserted off the scale, so that a patch that stops working
+    fails here and not in (b) or (d)."""
+    from eegprep.functions.popfunc import _ica_utils
+
     fit, _, _ = scaled
     given = copy.deepcopy(fit.eeg)
     for name in ICA_FIELDS:
         given[name] = np.array([])
     given["etc"] = {}
-    with determinism.pinned_threads(fit.settings.threads):
+    with (
+        pytest.MonkeyPatch.context() as patch,
+        determinism.pinned_threads(fit.settings.threads),
+    ):
+        patch.setattr(_ica_utils, "option_scaleicarms", False)
         eeg, _, _, _ = pipeline.decompose(given, fit.settings, fit.resolution, fit.rank, None)
     # the same fit: the sphere is not scaled, so it is the same matrix bit for bit
     assert np.array_equal(np.asarray(eeg["icasphere"]), np.asarray(fit.eeg["icasphere"]))
+    assert np.max(np.abs(column_rms(eeg["icawinv"]) - 1)) > 1e-6
     return eeg
 
 
@@ -110,17 +122,19 @@ def test_c_scaling_the_recipes_fit_again_changes_its_weights_by_at_most_1e_12(sc
 
 
 def test_d_the_check_refuses_the_fits_unscaled_mixing_and_passes_the_scaled_one(scaled, unscaled):
-    """(d) ``check_rms_scale`` raises ``internal_error`` at ``ica`` with ``rms_scale_not_applied`` on
-    the fit's mixing before the scaling and passes on the recipe's."""
+    """(d) ``check_rms_scale`` passes on the recipe's fit, declared scaled; on the fit's mixing before
+    the scaling it raises ``internal_error`` at ``ica`` with ``rms_scale_inexact`` when declared scaled
+    (eegprep scaled and the columns still miss 1) and with ``rms_scale_not_applied`` when not."""
     fit, _, _ = scaled
-    pipeline.check_rms_scale(fit.eeg)
-    with pytest.raises(RecordingError) as raised:
-        pipeline.check_rms_scale(unscaled)
-    assert (raised.value.code, raised.value.step, raised.value.detail) == (
-        "internal_error",
-        "ica",
-        "rms_scale_not_applied",
-    )
+    pipeline.check_rms_scale(copy.deepcopy(fit.eeg), True)
+    for applied, detail in ((True, "rms_scale_inexact"), (False, "rms_scale_not_applied")):
+        with pytest.raises(RecordingError) as raised:
+            pipeline.check_rms_scale(copy.deepcopy(unscaled), applied)
+        assert (raised.value.code, raised.value.step, raised.value.detail) == (
+            "internal_error",
+            "ica",
+            detail,
+        )
 
 
 def test_a_fit_eegprep_left_unscaled_fails_the_recording_and_writes_nothing(monkeypatch, tmp_path):
