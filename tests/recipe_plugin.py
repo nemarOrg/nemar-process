@@ -17,6 +17,7 @@ the container half of the end-to-end test skips with a stated reason.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -126,6 +127,44 @@ def one_at_a_time_in_this_process(tmp_path_factory):
     (group / "memory.max").write_text("{}\n".format(512 << 20), encoding="ascii")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(width, "ROOT", root)
+        yield
+
+
+# The real ``parallel.fix_malloc_thresholds``, kept while the session's stand-in replaces it.
+REAL_FIX: dict[str, Callable[[], bool]] = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def malloc_thresholds_left_to_their_test():
+    """The floor's ``prepare`` and ``run_recording`` fix glibc's malloc thresholds
+    (``parallel.fix_malloc_thresholds``), a setting of the whole process that ``mallopt`` cannot undo
+    (the dynamic mmap threshold stays off): once one test reached them, every later test of the
+    session ran with the fixed thresholds, and the recipe tests ran far slower under glibc. So in the
+    test session's own process the call is an environment switch that sets nothing and returns False;
+    the floor's code is unchanged. A test marked ``real_malloc_thresholds`` gets the real function
+    (``real_malloc_thresholds_for_marked``), and a run a test starts as a process of its own always
+    has it. Nothing is done where the recipes are not installed."""
+    if not RUNTIME:
+        yield
+        return
+    from nemar_process.nemar_floor import parallel
+
+    REAL_FIX["fix_malloc_thresholds"] = parallel.fix_malloc_thresholds
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(parallel, "fix_malloc_thresholds", lambda: False)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def real_malloc_thresholds_for_marked(request):
+    """The real ``parallel.fix_malloc_thresholds`` for a test marked ``real_malloc_thresholds``."""
+    if not RUNTIME or request.node.get_closest_marker("real_malloc_thresholds") is None:
+        yield
+        return
+    from nemar_process.nemar_floor import parallel
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(parallel, "fix_malloc_thresholds", REAL_FIX["fix_malloc_thresholds"])
         yield
 
 

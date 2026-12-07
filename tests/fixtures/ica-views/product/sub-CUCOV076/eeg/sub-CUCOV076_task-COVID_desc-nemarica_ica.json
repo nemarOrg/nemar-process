@@ -576,13 +576,6 @@
     "invsigmax": 100.0,
     "invsigmin": 1e-05,
     "iterations": 5,
-    "ll_history": [
-      -2.6465227328955403,
-      -2.586031086294052,
-      -2.5744104947976965,
-      -2.5708203665331437,
-      -2.5691952682645818
-    ],
     "lrate": 0.05,
     "max_iter": 5,
     "maxdecs": 3,
@@ -645,7 +638,7 @@
   "torch_cuda": null,
   "torch_version": "2.12.1",
   "versions": {
-    "eegprep": "0.5.0+4e98308309cce706970d890834a763eadae7dca1",
+    "eegprep": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
     "onnxruntime": "1.32.0",
     "pamica": "0.4.0",
     "torch": "2.12.1"

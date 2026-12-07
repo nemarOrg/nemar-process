@@ -243,6 +243,17 @@ No issue was filed with them; each is a request to make of sccn/eegprep, and goe
 | The flat-line selection: the stretches in which every channel is constant at once are found, and `clean_flatlines` judges the channels on a copy without their samples | a `clean_flatlines` that tells a stretch every channel shares from a flat channel, and returns the stretches | `nemar_floor/pipeline.py`, `flat_stretches` and `flatline` |
 | The collateral measure's spectrum: SciPy's `welch` (Hann, 4 s windows, 2 s overlap, no detrending) on the average-referenced copy | a public spectrum with a chosen window (sccn/eegprep#536) | `common/qc.py`, `reference_spectrum` |
 
+### What `nemar-floor` 1.0.0-b5 holds until eegprep offers it (2026-12-06)
+
+Two pieces of method logic are held in the floor, by the owner's decision, each an exception to the rule that a recipe holds none (`tests/recipes/test_upstream_first.py` names both), and one measurement imports SciPy.
+No issue was filed with them; each is a request to make of sccn/eegprep, and goes from the recipe when the pin moves to a commit that answers it.
+
+| What the recipe holds | What eegprep would offer | Where |
+|---|---|---|
+| The selection of chunks: a chunk of a Zapline-plus stage in which no peak was detected (`foundNoise` false) has its removal set to nothing before the stage is applied | an option of `zapline_plus` that removes components only in chunks with a detected peak (with the adaptive loop off, the result is the same) | `nemar_floor/linenoise.py`, `one_round` |
+| The flat-line selection: the stretches in which every channel is constant at once are found, and `clean_flatlines` judges the channels on a copy without their samples | a `clean_flatlines` that tells a stretch every channel shares from a flat channel, and returns the stretches | `nemar_floor/pipeline.py`, `flat_stretches` and `flatline` |
+| The collateral measure's spectrum: SciPy's `welch` (Hann, 4 s windows, 2 s overlap, no detrending) on the average-referenced copy | a public spectrum with a chosen window (sccn/eegprep#536) | `common/qc.py`, `reference_spectrum` |
+
 ### The Zarr reader (`nemar-floor --input zarr`, 2026-11-13)
 
 The recipe reads the serving copy with eegprep-lean from the `develop` merge commit of sccn/eegprep#627, which holds #626 and #616, installed from a pinned commit (see [recipes.md](recipes.md)).
