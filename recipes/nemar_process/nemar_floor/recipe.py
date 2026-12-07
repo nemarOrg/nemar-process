@@ -134,6 +134,7 @@ def run_recording(
     loaded: Loaded | None = None,
 ) -> RecordingProduct:
     """``outputs.run_recording``, after the memory the process no longer holds is released."""
+    parallel.fix_malloc_thresholds()
     parallel.release_memory()
     return outputs.run_recording(recording, context, directory, loaded=loaded)
 
@@ -153,6 +154,13 @@ def survey_directory(context: RunContext) -> dict[str, Any]:
     del readers
     parallel.release_memory()  # before the first recording or the workers start
     return {outputs.MAINS_KEY: block}
+
+
+def prepare_directory(context: RunContext) -> dict[str, Any]:
+    """``Recipe.prepare`` on a dataset directory: glibc's thresholds fixed
+    (``parallel.fix_malloc_thresholds``), then ``survey_directory``."""
+    parallel.fix_malloc_thresholds()
+    return survey_directory(context)
 
 
 class MainsDisagree(ValueError):
@@ -218,7 +226,7 @@ BIDS_RECIPE = Recipe(
     checkpoints=steps.CHECKPOINTS,
     dataset_documents=(DECISIONS,),
     width=parallel.width,
-    prepare=survey_directory,
+    prepare=prepare_directory,
     dataset_extras=mains_block,
     merge_inputs=merge_inputs,
     table_extras=line_steps,

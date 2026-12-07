@@ -102,6 +102,7 @@ def run_recording(
     loaded: Loaded | None = None,
 ) -> RecordingProduct:
     """Read the store whole (unless a loaded recording is handed in, as tests do), process, write."""
+    parallel.fix_malloc_thresholds()
     parallel.release_memory()
     source: zarr_input.ZarrSource = context.source
     loaded = loaded if loaded is not None else source.load(recording.path)
@@ -176,6 +177,13 @@ def survey_stores(context: RunContext) -> dict[str, Any]:
     return {outputs.MAINS_KEY: block}
 
 
+def prepare_stores(context: RunContext) -> dict[str, Any]:
+    """``Recipe.prepare`` on the serving copy: glibc's thresholds fixed
+    (``parallel.fix_malloc_thresholds``), then ``survey_stores``."""
+    parallel.fix_malloc_thresholds()
+    return survey_stores(context)
+
+
 ZARR_RECIPE = Recipe(
     info=INFO,
     columns=floor.COLUMNS,
@@ -188,7 +196,7 @@ ZARR_RECIPE = Recipe(
     checkpoints=steps.CHECKPOINTS,
     dataset_documents=(floor.DECISIONS,),
     width=parallel.width,
-    prepare=survey_stores,
+    prepare=prepare_stores,
     table_extras=floor.line_steps,
 )
 """The floor on the Zarr input: every EEG store of a dataset's serving copy (EEG resampled to 250 Hz,
