@@ -276,6 +276,70 @@ def test_release_memory_collects_then_trims_under_glibc_and_only_collects_elsewh
         assert trimmed is False
 
 
+# A thread's heap under glibc, in a process of its own: one large block allocated and freed first,
+# which raises glibc's thresholds as a survey's first large free does, then a thread allocates and
+# frees 32 MiB in blocks of 64 KiB through the C library. The script prints the bytes the allocator
+# holds free after the join beyond what it held before the thread (``mallinfo2().fordblks``).
+THREAD_HEAP = """
+import ctypes, sys, threading
+
+libc = ctypes.CDLL(None)
+libc.malloc.argtypes = [ctypes.c_size_t]
+libc.malloc.restype = ctypes.c_void_p
+libc.free.argtypes = [ctypes.c_void_p]
+
+
+class Mallinfo2(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_size_t) for name in (
+        "arena", "ordblks", "smblks", "hblks", "hblkhd",
+        "usmblks", "fsmblks", "uordblks", "fordblks", "keepcost",
+    )]
+
+
+libc.mallinfo2.restype = Mallinfo2
+
+if sys.argv[1] == "fixed":
+    from nemar_process.nemar_floor import parallel
+
+    assert parallel.fix_malloc_thresholds() is True
+
+large = libc.malloc(30 << 20)
+libc.free(large)
+before = libc.mallinfo2().fordblks
+
+
+def churn():
+    blocks = [libc.malloc(64 << 10) for _ in range(512)]
+    for block in reversed(blocks):
+        libc.free(block)
+
+
+thread = threading.Thread(target=churn)
+thread.start()
+thread.join()
+print(libc.mallinfo2().fordblks - before)
+"""
+
+
+def test_fixed_malloc_thresholds_let_a_threads_heap_return_what_it_frees():
+    if platform.libc_ver()[0] != "glibc":
+        assert parallel.fix_malloc_thresholds() is False
+        pytest.skip("the thresholds are glibc's; another C library keeps its allocator's own")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(ROOT / "recipes")
+
+    def held(mode: str) -> int:
+        argv = [sys.executable, "-c", THREAD_HEAP, mode]
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+        assert done.returncode == 0, done.stderr[-3000:]
+        return int(done.stdout)
+
+    control = held("default")
+    fixed = held("fixed")
+    assert control >= 24 << 20, f"without the helper the thread's heap kept only {control} bytes"
+    assert fixed <= 1 << 20, f"with the helper the thread's heap still holds {fixed} bytes"
+
+
 def test_the_width_never_takes_the_job_past_its_read_budget():
     for width in range(1, parallel.MAX_WIDTH + 1):
         assert width * zarr_input.reads_per_worker(width) <= zarr_input.MAX_CONCURRENT_READS
