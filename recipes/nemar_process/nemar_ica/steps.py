@@ -187,13 +187,15 @@ DEFAULT_MAX_ITER = 4000
 # component is scaled so that its mixing column (of `icawinv`) has a root mean square of 1, by eegprep's
 # own function, the rule EEGLAB's `eeg_checkset` applies by default (`option_scaleicarms`); ICLabel's
 # spectral feature is not scale invariant, so its classes follow the scale (docs/recipes.md). The four
-# stored matrices are the scaled ones and the sphere is unchanged. A fit whose columns are not at the
-# target within RMS_SCALE_TOLERANCE afterwards (the function returns the EEG unchanged when eegprep's
-# option is off) ends the recording at `ica` with `internal_error` and RMS_SCALE_NOT_APPLIED.
+# stored matrices are the scaled ones and the sphere is unchanged. Two failures end the recording at
+# `ica` with `internal_error`, both decided after the call: RMS_SCALE_NOT_APPLIED when eegprep did not
+# scale (its option off, or a fit it returns as given: it leaves no mark in `etc`), RMS_SCALE_INEXACT
+# when it scaled and a column still misses the target by more than RMS_SCALE_TOLERANCE.
 RMS_SCALE_FUNCTION = "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt"
 RMS_SCALE_TARGET = 1.0
 RMS_SCALE_TOLERANCE = 1e-9
 RMS_SCALE_NOT_APPLIED = "rms_scale_not_applied"
+RMS_SCALE_INEXACT = "rms_scale_inexact"
 
 ICLABEL_FUNCTION = "eegprep.pop_iclabel"
 ICLABEL_VERSION = "default"
