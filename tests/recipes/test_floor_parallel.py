@@ -321,6 +321,7 @@ print(libc.mallinfo2().fordblks - before)
 """
 
 
+@pytest.mark.real_malloc_thresholds
 def test_fixed_malloc_thresholds_let_a_threads_heap_return_what_it_frees():
     if platform.libc_ver()[0] != "glibc":
         assert parallel.fix_malloc_thresholds() is False
