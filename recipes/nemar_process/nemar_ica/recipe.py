@@ -251,10 +251,29 @@ def dataset_extras(context: RunContext) -> dict[str, Any]:
     return run_facts(context)
 
 
+def floor_in_job(context: RunContext) -> bool:
+    """Whether the run runs the floor itself: no stored floor was given (``--floor-decisions``)."""
+    return context.options.get(options.FLOOR_DECISIONS.name) is None
+
+
+def prepare(context: RunContext) -> dict[str, Any]:
+    """``Recipe.prepare`` on a dataset directory: the floor's survey for the dataset's mains when the
+    floor runs in the job; nothing when it is replayed from a stored floor, which states its own.
+    Each recording's ``_filters.json`` states the mains and its basis; the survey's counts are the
+    floor's dataset record's to state, so a product made from a stored floor and one made with the
+    floor run here have the same dataset record."""
+    return floor.survey_directory(context) if floor_in_job(context) else {}
+
+
+def zarr_prepare(context: RunContext) -> dict[str, Any]:
+    """``prepare`` on the serving copy (``zarr_recipe.survey_stores``)."""
+    return zarr_recipe.survey_stores(context) if floor_in_job(context) else {}
+
+
 def zarr_dataset_extras(context: RunContext) -> dict[str, Any]:
     """The dataset record's ``input`` and ``reader`` (every store in scope, every byte read), then
     the run's facts."""
-    return {**zarr_recipe.dataset_extras(context), **run_facts(context)}
+    return {**zarr_recipe.input_extras(context), **run_facts(context)}
 
 
 BIDS_RECIPE = Recipe(
@@ -274,6 +293,7 @@ BIDS_RECIPE = Recipe(
     checkpoints=steps.CHECKPOINTS,
     bind_options=options.binder("bids"),
     width=parallel.width,
+    prepare=prepare,
 )
 """``nemar-ica`` on a dataset directory, with the serving index and the attestation of its commit
 (``options.bind``)."""
@@ -286,6 +306,7 @@ ZARR_RECIPE = replace(
     input="zarr",
     dataset_extras=zarr_dataset_extras,
     bind_options=options.binder("zarr"),
+    prepare=zarr_prepare,
 )
 """``nemar-ica --input zarr``: every EEG store of a dataset's Zarr serving copy (EEG resampled to
 250 Hz at most, 16 bit), not the archived recordings, and the records say so. It declares none of the

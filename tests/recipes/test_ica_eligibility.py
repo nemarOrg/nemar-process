@@ -44,8 +44,15 @@ def refusal(made, n_good, frames):
 
 def test_the_gate_and_the_refused_skips_are_the_ones_the_tests_are_built_around():
     assert steps.MIN_FRAMES_PER_SQUARED_RANK == 20.0
-    assert steps.LINE_NOISE_BEYOND_FLOOR_SKIPS == ("too_short",)
+    assert steps.LINE_NOISE_BEYOND_FLOOR_STATUSES == (
+        "reduced",
+        "not_reduced",
+        "too_short",
+        "too_few_channels",
+        "mains_undetermined",
+    )
     assert steps.LINE_NOISE_BEYOND_FLOOR == "line_noise_beyond_floor"
+    assert steps.SOURCE_NOTCHED == "source_notched"
     assert steps.MIN_RANK == 2
     assert steps.RANK_CAP == 64
     assert steps.frames_per_squared_rank(500, 5) == 20.0
@@ -178,8 +185,13 @@ def beyond_floor_warning(record: dict, frames: int, rank: int) -> dict:
     assert block["data_sufficiency"]["frames_per_squared_rank"] >= 20
     (warning,) = block["warnings"]
     assert warning["warning"] == "line_noise_beyond_floor"
-    assert (warning["floor_skip"], warning["zapline_min_duration_s"]) == ("too_short", 8.0)
+    assert warning["floor_status"] == "too_short"
+    assert (warning["line_hz"], warning["line_basis"]) == (60, "declared")
     assert set(warning["residual_excess_db"]) == {"50", "60"}
+    assert (warning["peak_db"], warning["dip_db"]) == (
+        None,
+        None,
+    )  # a skipped step examined nothing
     return warning
 
 
@@ -200,7 +212,7 @@ def test_a_real_short_recording_whose_line_was_left_in_is_decomposed_with_a_warn
         step for step in product.record["processingSteps"] if step["stepId"] == "line_noise_measure"
     )
     assert warning["residual_excess_db"] == measured["qualityMetrics"]["afterDb"]
-    assert warning["zapline_min_duration_s"] == floor_steps.ZAPLINE_MIN_DURATION_S
+    assert floor_steps.ZAPLINE_MIN_DURATION_S == 8.0
     # no notch: the only line-noise step of the plan is the floor's Zapline-plus, skipped
     functions = [step["software"]["functionCall"] for step in product.record["processingSteps"]]
     assert not [name for name in functions if "notch" in name.lower()]

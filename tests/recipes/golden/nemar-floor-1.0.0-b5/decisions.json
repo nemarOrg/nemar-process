@@ -13,20 +13,43 @@
     "bad_windows",
     "qc"
   ],
+  "flat_all_channels": [],
   "flatline_removed": [],
+  "line_noise": {
+    "class": "line_present",
+    "componentsRemoved": [
+      [
+        4,
+        2,
+        4,
+        4
+      ]
+    ],
+    "mainsBasis": "declared",
+    "mainsHz": 60,
+    "nChunks": [
+      4
+    ],
+    "nChunksWithPeak": [
+      4
+    ],
+    "roundsFitted": 1,
+    "roundsKept": 1,
+    "status": "cleaned"
+  },
   "line_noise_removed_hz": [
     60.009765625
   ],
-  "n_bad_segments": 40,
+  "n_bad_segments": 36,
   "noise_only_channels": [
     "Pg1",
     "Pg2"
   ],
   "not_assessed_channels": [],
-  "plan_hash": "sha256:36b3b76aa9f32a0618c3a5a2460612298a3a80ca03da7b0eb0191c24ca553063",
+  "plan_hash": "sha256:1626deae4b81381531871f67edb9a76a77245e17968cdfe6f8ec988c0011455f",
   "recipe": {
     "id": "nemar-floor",
-    "version": "1.0.0-b4"
+    "version": "1.0.0-b5"
   },
   "rules": [
     "signal-channels-typed",

@@ -37,9 +37,9 @@ DATASET_VERSION = "v1.0.0"
 SOURCE_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 # The versions the tests pin. A bump of the recipe, of the common layer or of eegprep is an edit of
 # these lines (and of the places that declare them), not a search through the tests.
-PINNED_RECIPE_VERSION = "1.0.0-b4"
+PINNED_RECIPE_VERSION = "1.0.0-b5"
 PINNED_COMMON_VERSION = "1.0.0-b2"
-PINNED_ICA_RECIPE_VERSION = "1.0.0-b4"
+PINNED_ICA_RECIPE_VERSION = "1.0.0-b5"
 # eegprep is taken from one commit of sccn/eegprep `develop`, which still says 0.5.0 like the PyPI
 # release that lacks what it holds: the distribution's own version is `0.5.0`, and every record, stamp
 # and `nemar-recipe version` names the commit too (`0.5.0+<commit>`, common/versions.py).
@@ -432,7 +432,11 @@ def floor_literals() -> dict:
         "signal_channels": ("eegprep.pop_select", {"channel_types": ["EEG", "untyped"]}),
         "flatline": (
             "eegprep.clean_flatlines",
-            {"max_flatline_duration": 5.0, "max_allowed_jitter": 20.0},
+            {
+                "max_flatline_duration": 5.0,
+                "max_allowed_jitter": 20.0,
+                "rules": {"flat_all_min_s": 1.0},
+            },
         ),
         "drift": (
             "eegprep.clean_drifts",
@@ -455,10 +459,11 @@ def floor_literals() -> dict:
         "line_noise": (
             "eegprep.zapline_plus",
             {
-                "noisefreqs": None,
-                "minfreq": 47.0,
-                "maxfreq": 63.0,
-                "extra_pass_db": 3.0,
+                "noisefreqs": "peak_near_mains",
+                # Zapline-plus's defaults, which an explicit frequency leaves unused
+                "minfreq": 17.0,
+                "maxfreq": 99.0,
+                "extra_pass_db": None,
                 "fixedNremove": 1,
                 "detectionWinsize": 6.0,
                 "coarseFreqDetectPowerDiff": 4.0,
@@ -469,7 +474,7 @@ def floor_literals() -> dict:
                 "maxProportionBelowLower": 0.005,
                 "adaptiveNremove": True,
                 "noiseCompDetectSigma": 3.0,
-                "adaptiveSigma": True,
+                "adaptiveSigma": False,
                 "minsigma": 2.5,
                 "maxsigma": 5.0,
                 "chunkLength": 0.0,
@@ -482,7 +487,49 @@ def floor_literals() -> dict:
                 "prominenceQuantile": 0.95,
                 "apply": "eegprep.zapline_plus_apply",
                 "projector_encoding": "lowrank_factors_float64le_base64",
-                "rules": {"min_duration_s": 8.0},
+                "rules": {
+                    "min_duration_s": 8.0,
+                    "components_cap_divisor": 5,
+                    "line_present_db": 4.0,
+                    "source_notched_db": -6.0,
+                    "round_gain_db": 1.0,
+                    "second_round_db": 3.0,
+                    "max_rounds": 2,
+                    "engine_peak_tolerance_hz": 0.05,
+                    "chunks": "detected_peak_only",
+                    "statistics": {
+                        "window_s": [1.0, 300.0],
+                        "window_share": 8.0,
+                        "peak_search_hz": 0.5,
+                        "peak_baseline_hz": [1.0, 3.0],
+                        "dip_search_hz": 0.25,
+                        "dip_baseline_hz": [1.5, 3.0],
+                    },
+                    "collateral": {
+                        "window_s": 4.0,
+                        "overlap_s": 2.0,
+                        "below_mains_hz": [11.0, 1.0],
+                        "alpha_hz": [8.0, 13.0],
+                        "beta_hz": [20.0, 30.0],
+                        "reference": "channel_average",
+                    },
+                    "mains": {
+                        "line_vote_db": 3.0,
+                        "notch_vote_db": -3.0,
+                        "harmonic_hz": 0.5,
+                        "stimulation_hz": [3.0, 45.0],
+                        "min_votes": 2,
+                        "vote_ratio": 2,
+                        "notch_share": 0.1,
+                        "bases": [
+                            "notch",
+                            "line",
+                            "line_with_harmonic",
+                            "declared",
+                            "undetermined",
+                        ],
+                    },
+                },
             },
         ),
         "bad_channels": (
@@ -506,8 +553,10 @@ def floor_literals() -> dict:
         "bad_windows": (
             "eegprep.clean_windows",
             {
-                "max_bad_channels": 0.2,
-                "zthresholds": [-3.5, 5.0],
+                # the defaults of eegprep's clean_artifacts: no lower bound (null: JSON holds no
+                # infinity), 7 above
+                "max_bad_channels": 0.25,
+                "zthresholds": [None, 7.0],
                 "window_len": 1.0,
                 "window_overlap": 0.66,
                 "max_dropout_fraction": 0.1,

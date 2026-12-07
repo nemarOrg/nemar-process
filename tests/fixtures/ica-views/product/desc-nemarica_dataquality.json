@@ -111,7 +111,7 @@
           "unit": "count"
         },
         "lineNoiseBeforeDb": {
-          "description": "Line-noise excess before Zapline-plus, at whichever of 50 and 60 Hz had the larger excess before it.",
+          "description": "Line-noise excess at the dataset's mains frequency, before the line-noise step.",
           "histogram": {
             "counts": [
               0,
@@ -255,16 +255,16 @@
           "unit": "%"
         },
         "percentGoodSamples": {
-          "description": "Share of the samples outside the bad windows the floor found.",
+          "description": "Share of the samples outside the bad segments the floor found.",
           "histogram": {
             "counts": [
               0,
               0,
               0,
               0,
+              0,
+              0,
               1,
-              0,
-              0,
               0,
               0,
               0
@@ -286,9 +286,9 @@
             "overflow": 0,
             "underflow": 0
           },
-          "max": 42.2908,
-          "median": 42.2908,
-          "min": 42.2908,
+          "max": 61.0709,
+          "median": 61.0709,
+          "min": 61.0709,
           "n": 1,
           "unit": "%"
         }
@@ -326,13 +326,13 @@
           "min": 100.0
         },
         "percentGoodSamples": {
-          "max": 42.2908,
-          "min": 42.2908
+          "max": 61.0709,
+          "min": 61.0709
         }
       },
       "profile": "archive",
-      "recipe_version": "1.0.0-b4",
-      "record_sha256": "4bb64ec7d752603107cae0bb25a15ed1c9ef88b9d8aeb241ed04793312b17a4b"
+      "recipe_version": "1.0.0-b5",
+      "record_sha256": "a1de13c57b4428c7d9830257577741105e0b1c8385347811618aeb395854c632"
     }
   }
 }
