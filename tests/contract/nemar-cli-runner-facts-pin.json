@@ -1,0 +1,12 @@
+{
+  "comment": "The nemar-cli commit the runner-fact lists are copied from (card D6 of the derivative-store-direct plan, card NP2 here): PRIVATE_FILES, RUNNER_FACT_KEYS, RUNNER_FACT_PARENTED and RUNNER_FACT_COLUMNS of shared/contract/derivative-public-view.ts, which is TypeScript, so the copy is what bun prints for them (JSON.stringify with two-space indentation and a final newline), never edited here. The commit is 8243dc00, the merge commit with which nemarOrg/nemar-cli#3041 landed on nemar-cli's dev. Bump it deliberately: see docs/contracts.md. CI checks out exactly this commit; tests/contract/test_runner_facts_drift.py compares against it.",
+  "repository": "nemarOrg/nemar-cli",
+  "ref": "8243dc007aeb2e06a9e8eaf8d11a31e3f776b602",
+  "lists": {
+    "source": "shared/contract/derivative-public-view.ts",
+    "copy": "recipes/nemar_process/common/contract/runner-facts.json",
+    "names": ["PRIVATE_FILES", "RUNNER_FACT_KEYS", "RUNNER_FACT_PARENTED", "RUNNER_FACT_COLUMNS"],
+    "sha256": "5cbf50f00d4d748023b04d6e040016b40198fd1e60b51c6aee87a7533ca4073b",
+    "bytes": 640
+  }
+}
