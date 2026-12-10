@@ -542,14 +542,8 @@
     "Pg1",
     "Pg2"
   ],
-  "gpu_memory_cap_mb": null,
-  "gpu_name": null,
   "iclabel": {
     "network": "iclabel.onnx",
-    "onnxruntime_threads": {
-      "inter_op": "default",
-      "intra_op": "default"
-    },
     "version": "default",
     "weights_sha256": "1f16c67ebdbd8e6a30759ab628b61b693a0c4011e35a20e538acbebc1d4ebce4"
   },
@@ -601,7 +595,6 @@
     "rholratefact": 0.5,
     "seed": 5489,
     "stop_reason": "max_iter",
-    "threads": 1,
     "torch": "2.12.1",
     "use_grad_norm": true,
     "use_min_dll": true,
@@ -634,7 +627,6 @@
   },
   "start": "pamica_seed",
   "stop_reason": "max_iter",
-  "threads": 1,
   "torch_cuda": null,
   "torch_version": "2.12.1",
   "versions": {
