@@ -233,7 +233,7 @@ Nothing below names a host, an account or a path: write them as placeholders whe
    Report the numbers against the job's time limit (720 minutes for `nemar-ica`, which covers every recording of the job).
 
 The fit runs on one thread by default, and stays so: one thread is what makes a CPU fit bit-reproducible (`bit_reproducible` true), and the GPU is the main path.
-`--ica-threads N` is an option for a CPU run where time matters more than that: it sets the threads of the whole run and is recorded, and above one thread the record states no bit reproducibility (`bit_reproducible` null).
+`--ica-threads N` is an option for a CPU run where time matters more than that: it sets the threads of the whole run and is recorded in the job's runner file, never in a record ([recipes.md](recipes.md#runner-facts)), and above one thread the record states no bit reproducibility (`bit_reproducible` null).
 Measured on a development machine with `scripts/measure_ica_time.py` (128 channels, 10 minutes at 250 Hz, rank 64, the median iteration after the Newton start): 1.51 s an iteration on one thread and 0.68 s on four, 2.2 times faster, so a 4000-iteration fit takes about 45 minutes instead of 101.
 The registry passes no `--ica-threads`, so a job runs the default.
 
