@@ -32,6 +32,7 @@ IDENTITY = [
 TABLE = "desc-nemarfloor_recordings.tsv"
 RECORD = "desc-nemarfloor_signalJourney.json"
 SUMMARY = "desc-nemarfloor_dataquality.json"
+RUNNER = "desc-nemarfloor_runner.json"
 FIXED_CLOCK = "2026-11-15T12:00:00Z"
 
 
@@ -150,6 +151,13 @@ def comparable(root, *, resumed=None):
             document = json.loads(path.read_text(encoding="utf-8"))
             for entry in document["recipes"].values():
                 entry.pop("record_sha256")
+            found[name] = json.dumps(document, indent=2, ensure_ascii=False)
+        elif name == RUNNER:
+            # the runner file lists the jobs that made the product, each by its run id: a merge
+            # lists its inputs' jobs, so only what it says of the recordings is compared
+            document = json.loads(path.read_text(encoding="utf-8"))
+            assert document["jobs"]
+            document.pop("jobs")
             found[name] = json.dumps(document, indent=2, ensure_ascii=False)
         else:
             found[name] = path.read_bytes()

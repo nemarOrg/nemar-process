@@ -363,8 +363,11 @@ def test_the_cap_and_the_allocator_limit_each_reach_their_own_field(fresh_tally)
     ):
         tally._RUN.gpu = start
         assert (tally.gpu_memory_cap_mb(), tally.gpu_allocator_limit_mb()) == (cap, limit)
-        block = outputs.facts(fit, "archive")
-        assert (block["gpu_memory_cap_mb"], block["gpu_allocator_limit_mb"]) == (cap, limit)
+        block, runner = outputs.facts_and_runner(fit, "archive")
+        # runner facts: the job's runner file states them, the record and _ica.json never do
+        stated = runner["extensions"]["nemar"]["ica"]
+        assert (stated["gpu_memory_cap_mb"], stated["gpu_allocator_limit_mb"]) == (cap, limit)
+        assert not {"gpu_memory_cap_mb", "gpu_allocator_limit_mb", "gpu_name"} & set(block)
         assert block["device"] == "cpu"
 
 
@@ -469,13 +472,22 @@ def test_a_runners_cpu_decision_is_stated_in_every_record_and_the_stamp_is_the_c
             block["device_reason"],
             block["fallback"],
         ) == ("auto", "cpu", "gpu_reserved", True)
-        assert block["gpu_memory_cap_mb"] is None  # no cap applies on the CPU
-        assert block["gpu_name"] is None
         assert block["bit_reproducible"] is True
-    # the width facts are the record's alone: _ica.json is the same bytes at every width
-    assert record["extensions"]["nemar"]["ica"]["gpu_allocator_limit_mb"] is None
-    assert record["extensions"]["nemar"]["ica"]["parallel_width"] == 1
-    assert not {"gpu_allocator_limit_mb", "parallel_width"} & set(ica_file)
+        # the GPU's name, the cap, the limit and the width are runner facts, in neither
+        assert not {
+            "gpu_memory_cap_mb",
+            "gpu_allocator_limit_mb",
+            "gpu_name",
+            "parallel_width",
+            "threads",
+        } & set(block)
+    runner = json.loads((reserved / "desc-nemarica_runner.json").read_text(encoding="utf-8"))
+    (stated,) = runner["recordings"].values()
+    stated = stated["extensions"]["nemar"]["ica"]
+    assert stated["gpu_memory_cap_mb"] is None  # no cap applies on the CPU
+    assert stated["gpu_name"] is None
+    assert stated["gpu_allocator_limit_mb"] is None
+    assert stated["parallel_width"] == 1
     (row,) = table_of(reserved)
     assert (row["status"], row["device"], row["device_reason"], row["fallback"]) == (
         "succeeded",

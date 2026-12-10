@@ -110,6 +110,7 @@ from nemar_process.common import (
     plugins,
     progress,
     records,
+    runner_facts,
     table,
     versions,
     zarr_hosts,
@@ -469,6 +470,9 @@ def stage_recording(
         product = recipe.run_recording(recording, context, private)
         # a row the table refuses is this recording's failure, found while nothing is moved yet
         table.row_text(recipe.columns, product.row)
+        # the recording's runner facts, which no file of its product holds: the job's runner file
+        # states them, for a recording whose row succeeded (``finalize``)
+        runner_facts.note_recording(recording.path, product.runner)
         return product.row, list(product.files)
     except Exception as error:  # noqa: BLE001  one recording's failure (a MemoryError too) never ends the run
         shutil.rmtree(private, ignore_errors=True)
@@ -528,8 +532,10 @@ def finalize(
     started_utc: str,
     built_by: tuple[dict[str, Any] | None, str | None] | None = None,
     resumed: int | None = None,
+    merged_runner: tuple[list[dict[str, Any]], dict[str, dict[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any], int, int, str | None]:
-    """Build and write the dataset record from the table in ``out``, and its dataQuality document.
+    """Build and write the dataset record from the table in ``out``, its dataQuality document and the
+    job's runner file.
 
     Returns the record, how many of the recordings in the table were skipped for their format, how
     many were left out by the time budget, and the outcome of the recipe's data gate (or None),
@@ -537,6 +543,11 @@ def finalize(
     the build of the rows when they were made elsewhere (the aggregate); a run states its own. ``resumed`` is how many ``time_budget`` rows a merge
     with ``--resume`` replaced (zero when it replaced none); it is None, and the record has no such
     field, for a run and for a merge that was not asked to resume.
+
+    The runner file (``runner_facts``) is written before the dataset record, and no file names it. A
+    run's holds its one job (what this process collected, ``runner_facts.job``, with the runner
+    facts the recipe's dataset extras held, taken out of them here) and the facts of its recordings
+    that succeeded; a merge's (``merged_runner``) holds its inputs' jobs and their recordings' facts.
     """
     label = recipe.label
     table_path = out / naming.dataset_path(label, "recordings", "tsv")
@@ -551,7 +562,12 @@ def finalize(
             out / naming.dataset_path(label, zarr_input.STORES_SUFFIX, "json"),
             context.source.stores_text(),
         )
-    extras = {**recipe.dataset_extras(context), **recipe.table_extras(rows)}
+    # the runner facts of the extras (nemar-ica's width plan, its thread count and its device events'
+    # measurements) are taken out before anything is built from them: the runner file states them
+    extras, extras_facts = runner_facts.split(
+        {**recipe.dataset_extras(context), **recipe.table_extras(rows)}
+    )
+    write_runner_file(recipe, out, context, rows, extras_facts, merged_runner)
     written = write_dataset_documents(recipe, out, rows, context, table_info)
     if written:
         extras = {**extras, "dataset_files": written}
@@ -586,6 +602,38 @@ def finalize(
         sum(1 for row in rows if row["code"] == TIME_BUDGET),
         None if gate is None else gate["outcome"],
     )
+
+
+def write_runner_file(
+    recipe: Recipe,
+    out: Path,
+    context: RunContext,
+    rows: list[dict[str, Any]],
+    extras_facts: dict[str, Any] | None,
+    merged_runner: tuple[list[dict[str, Any]], dict[str, dict[str, Any]]] | None,
+) -> None:
+    """Write the job's runner file (``runner_facts``): its jobs, then the facts of the recordings of the
+    table that succeeded. A run is one job: the facts it collected and its dataset extras' facts at
+    the dataset record's path. A merge lists its inputs' jobs (``merged_runner``), and a job of its own
+    only if its extras held a fact."""
+    jobs: list[dict[str, Any]]
+    if merged_runner is None:
+        own: dict[str, Any] | None = runner_facts.job()
+        jobs, by_recording = [], runner_facts.recordings()
+    else:
+        own = {} if extras_facts else None
+        jobs, by_recording = list(merged_runner[0]), merged_runner[1]
+    if own is not None:
+        if extras_facts:
+            extensions: dict[str, Any] = own.setdefault("extensions", {})
+            nemar: dict[str, Any] = extensions.setdefault("nemar", {})
+            if set(nemar) & set(extras_facts):
+                raise RuntimeError("a dataset extra states a runner fact the job already states")
+            nemar.update(extras_facts)
+        jobs.append({"run_id": context.identity.run_id, **own})
+    succeeded = [row["path"] for row in rows if row["status"] == "succeeded"]
+    content = runner_facts.document(recipe.id, recipe.version, jobs, by_recording, succeeded)
+    runner_facts.write(out, recipe.label, content)
 
 
 class DatasetDocumentRefused(Exception):
@@ -635,16 +683,17 @@ def write_dataset_documents(
 
 def dataset_files(recipe: Recipe) -> list[str]:
     """The files at the root of a product besides its table and its record: the recipe's dataset
-    documents (``write_dataset_documents``) and the dataset dataQuality document
-    (``common/dataquality.py``), which every recipe writes. ``run`` writes them from the table, the
-    recordings' files and the record, and ``aggregate`` writes them from the merged product and never
-    copies an input's."""
+    documents (``write_dataset_documents``), the dataset dataQuality document
+    (``common/dataquality.py``) and the runner file (``runner_facts``), which every recipe writes.
+    ``run`` writes them from the table, the recordings' files and the record, and ``aggregate`` writes
+    them from the merged product and its inputs' runner files and never copies an input's."""
     return [
         *(
             naming.dataset_path(recipe.label, document.suffix, document.extension)
             for document in recipe.dataset_documents
         ),
         dataquality.path(recipe),
+        runner_facts.path(recipe.label),
     ]
 
 
@@ -902,7 +951,12 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             print("seeds refused: {}".format(type(error).__name__), file=sys.stderr)
             return EXIT_INTERNAL
         try:
-            engine = determinism.engine_info(threads, recipe.engine_extra(options))
+            engine = determinism.engine_info(recipe.engine_extra(options))
+            # the thread pin, the pools and the thread variables are runner facts: the job's runner
+            # file states them at the engine stamp's path, and no record does
+            runner_facts.begin(
+                {"extensions": {"nemar": {"engine": determinism.thread_facts(threads)}}}
+            )
         except build.BuildRefused as error:
             # the build file contradicts itself: its message names the part and no path or value
             print("the build file was refused: {}".format(error), file=sys.stderr)
@@ -1187,8 +1241,9 @@ def serve(
     recipe: Recipe, context: RunContext, out: Path, task: Task, results: Any
 ) -> tuple[Any, ...]:
     """Run one recording in a worker: its row, the files to move, the device counts and events it
-    added (``common/device.py``'s lane), which the run's process takes into the job's, and for the
-    serving copy what its source read (``zarr_input.ZarrSource.report``). The GPU memory torch cached
+    added (``common/device.py``'s lane), which the run's process takes into the job's, for the
+    serving copy what its source read (``zarr_input.ZarrSource.report``), and the recording's runner
+    facts (``runner_facts.taken``), which the run's runner file states. The GPU memory torch cached
     for the fit is handed back after it, so an idle worker holds none."""
     from collections import Counter
 
@@ -1212,7 +1267,8 @@ def serve(
         for entry in lane.fallbacks[listed:]
     ]
     read = None if mark is None else source.report(task.recording.path, mark)
-    return ("done", task.counter, row, written, added, events, read)
+    facts = runner_facts.taken(task.recording.path)
+    return ("done", task.counter, row, written, added, events, read, facts)
 
 
 class Workers:
@@ -1463,9 +1519,10 @@ def run_at_once(
                 if number in running and tracker is not None:
                     tracker.step_of(items[number][0], step)
             elif kind == "done":
-                _, number, row, staged, added, events, read = message
+                _, number, row, staged, added, events, read, facts = message
                 workers.busy.pop(slot, None)
                 hold[number] = place_recording(out, number, items[number][0], row, staged)
+                runner_facts.take(items[number][0], facts)
                 budget.finished(CLOCK() - running.pop(number))
                 lane.take(added, events)
                 if read is not None and source is not None:
@@ -1718,6 +1775,34 @@ def merged_facts(recipe: Recipe, inputs: Sequence[ProductInput]) -> dict[str, An
         ) from error
 
 
+def merged_runner_facts(
+    recipe: Recipe, inputs: Sequence[ProductInput]
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The inputs' runner files, merged: every input's jobs, in the order of their run ids (then their
+    canonical text), so that the order of the inputs does not matter, and the facts of every input's
+    recordings (no two inputs hold a recording: ``merge_rows`` refuses that). An input without one, or
+    with one that is not of this recipe version, is ``InputUnusable``, by its number."""
+    jobs: list[dict[str, Any]] = []
+    by_recording: dict[str, dict[str, Any]] = {}
+    for number, item in enumerate(inputs, start=1):
+        if item.directory is None:
+            continue
+        try:
+            found = runner_facts.read(
+                item.directory / runner_facts.path(recipe.label), recipe.id, recipe.version
+            )
+        except FileNotFoundError as error:
+            raise InputUnusable("input {} holds no runner file".format(number)) from error
+        except (OSError, runner_facts.RunnerFileUnreadable) as error:
+            raise InputUnusable(
+                "input {}'s runner file cannot be read ({})".format(number, type(error).__name__)
+            ) from error
+        jobs.extend(found["jobs"])
+        by_recording.update(found["recordings"])
+    jobs.sort(key=lambda job: (str(job.get("run_id")), determinism.canonical_json(job)))
+    return jobs, by_recording
+
+
 def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     recipe = reading(REGISTRY[args.recipe], args, parser)
     if recipe.input != "bids":
@@ -1753,6 +1838,7 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
             raise InputUnusable(
                 "the inputs were made by another version of the recipe than the one running"
             )
+        merged_runner = merged_runner_facts(recipe, inputs)
         engine = shared("engine", [item.engine for item in inputs])
         seeds = shared("seeds", [item.seeds for item in inputs])
         # the merged rows were made by the inputs' build, never by the one that merges them: a dev
@@ -1824,6 +1910,7 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 started,
                 built_by,
                 resumed=sum(replaced) if args.resume else None,
+                merged_runner=merged_runner,
             )
             files.move_into_place(
                 staging, out, [*sorted(targets), table_name, record_name, *dataset_files(recipe)]

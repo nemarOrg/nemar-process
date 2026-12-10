@@ -213,6 +213,50 @@ def test_an_input_whose_table_or_record_cannot_be_read_is_refused_with_only_the_
     assert not out.exists()
 
 
+RUNNER = "desc-nemarfloor_runner.json"
+
+
+def test_the_merged_runner_file_lists_every_inputs_job_in_any_input_order(runs, cli, tmp_path):
+    """The runner file of a merge is written from its inputs' (never copied): their jobs, in an order
+    that does not depend on the inputs' order, and the facts of the recordings it holds."""
+    one, two = tmp_path / "one", tmp_path / "two"
+    assert merge(cli, one, runs["a"], runs["b"])[0] == 0
+    assert merge(cli, two, runs["b"], runs["a"])[0] == 0
+    assert (one / RUNNER).read_bytes() == (two / RUNNER).read_bytes()
+    merged = json.loads((one / RUNNER).read_text(encoding="utf-8"))
+    given = [json.loads((runs[name] / RUNNER).read_text(encoding="utf-8")) for name in "ab"]
+    assert merged["recipe"] == given[0]["recipe"] == given[1]["recipe"]
+    assert sorted(map(json.dumps, merged["jobs"])) == sorted(
+        json.dumps(job) for document in given for job in document["jobs"]
+    )
+    assert all(job["extensions"]["nemar"]["engine"]["threads"] == 1 for job in merged["jobs"])
+    assert merged["recordings"] == {}  # the floor states no fact of its own per recording
+
+
+@pytest.mark.parametrize("damage", ["missing", "another version", "not JSON"])
+def test_an_input_without_a_runner_file_of_this_version_is_refused(runs, cli, tmp_path, damage):
+    damaged = tmp_path / "damaged"
+    shutil.copytree(runs["a"], damaged)
+    runner = damaged / RUNNER
+    if damage == "missing":
+        runner.unlink()
+    elif damage == "another version":
+        document = json.loads(runner.read_text(encoding="utf-8"))
+        document["recipe"]["version"] = "0.0.0"
+        runner.write_text(json.dumps(document), encoding="utf-8")
+    else:
+        runner.write_text("not what it should be\n", encoding="utf-8")
+    out = tmp_path / "o"
+    code, _, err = merge(cli, out, runs["b"], damaged)
+    assert code == 6
+    if damage == "missing":
+        assert "input 2 holds no runner file" in err
+    else:
+        assert "input 2's runner file cannot be read (RunnerFileUnreadable)" in err
+    assert str(tmp_path) not in err
+    assert not out.exists()
+
+
 def test_the_dataset_identity_is_what_the_inputs_say_when_the_aggregate_is_told_nothing(
     runs, cli, tmp_path
 ):

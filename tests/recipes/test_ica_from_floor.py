@@ -178,11 +178,10 @@ def test_i2_every_file_but_the_record_is_the_same_bytes(both):
 
 
 def without_lineage_and_clock(record: dict) -> dict:
-    """The record less where the floor came from and the clock (the run's and each step's), and the
-    thread pools the engine stamp found loaded when the test made it (a fact of the test process)."""
+    """The record less where the floor came from and the clock (the run's and each step's). The
+    engine stamp holds no thread pool (a runner fact), so it is compared whole."""
     found = copy.deepcopy(record)
     found["extensions"]["nemar"]["ica"].pop("floor")
-    found["extensions"]["nemar"]["engine"].pop("threadpools")
     found["pipelineInfo"].pop("executionDate")
     for step in found["processingSteps"]:
         step.pop("executionDateTime")

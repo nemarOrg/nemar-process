@@ -73,7 +73,7 @@ def run_context(**given) -> RunContext:
     options = RECIPE.option_values(given)
     threads = RECIPE.threads_for(options)
     with determinism.pinned_threads(threads):
-        engine = determinism.engine_info(threads, RECIPE.engine_extra(options))
+        engine = determinism.engine_info(RECIPE.engine_extra(options))
     return dataclasses.replace(make_context(), engine=engine, options=options)
 
 
@@ -257,7 +257,9 @@ def test_two_runs_with_the_same_seed_threads_and_device_give_identical_weights_s
     # the seed is passed to the engine and recorded as passed, not left to a default
     step = next(s for s in product.record["processingSteps"] if s["stepId"] == "ica")
     assert step["parameters"]["seed"] == 5489
-    assert step["parameters"]["threads"] == 1
+    # the thread count is passed and is a runner fact: the runner facts state it, the plan does not
+    assert "threads" not in step["parameters"]
+    assert product.runner["processingSteps"]["ica"]["parameters"] == {"threads": 1}
     for suffix in (
         "weights.tsv",
         "sphere.tsv",
@@ -424,7 +426,13 @@ def test_the_pamica_block_is_the_engines_own_record_key_for_key(tiny):
     _, fit, product, _ = tiny
     block = block_of(product)
     etc = fit.eeg["etc"]["pamica"]
-    assert block["pamica"] == json.loads(json.dumps(etc))  # every key, under eegprep's name
+    # every key, under eegprep's name, but its thread count: a runner fact, which the runner facts
+    # state at the same path
+    engine_own = json.loads(json.dumps(etc))
+    assert product.runner["extensions"]["nemar"]["ica"]["pamica"] == {
+        "threads": engine_own.pop("threads")
+    }
+    assert block["pamica"] == engine_own
     assert block["pamica"]["backend"] == "AMICATorchNG"
     assert block["pamica"]["pipeline"] == "pamica.AMICA(backend='torch').fit"
     assert block["pamica"]["version"] == metadata.version("pamica") == steps.PAMICA_VERSION
@@ -892,8 +900,7 @@ def test_a_sound_recording_passes_the_guards_and_gives_the_product_of_the_asr_gu
 ):
     """The guards read the data and change nothing: the tiny recording passes both, and run again
     with the ASR limit lifted it gives the same files byte for byte. This compares the guard at its
-    default with the guard disabled, not with the code before the guards. The record aside, whose execution times and engine
-    stamp's thread pools (the first run of a process stamps none, as torch's OpenMP is not loaded yet)
+    default with the guard disabled, not with the code before the guards. The record aside, whose execution times
     differ between any two runs; with those removed it is the same too."""
     directory, fit, _, _ = tiny
     assert fit.rank == len(np.atleast_2d(fit.eeg["icaweights"]))
@@ -901,9 +908,7 @@ def test_a_sound_recording_passes_the_guards_and_gives_the_product_of_the_asr_gu
     tiny_run(tmp_path)
     written = sorted(p.relative_to(directory) for p in directory.rglob("*") if p.is_file())
     assert written == sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p.is_file())
-    volatile = re.compile(
-        rb'"(executionDate|executionDateTime)": "[^"]*"|"threadpools": \[[^\]]*\]'
-    )
+    volatile = re.compile(rb'"(executionDate|executionDateTime)": "[^"]*"')
     for name in written:
         first, second = (directory / name).read_bytes(), (tmp_path / name).read_bytes()
         if name.name.endswith("_signalJourney.json"):
@@ -1039,6 +1044,17 @@ def dataset_record_of(out: Path) -> dict:
     ]["nemar"]
 
 
+def runner_of(out: Path) -> dict:
+    """The job's runner file: every runner fact of the run, which no record states."""
+    return json.loads((out / "desc-nemarica_runner.json").read_text(encoding="utf-8"))
+
+
+def recording_facts_of(out: Path) -> dict:
+    """The runner facts of the one recording of a run, at their record paths."""
+    (facts,) = runner_of(out)["recordings"].values()
+    return facts
+
+
 def test_the_dataset_dataquality_document_summarizes_the_recipes_distributions(cli, tmp_path):
     """nemar-ica writes the neuroschema dataset document too: its own three metrics, the floor's three
     that the legacy summary bounded, and nemar-quality's brain share and MIR, which fill from the
@@ -1112,8 +1128,10 @@ def test_the_default_runs_on_the_cpu_when_no_gpu_is_visible_and_says_it_was_a_fa
         "no_gpu",
         True,
     )
-    assert ica["gpu_name"] is None
-    assert ica["threads"] == 1
+    assert not {"gpu_name", "threads"} & set(ica)  # runner facts
+    stated = recording_facts_of(tmp_path / "o")["extensions"]["nemar"]["ica"]
+    assert stated["gpu_name"] is None
+    assert stated["threads"] == 1
     assert ica["torch_version"] == metadata.version("torch")
     assert ica["image_flavor"] is None  # outside an image
     row = table_of(tmp_path / "o")[0]
@@ -1373,7 +1391,7 @@ def test_the_engine_stamp_names_the_engine_and_never_the_device():
 # ---- the threads, and the exact call each engine gets ---------------------------------------------
 
 
-def test_two_threads_reach_the_engine_the_stamp_and_the_record(cli, tmp_path, no_runner):
+def test_two_threads_reach_the_engine_and_the_runner_file_and_no_record(cli, tmp_path, no_runner):
     dataset = located_dataset(tmp_path / "ds")
     out = tmp_path / "o"
     assert (
@@ -1390,10 +1408,6 @@ def test_two_threads_reach_the_engine_the_stamp_and_the_record(cli, tmp_path, no
     )
     nemar = record_of(out)
     ica = nemar["ica"]
-    assert ica["threads"] == 2  # the device facts
-    assert ica["pamica"]["threads"] == 2  # what the engine says it ran with
-    assert nemar["engine"]["threads"] == 2
-    assert nemar["engine"]["environment"]["OMP_NUM_THREADS"] == "2"
     assert ica["bit_reproducible"] is None  # more than one thread: not stated
     (step,) = [
         s
@@ -1402,8 +1416,21 @@ def test_two_threads_reach_the_engine_the_stamp_and_the_record(cli, tmp_path, no
         ]
         if s["stepId"] == "ica"
     ]
-    assert step["parameters"]["threads"] == 2  # what the call passed
-    assert dataset_record_of(out)["ica_run"]["threads"] == 2
+    # every count is a runner fact: no record states one, the runner file states each
+    assert "threads" not in ica
+    assert "threads" not in ica["pamica"]
+    assert not {"threads", "threadpools"} & set(nemar["engine"])
+    assert "threads" not in step["parameters"]
+    assert "threads" not in dataset_record_of(out)["ica_run"]
+    runner = runner_of(out)
+    (job,) = runner["jobs"]
+    assert job["extensions"]["nemar"]["engine"]["threads"] == 2
+    assert job["extensions"]["nemar"]["engine"]["environment"]["OMP_NUM_THREADS"] == "2"
+    assert job["extensions"]["nemar"]["ica_run"]["threads"] == 2
+    stated = recording_facts_of(out)
+    assert stated["extensions"]["nemar"]["ica"]["threads"] == 2  # the device's runner facts
+    assert stated["extensions"]["nemar"]["ica"]["pamica"] == {"threads": 2}  # what the engine says
+    assert stated["processingSteps"]["ica"]["parameters"] == {"threads": 2}  # what the call passed
 
 
 PAMICA_KEYS = {
@@ -1549,19 +1576,25 @@ def test_the_dataset_record_states_the_run_and_the_recordings_per_device(cli, tm
     assert nemar["ica_run"] == {
         "engine": "pamica-torch",
         "device_requested": "auto",
-        "threads": 1,
         "max_iter": 5,
         # on the CPU auto runs one recording at a time, and reads no header for the rule
         "parallel": {
             "requested": "auto",
-            "width": 1,
             "k": 5,
-            "allocator_limit_mb": None,
             "context_mib": 494,
             "r_bound": None,
             "r_mib": None,
         },
     }
+    # the threads, the width and the allocator limit are runner facts, at the same path
+    (job,) = runner_of(tmp_path / "o")["jobs"]
+    assert job["extensions"]["nemar"]["ica_run"] == {
+        "threads": 1,
+        "parallel": {"width": 1, "allocator_limit_mb": None},
+    }
+    assert sorted(runner_of(tmp_path / "o")["recordings"]) == sorted(
+        row["path"] for row in table_of(tmp_path / "o")
+    )
     record = json.loads((tmp_path / "o" / "desc-nemarica_signalJourney.json").read_text("utf-8"))
     assert [s["stepId"] for s in record["processingSteps"]][-4:] == list(steps.STEP_ORDER)
     # the dataset-level steps hold only constants: what a run chooses is in `ica_run`
@@ -1775,7 +1808,7 @@ def test_a_released_image_names_its_flavor_in_the_device_facts(monkeypatch, tmp_
     flavor.write_text("cuda\n", encoding="ascii")
     monkeypatch.setattr(build, "FLAVOR_FILE", flavor)
     resolution = device.resolve("cpu", {})
-    facts = device.facts(resolution, threads=1)
+    facts = device.facts(resolution)
     assert facts["image_flavor"] == "cuda"
     assert facts["device"] == "cpu"
     assert facts["fallback"] is False

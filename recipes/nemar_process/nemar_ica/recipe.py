@@ -117,7 +117,8 @@ def dataset_steps_with_load(
     The floor's steps (with the input's load step, and the floor's own values) and the four of this
     recipe. The decomposition's
     settings that a run chooses (the engine, the device, the threads and the iterations) are not
-    constants and are stated in the record's ``ica_run``, never here.
+    constants and are stated in the record's ``ica_run`` (the threads in the job's runner file),
+    never here.
     """
     return [
         *floor.steps_with_load(load_function, load_parameters),
@@ -219,6 +220,10 @@ def run_facts(context: RunContext) -> dict[str, Any]:
     and after each (``fallbacks``, the first ``tally.FALLBACKS_CAP``, the rest counted in
     ``fallbacks_truncated``) and the growth of the GPU memory outside this process's
     torch allocator that counts as contention (``gpu_contention_mib``).
+
+    The thread count, the width plan's width and allocator limit, and each device event's widths and
+    readings are runner facts: the command takes them out of these extras and the job's runner file
+    states them (``cli.finalize``), so the dataset record keeps each event's word and recording.
 
     A merge of product directories (``aggregate``) has no options and ran no recording: it states
     none of them, and each row of the table still says the device its recording ran on; it states
