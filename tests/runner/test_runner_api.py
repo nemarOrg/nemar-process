@@ -24,10 +24,8 @@ def rig(tmp_path):
 
 
 def api_for(rig, **tuning):
-    from nemar_runner.logs import Log
-
-    log = Log(None, stream=rig.stream)
-    return Api(rig.config, SECRET, log, retune(rig.tuning, **tuning))
+    # the rig's own log: `rig.stream.text()` flushes it, so a line is read only once it is written
+    return Api(rig.config, SECRET, rig.log, retune(rig.tuning, **tuning))
 
 
 def test_the_secret_is_sent_only_to_the_exchange(rig):
@@ -220,13 +218,26 @@ def test_another_refusal_of_a_claim_with_the_disk_is_raised_as_before(rig):
     assert "claim_free_disk_refused" not in rig.stream.text()
 
 
-def test_a_refused_retry_is_raised_and_the_disk_stays_out(rig):
+def test_a_refused_retry_is_raised_and_leaves_the_disk_in(rig):
     api = api_for(rig)
     rig.routes.claims.extend([Response.json_body(400, {"error": "invalid_body"})] * 2)
     with pytest.raises(ApiError) as caught:
         api.claim(1, ["apptainer"], "amd64", 9)
     assert caught.value.word == "invalid_body"
-    assert [("free_disk_bytes" in b) for b in rig.routes.bodies("claim")] == [True, False]
+    # the claim without the field was refused too, so the field was not the cause: nothing is changed
+    assert "claim_free_disk_refused" not in rig.stream.text()
+    api.claim(1, ["apptainer"], "amd64", 9)
+    assert [("free_disk_bytes" in b) for b in rig.routes.bodies("claim")] == [True, False, True]
+
+
+def test_invalid_body_under_another_status_is_not_retried(rig):
+    api = api_for(rig)
+    rig.routes.claims.append(Response.json_body(422, {"error": "invalid_body"}))
+    with pytest.raises(ApiError) as caught:
+        api.claim(1, ["apptainer"], "amd64", 9)
+    assert (caught.value.status, caught.value.word) == (422, "invalid_body")
+    assert rig.routes.count("claim") == 1
+    assert "claim_free_disk_refused" not in rig.stream.text()
 
 
 def test_an_answer_that_is_not_the_contracts_is_refused_without_its_content(rig):
