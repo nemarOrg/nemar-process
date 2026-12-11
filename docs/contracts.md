@@ -182,6 +182,7 @@ The source is TypeScript, so the copy, `recipes/nemar_process/common/contract/ru
 It has its own pin, `tests/contract/nemar-cli-runner-facts-pin.json`: the nemar-cli commit (`8243dc00`, the merge commit of nemarOrg/nemar-cli#3041 on `dev`) and the copy's size and SHA-256.
 `tests/contract/test_runner_facts_drift.py` holds the copy to the pinned bytes without a checkout, and, with a checkout (`NEMAR_CLI_RUNNER_FACTS_DIR`, else `NEMAR_CLI_DIR`, else a `nemar-cli` directory beside this checkout) and bun, to what bun prints for nemar-cli's module at the pinned commit; it skips with a message without them, and fails under `NEMAR_REQUIRE_RUNNER_FACTS_DRIFT=1` or `NEMAR_REQUIRE_DRIFT=1`.
 CI's `launcher` job checks out exactly the pinned commit (sparse, the one file) into `.nemar-cli-runner-facts` and requires the comparison.
+An advisory CI job, `nemar-cli-runner-facts-latest` (in `nemar-cli-drift.yml`), warns without failing when nemar-cli's `dev` has changed `shared/contract/derivative-public-view.ts` since the pinned commit (or when the comparison cannot be made).
 A runner fact the recipes write that the lists do not name fails `tests/recipes/test_runner_facts.py`: the lists change in nemar-cli first, then this pin moves.
 
 To bump the pin:
