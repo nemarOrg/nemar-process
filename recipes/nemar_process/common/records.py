@@ -114,6 +114,11 @@ def _in_memory(step: plans.PlanStep) -> str:
     return "EEG working copy after {}".format(step.step_id)
 
 
+def plan_step(plan: plans.Plan, step_id: str) -> plans.PlanStep:
+    """The executed step ``step_id`` of ``plan``."""
+    return next(step for step in plan.steps if step.step_id == step_id)
+
+
 def _processing_steps(
     plan: plans.Plan,
     recording: Recording,
@@ -136,11 +141,13 @@ def _processing_steps(
                 }
             ]
         else:
+            # the step just before, or the earlier step whose working copy this one takes
+            read = previous if step.reads is None else plan_step(plan, step.reads)
             sources = [
                 {
                     "sourceType": "previousStepOutput",
-                    "stepId": previous.step_id,
-                    "outputId": _in_memory(previous),
+                    "stepId": read.step_id,
+                    "outputId": _in_memory(read),
                 }
             ]
         targets: list[dict[str, Any]] = [
@@ -183,7 +190,7 @@ def _processing_steps(
             "qualityMetrics": step.quality,
         }
         if previous is not None:
-            entry["dependsOn"] = [previous.step_id]
+            entry["dependsOn"] = [previous.step_id if step.reads is None else step.reads]
         steps.append(entry)
         previous = step
     return steps
