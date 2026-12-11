@@ -913,6 +913,7 @@ def test_an_eeg_store_whose_products_cannot_be_named_is_a_skipped_row(
         "desc-nemarfloor_decisions.json",
         "desc-nemarfloor_inputstores.json",
         "desc-nemarfloor_recordings.tsv",
+        "desc-nemarfloor_runner.json",
         "desc-nemarfloor_signalJourney.json",
     ]
     record = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())

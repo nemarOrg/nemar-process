@@ -1,0 +1,70 @@
+{
+  "format": "nemar.runner-facts.v1",
+  "jobs": [
+    {
+      "extensions": {
+        "nemar": {
+          "engine": {
+            "environment": {
+              "MKL_NUM_THREADS": "1",
+              "NUMEXPR_NUM_THREADS": "1",
+              "OMP_NUM_THREADS": "1",
+              "OPENBLAS_NUM_THREADS": "1"
+            },
+            "threadpools": [
+              {
+                "api": "openmp",
+                "num_threads": 1,
+                "version": null
+              }
+            ],
+            "threads": 1
+          },
+          "ica_run": {
+            "parallel": {
+              "allocator_limit_mb": null,
+              "width": 1
+            },
+            "threads": 1
+          }
+        }
+      },
+      "run_id": "ica-views-e2e"
+    }
+  ],
+  "recipe": {
+    "id": "nemar-ica",
+    "version": "1.0.0-b6"
+  },
+  "recordings": {
+    "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_eeg.edf": {
+      "extensions": {
+        "nemar": {
+          "ica": {
+            "gpu_allocator_limit_mb": null,
+            "gpu_memory_cap_mb": null,
+            "gpu_name": null,
+            "iclabel": {
+              "onnxruntime_threads": {
+                "inter_op": "default",
+                "intra_op": "default"
+              }
+            },
+            "pamica": {
+              "threads": 1
+            },
+            "parallel_width": 1,
+            "threads": 1
+          }
+        }
+      },
+      "processingSteps": {
+        "ica": {
+          "parameters": {
+            "threads": 1
+          }
+        }
+      }
+    }
+  }
+}

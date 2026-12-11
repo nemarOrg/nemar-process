@@ -27,6 +27,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import recipe_support
 from floor_replay_support import resigned
 from nemar_process import cli as command
 from nemar_process.common import determinism, device, files, io, records, versions
@@ -39,7 +40,7 @@ from nemar_process.nemar_floor.pipeline import process as floor_process
 from nemar_process.nemar_ica import floor_source, outputs, pipeline, steps
 from nemar_process.nemar_ica import recipe as ica_recipe
 from nemar_process.nemar_ica.options import Settings
-from recipe_support import DATASET, DATASET_ID, DATASET_VERSION, SOURCE_COMMIT, make_context
+from recipe_support import DATASET, DATASET_ID, DATASET_VERSION, ROOT, SOURCE_COMMIT, make_context
 from test_nemar_ica import TINY, cut_fixture, run_context
 from views_support import make_host
 
@@ -178,11 +179,10 @@ def test_i2_every_file_but_the_record_is_the_same_bytes(both):
 
 
 def without_lineage_and_clock(record: dict) -> dict:
-    """The record less where the floor came from and the clock (the run's and each step's), and the
-    thread pools the engine stamp found loaded when the test made it (a fact of the test process)."""
+    """The record less where the floor came from and the clock (the run's and each step's). The
+    engine stamp holds no thread pool (a runner fact), so it is compared whole."""
     found = copy.deepcopy(record)
     found["extensions"]["nemar"]["ica"].pop("floor")
-    found["extensions"]["nemar"]["engine"].pop("threadpools")
     found["pipelineInfo"].pop("executionDate")
     for step in found["processingSteps"]:
         step.pop("executionDateTime")
@@ -345,7 +345,7 @@ def other_dataset_version(found: dict) -> None:
     ("change", "word"),
     [
         (other_floor_version, "floor_version_refused"),
-        (lambda f: unknown_floor_version(f, "1.0.0-b6"), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-b7"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b4"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b3"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b5 "), "floor_version_refused"),
@@ -356,8 +356,8 @@ def other_dataset_version(found: dict) -> None:
     ],
     ids=[
         "version",
-        "b6",
-        "b4, the floor before this one",
+        "b7",
+        "b4, the last floor before b5",
         "b3",
         "b5 and a space",
         "upper-case b5",
@@ -613,11 +613,63 @@ def test_the_replayed_result_names_the_mains_the_stored_floor_decided_with(both,
     assert floor_steps.RECIPE_VERSION in steps.FLOOR_VERSIONS_ACCEPTED
 
 
-def test_only_the_floors_current_version_is_replayed():
+def test_only_the_floors_since_its_last_change_of_decision_are_replayed():
     """1.0.0-b5 changed the floor's decisions (the line-noise step, the flat-line rule, the window
-    step's call), so nothing of an earlier floor is reused: the accepted set is that one version."""
-    assert frozenset({floor_steps.RECIPE_VERSION}) == steps.FLOOR_VERSIONS_ACCEPTED
-    assert frozenset({"1.0.0-b5"}) == steps.FLOOR_VERSIONS_ACCEPTED
+    step's call), so nothing of an earlier floor is reused; 1.0.0-b6 changed none (the golden
+    decisions moved by their version alone), so the accepted set is those two versions."""
+    assert floor_steps.RECIPE_VERSION in steps.FLOOR_VERSIONS_ACCEPTED
+    assert frozenset({"1.0.0-b5", "1.0.0-b6"}) == steps.FLOOR_VERSIONS_ACCEPTED
+
+
+@pytest.fixture(scope="module")
+def stored_b5_floor(tmp_path_factory):
+    """The floor's product of the tiny recording made by this code under the 1.0.0-b5 label, as a floor
+    stored at b5 was made (the same decisions, its plan hashed under b5), and its decisions file."""
+    root = tmp_path_factory.mktemp("floor-b5")
+    (recording,) = io.discover(DATASET)
+    context = make_context()
+    directory = root / "product"
+    b5 = dataclasses.replace(floor_outputs.INFO, version="1.0.0-b5")
+    with determinism.pinned_threads():
+        loaded = cut_fixture()
+        inputs = loaded.inputs
+        result = floor_process(loaded, recipe_version="1.0.0-b5")
+        product = floor_outputs.write_product(
+            recording, context, directory, result, inputs, info=b5
+        )
+    found = decisions.for_dataset(
+        directory,
+        "nemarfloor",
+        [product.row],
+        recipe={"id": floor_steps.RECIPE_ID, "version": "1.0.0-b5"},
+        dataset={"id": DATASET_ID, "version": DATASET_VERSION, "source_commit": SOURCE_COMMIT},
+        engine=context.engine,
+        input_kind="bids",
+        table=TABLE,
+        image_digest=FLOOR_IMAGE,
+    )
+    path = floor_file(found, root / "desc-nemarfloor_decisions.json")
+    return path, found, product
+
+
+def test_a_floor_stored_at_b5_is_replayed_as_the_floor_run_in_the_job(
+    both, stored_b5_floor, tmp_path
+):
+    """nemar-ica 1.0.0-b6 admits and replays a floor stored at 1.0.0-b5: the run takes it (``admit``,
+    which a version outside ``FLOOR_VERSIONS_ACCEPTED`` refuses), the working copy and the decomposition
+    are the floor run in the job's, and the floor's part of the plan is the stored b5 floor's own hash."""
+    (job, _), _, _, _ = both
+    path, found, product = stored_b5_floor
+    assert found["recipe"] == {"id": "nemar-floor", "version": "1.0.0-b5"}
+    stored = floor_source.read(str(path))
+    assert floor_source.admit(stored, identity(), "bids") is stored
+    fit, written = ica_run(tmp_path / "out", stored)
+    for name in ("data", "icaweights", "icasphere", "icawinv", "icachansind"):
+        assert np.asarray(job.eeg[name]).tobytes() == np.asarray(fit.eeg[name]).tobytes(), name
+    assert fit.floor_plan_hash == product.record["extensions"]["nemar"]["plan_hash"]
+    assert fit.floor_plan_hash != job.floor_plan_hash  # hashed under b5, not the job's b6
+    floor = written.record["extensions"]["nemar"]["ica"]["floor"]
+    assert floor["recipe"] == {"id": "nemar-floor", "version": "1.0.0-b5"}
 
 
 # ---- the stored floor is shared, never copied per recording -----------------------------------------
@@ -658,3 +710,123 @@ def test_a_large_file_is_looked_up_once_per_recording(stored_floor, tmp_path):
     assert command.frozen({"floor_decisions": stored})["floor_decisions"] is stored
     assert len(stored.by_path) == 2000
     assert floor_source.document_for(stored, "r1999.edf")["recording"]["path"] == "r1999.edf"
+
+
+# The decisions file of a floor stored at 1.0.0-b5 by released code: nemar-process tag v0.1.10 (commit 8df99f0e,
+# the source of image 0.1.10, the first with nemar-floor 1.0.0-b5), run on the fixture dataset (its README).
+RELEASED_B5_DECISIONS = (
+    ROOT / "tests" / "fixtures" / "floor-b5-released" / "desc-nemarfloor_decisions.json"
+)
+# The plan hash of the fixture's floor at 1.0.0-b5, as the released b5 golden files pinned it
+# (tests/recipes/golden/nemar-floor-1.0.0-b5/decisions.json before the move to b6).
+RELEASED_B5_PLAN_HASH = "sha256:1626deae4b81381531871f67edb9a76a77245e17968cdfe6f8ec988c0011455f"
+
+
+def synthetic_b5_parent(root: Path) -> tuple[Path, str | None, str]:
+    """The floor's product made by this code under the b5 label (as ``stored_b5_floor``, on the whole
+    recording), its decisions file, the source commit it names and its recording's plan hash."""
+    (recording,) = io.discover(DATASET)
+    context = make_context()
+    b5 = dataclasses.replace(floor_outputs.INFO, version="1.0.0-b5")
+    with determinism.pinned_threads():
+        loaded = recipe_support.loaded_fixture()
+        inputs = loaded.inputs
+        result = floor_process(loaded, recipe_version="1.0.0-b5")
+        product = floor_outputs.write_product(
+            recording, context, root / "floor", result, inputs, info=b5
+        )
+    found = decisions.for_dataset(
+        root / "floor",
+        "nemarfloor",
+        [product.row],
+        recipe={"id": floor_steps.RECIPE_ID, "version": "1.0.0-b5"},
+        dataset={"id": DATASET_ID, "version": DATASET_VERSION, "source_commit": SOURCE_COMMIT},
+        engine=context.engine,
+        input_kind="bids",
+        table=TABLE,
+        image_digest=FLOOR_IMAGE,
+    )
+    path = floor_file(found, root / "desc-nemarfloor_decisions.json")
+    return path, SOURCE_COMMIT, found["recordings"][0]["plan_hash"]
+
+
+def released_b5_parent(root: Path) -> tuple[Path, str | None, str]:
+    """The released b5 decisions file as it is (it names no source commit: its run was given none)."""
+    found = json.loads(RELEASED_B5_DECISIONS.read_text(encoding="utf-8"))
+    return (
+        RELEASED_B5_DECISIONS,
+        found["dataset"]["source_commit"],
+        found["recordings"][0]["plan_hash"],
+    )
+
+
+@pytest.fixture(scope="module", params=["synthetic", "released"])
+def b5_parent_run(request, tmp_path_factory):
+    """nemar-ica 1.0.0-b6, the command, on the whole fixture recording, given a floor stored at 1.0.0-b5: one
+    made here by this code under the b5 label, and the one released code wrote (``RELEASED_B5_DECISIONS``), so
+    a change of the decisions format cannot pass on a synthetic parent alone. (the product, the parent's plan
+    hash)."""
+    root = tmp_path_factory.mktemp("b5-parent-" + request.param)
+    make = synthetic_b5_parent if request.param == "synthetic" else released_b5_parent
+    path, source_commit, plan_hash = make(root)
+    out = root / "product"
+    arguments = [
+        "run",
+        "nemar-ica",
+        "--dataset-dir",
+        str(DATASET),
+        "--out",
+        str(out),
+        "--dataset-id",
+        DATASET_ID,
+        "--dataset-version",
+        DATASET_VERSION,
+        *([] if source_commit is None else ["--source-commit", source_commit]),
+        "--floor-decisions",
+        str(path),
+        "--ica-device",
+        "cpu",
+        "--ica-max-iter",
+        "5",
+        "--ica-threads",
+        "1",
+    ]
+    err = StringIO()
+    with redirect_stdout(StringIO()), redirect_stderr(err):
+        code = command.main(arguments)
+    assert code == 0, err.getvalue()[-2000:]
+    return out, plan_hash
+
+
+def test_both_b5_parents_have_the_released_b5_plan_hash(b5_parent_run):
+    """The synthetic parent is the released b5's floor, not a look-alike: its recording's plan hash is the one
+    the released b5 golden files pinned, and the released file's is the same."""
+    _, plan_hash = b5_parent_run
+    assert plan_hash == RELEASED_B5_PLAN_HASH
+
+
+def test_a_b6_run_on_a_b5_floor_parent_keeps_every_runner_fact_in_its_runner_file(b5_parent_run):
+    """The lead's condition on accepting b5 floors (card B6): nemar-ica 1.0.0-b6 replaying a floor stored at
+    1.0.0-b5 writes its runner facts to its runner file and to no other file, as a run on a b6 floor does; the
+    b5 parent's own records, which hold its thread facts, are not part of the product."""
+    import test_runner_facts as facts
+
+    product, plan_hash = b5_parent_run
+    files = facts.product_files(product)
+    record = json.loads(
+        next(
+            data
+            for location, data in files.items()
+            if location.endswith("_signalJourney.json") and "/" in location
+        )
+    )
+    assert record["extensions"]["nemar"]["ica"]["floor"]["recipe"] == {
+        "id": "nemar-floor",
+        "version": "1.0.0-b5",
+    }
+    assert record["extensions"]["nemar"]["ica"]["floor"]["source"] == "stored"
+    assert record["extensions"]["nemar"]["ica"]["floor"]["plan_hash"] == plan_hash
+    assert [location for location in files if facts.is_private(location)] == [
+        "desc-nemarica_runner.json"
+    ]
+    assert facts.problems(files, "nemarica") == {}

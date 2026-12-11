@@ -493,20 +493,27 @@ def bit_reproducible(engine: str, device: str, threads: int) -> bool | None:
     return None
 
 
-def facts(
-    resolution: Resolution,
-    *,
-    threads: int,
-    gpu_memory_cap_mb: int | None = None,
-    gpu_allocator_limit_mb: int | None = None,
-) -> dict[str, Any]:
-    """The device facts of one recording's record, as the record and ``_ica.json`` state them.
+# A device as torch writes it: its kind, and for a GPU perhaps its index (``cuda:0``).
+TORCH_DEVICE = re.compile(r"(?P<kind>cuda|cpu)(?::(?P<index>[0-9]+))?")
 
-    ``gpu_memory_cap_mb`` is the cap the launcher passed (``NEMAR_GPU_MEMORY_MB``) as the job read
-    it when it first initialized CUDA, and ``gpu_allocator_limit_mb`` the most torch's allocator
-    could then reserve in this process, ``min(cap, the GPU's memory)`` (``GpuStart``); the CUDA
-    context and the CUDA libraries' own memory come on top of it. Both are None when the job never
-    initialized CUDA, and the cap is None too when none was passed.
+
+def device_kind(text: Any) -> tuple[Any, Any]:
+    """A device as a public record states it, and what of it is a runner fact: ``cuda:1`` is
+    ``("cuda", "cuda:1")``, the kind public and the whole text (the GPU's index) the runner file's;
+    ``cuda`` and ``cpu`` are themselves and no fact; any other value is left as it is."""
+    found = TORCH_DEVICE.fullmatch(text) if isinstance(text, str) else None
+    if found is None or found.group("index") is None:
+        return text, None
+    return found.group("kind"), text
+
+
+def facts(resolution: Resolution) -> dict[str, Any]:
+    """The device facts of one recording's record, as the record and ``_ica.json`` state them: which
+    kind of device ran and why, whether it was a fallback, and the versions of torch and the image.
+
+    They name no runner: the GPU's name, the memory cap and the allocator limit, and the thread
+    count are runner facts (``runner_facts``), which the job's runner file holds (``runner_facts``
+    below), never a record.
     """
     torch_version, torch_cuda = torch_facts()
     return {
@@ -514,11 +521,31 @@ def facts(
         "device": resolution.device,
         "device_reason": resolution.reason,
         "fallback": resolution.fallback,
+        "torch_version": torch_version,
+        "torch_cuda": torch_cuda,
+        "image_flavor": build.image_flavor(),
+    }
+
+
+def runner_facts(
+    resolution: Resolution,
+    *,
+    threads: int,
+    gpu_memory_cap_mb: int | None = None,
+    gpu_allocator_limit_mb: int | None = None,
+) -> dict[str, Any]:
+    """The runner facts of one recording's decomposition, which the job's runner file holds.
+
+    ``gpu_memory_cap_mb`` is the cap the launcher passed (``NEMAR_GPU_MEMORY_MB``) as the job read
+    it when it first initialized CUDA, and ``gpu_allocator_limit_mb`` the most torch's allocator
+    could then reserve in this process, ``min(cap, the GPU's memory)`` (``GpuStart``); the CUDA
+    context and the CUDA libraries' own memory come on top of it. Both are None when the job never
+    initialized CUDA, and the cap is None too when none was passed. ``gpu_name`` is the GPU's name
+    when the recording ran on one, and ``threads`` the pin of the run.
+    """
+    return {
         "gpu_memory_cap_mb": gpu_memory_cap_mb,
         "gpu_allocator_limit_mb": gpu_allocator_limit_mb,
         "gpu_name": gpu_name() if resolution.device == "cuda" else None,
-        "torch_version": torch_version,
-        "torch_cuda": torch_cuda,
         "threads": threads,
-        "image_flavor": build.image_flavor(),
     }

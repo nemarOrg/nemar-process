@@ -1,0 +1,22 @@
+{
+  "format": "nemar.bzx-pack-fixture.v1",
+  "description": "A root that writes format_version as 2.0: the comment states the integer 2, as RFC 8785 writes the number, so a writer that keeps 2.0 fails this vector.",
+  "entries": [
+    {
+      "path": "zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {\n    \"format\": \"biosigio-zarr\",\n    \"format_version\": 2.0,\n    \"biosigio_version\": \"0.1.0\",\n    \"channel_groups\": [\n      \"eeg_250hz\"\n    ]\n  }\n}\n"
+    },
+    {
+      "path": "eeg_250hz/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {\n    \"modality\": \"EEG\",\n    \"rate\": 250\n  }\n}\n"
+    },
+    {
+      "path": "eeg_250hz/0/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"array\",\n  \"shape\": [\n    1,\n    4\n  ],\n  \"data_type\": \"int16\",\n  \"chunk_grid\": {\n    \"name\": \"regular\",\n    \"configuration\": {\n      \"chunk_shape\": [\n        1,\n        4\n      ]\n    }\n  },\n  \"chunk_key_encoding\": {\n    \"name\": \"default\",\n    \"configuration\": {\n      \"separator\": \"/\"\n    }\n  },\n  \"fill_value\": 0,\n  \"codecs\": [\n    {\n      \"name\": \"bytes\",\n      \"configuration\": {\n        \"endian\": \"little\"\n      }\n    }\n  ],\n  \"attributes\": {},\n  \"dimension_names\": [\n    \"channel\",\n    \"time\"\n  ]\n}\n"
+    },
+    {
+      "path": "eeg_250hz/0/c/0/0",
+      "base64": "eIOZBVpceck="
+    }
+  ]
+}
