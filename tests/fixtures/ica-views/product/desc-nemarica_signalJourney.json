@@ -1,5 +1,5 @@
 {
-  "description": "nemar-ica 1.0.0-b5: dataset-level record of the decompositions (aggregates and per-recording summary table).",
+  "description": "nemar-ica 1.0.0-b6: dataset-level record of the decompositions (aggregates and per-recording summary table).",
   "extensions": {
     "nemar": {
       "counts": {
@@ -28,7 +28,7 @@
         {
           "location": "desc-nemarica_datagate.json",
           "role": "datagate.json",
-          "sha256": "9f4cd81f0389635b9e0971590c4ca21965d32b530faa82c582180d5b24e0379a",
+          "sha256": "8a01560404d77a39d13f3e686ae4ab344f84edbf6b1a2ce9003949bab9afccd5",
           "size": 407
         }
       ],
@@ -36,7 +36,7 @@
         "cpu": 1
       },
       "engine": {
-        "commonLayer": "1.0.0-b2",
+        "commonLayer": "1.0.0-b3",
         "environment": {
           "PYTHONHASHSEED": null
         },
@@ -55,7 +55,7 @@
       "floor": {
         "recipe": {
           "id": "nemar-floor",
-          "version": "1.0.0-b5"
+          "version": "1.0.0-b6"
         },
         "source": "in_job"
       },
@@ -78,18 +78,18 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:ef97dc5aafe96b033c003b22210bfbc690428c4dc36f2a68a0a07f8dec737bee": 1
+        "sha256:5e56374dafd12c2b2997277da8f530b4f15608fd4012237d8090988ce41df3ad": 1
       },
       "plan_hashes_truncated": 0,
       "process": {
         "build": "source",
         "commit": null,
-        "version": "0.1.11-dev2"
+        "version": "0.1.11-dev5"
       },
       "profile": "dataset",
       "recipe": {
         "id": "nemar-ica",
-        "version": "1.0.0-b5"
+        "version": "1.0.0-b6"
       },
       "recordings": [
         [
@@ -103,7 +103,7 @@
           21,
           282.0,
           200.0,
-          "sha256:ef97dc5aafe96b033c003b22210bfbc690428c4dc36f2a68a0a07f8dec737bee",
+          "sha256:5e56374dafd12c2b2997277da8f530b4f15608fd4012237d8090988ce41df3ad",
           "pamica-torch",
           20,
           56400,
@@ -122,7 +122,7 @@
           55.0,
           0.023719,
           null,
-          "d3528c12eec333b7a94b96c4590ffe95c2cb575b28e188468a7e8ecdd44bb652"
+          "57c26ba2577765e198e609da91266ee50a9e16e3006501edad5a769b17ea80f1"
         ]
       ],
       "recordings_table": {
@@ -161,20 +161,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "93d45ddda228a960565a24218655ff50d7ce38396b6e337bbd40152df52a7a88",
+        "sha256": "0e4aa0cea623751a197a08b32ba08b527beb2c958f9d4fe7aa5cfe71dd62c6a9",
         "size": 719
       },
       "report": {
         "discovered_count": 1,
-        "engine_version": "nemar-ica@1.0.0-b5/eegprep==0.5.0+172b4d483ba64782a42a27fcc928162a39708db7/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "engine_version": "nemar-ica@1.0.0-b6/eegprep==0.5.0+172b4d483ba64782a42a27fcc928162a39708db7/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-10T22:56:12Z",
+        "finished_utc": "2026-12-11T10:54:20Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-10T22:56:05Z",
+        "started_utc": "2026-12-11T10:54:16Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -185,10 +185,10 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-10T22:56:12Z",
+    "executionDate": "2026-12-11T10:54:20Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
-    "version": "1.0.0-b5"
+    "version": "1.0.0-b6"
   },
   "processingSteps": [
     {
@@ -686,7 +686,7 @@
       "software": {
         "functionCall": "nemar_process.qc.floor_metrics",
         "name": "nemar_process",
-        "version": "1.0.0-b2"
+        "version": "1.0.0-b3"
       },
       "stepId": "qc"
     },
