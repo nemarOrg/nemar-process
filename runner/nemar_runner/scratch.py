@@ -4,6 +4,12 @@ Everything a job writes or reads lives in `<root>/jobs/<job id>-<lease id>/` (mo
 launcher's output directory), `scratch/` (its scratch) and `home/`. Nothing is shared between jobs,
 and the whole directory is deleted when the job ends, whatever happened (`discard`), and every
 leftover is deleted when the runner starts (`sweep_leftovers`).
+
+The runner's disk for products (`disk_capacity`, sent as the claim's `free_disk_bytes`) is the free
+bytes of the root's volume, plus what the directories of the live jobs it holds already take there,
+less the `max_scratch_gb` reserve, never below zero. The Worker subtracts each held job's whole disk
+need from it, so what those jobs have written is added back here and never counted twice; the runner
+itself never subtracts a held job.
 """
 
 from __future__ import annotations
@@ -190,3 +196,37 @@ def sweep_leftovers(root: str, log: Log) -> int:
 def free_bytes(root: str) -> int:
     usage = shutil.disk_usage(root)
     return usage.free
+
+
+def occupied_bytes(path: str) -> int:
+    """The bytes the files under ``path`` take on its volume (`st_blocks` of 512 bytes, each inode
+    once), read without changing anything: never a `chmod`, never through a link. What cannot be
+    listed or read (a directory the entry closed, a file a container's user owns) is not counted, so
+    the figure can only be low. 0 when ``path`` is gone."""
+    total = 0
+    seen: set[tuple[int, int]] = set()
+    for directory, names, files in os.walk(path, followlinks=False):
+        for name in names + files:
+            try:
+                info = os.lstat(os.path.join(directory, name))
+            except OSError:
+                continue
+            key = (info.st_dev, info.st_ino)
+            if key in seen:
+                continue
+            seen.add(key)
+            total += getattr(info, "st_blocks", 0) * 512
+    return total
+
+
+def capacity(free: int, held: int, reserve: int) -> int:
+    """The runner's disk for products from its three terms: the volume's ``free`` bytes plus the
+    ``held`` bytes its live jobs' directories take, less the ``reserve``; never below zero."""
+    return max(0, free + held - reserve)
+
+
+def disk_capacity(root: str, held_dirs: list[str], reserve_bytes: int) -> int:
+    """The runner's disk for products: ``free_bytes(root)`` plus ``occupied_bytes`` of each directory
+    in ``held_dirs`` (the live jobs this runner holds), less ``reserve_bytes`` (`capacity`)."""
+    held = sum(occupied_bytes(path) for path in held_dirs)
+    return capacity(free_bytes(root), held, reserve_bytes)

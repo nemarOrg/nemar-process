@@ -102,6 +102,9 @@ def test_every_request_is_valid_against_the_pinned_schema_and_carries_the_user_a
     token_body = rig.routes.bodies("token")[0]
     assert token_body == {"protocol": "nemar.runner.v1", "runner_version": contract_version()}
     claim_body = rig.routes.bodies("claim")[0]
+    disk = claim_body.pop("free_disk_bytes")  # the runner's disk for products (test_runner_disk.py)
+    assert isinstance(disk, int)
+    assert disk >= 0
     assert claim_body == {
         "protocol": "nemar.runner.v1",
         "free_slots": 2,
