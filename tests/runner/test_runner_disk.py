@@ -1,8 +1,9 @@
 """The runner's disk for products, stated at every claim as `free_disk_bytes` (plan
-derivative-store-direct, card NP4): the free bytes of the root's volume, plus what the directories of
-the live jobs it holds take there, less the `max_scratch_gb` reserve, never below zero. The Worker
-subtracts every held job's disk need; the runner never does. Real files, a real job thread and a real
-child launcher throughout; the stand-in answers only NEMAR's routes."""
+derivative-store-direct, card NP4): the free bytes of the root's volume, plus what each live job it
+holds has written of its product (`out/`, the part the Worker counts in the job's `disk_bytes`; never
+`scratch/` or `home/`), less the `max_scratch_gb` reserve, never below zero. The Worker subtracts
+every held job's disk need; the runner never does. Real files, a real job thread and a real child
+launcher throughout; the stand-in answers only NEMAR's routes."""
 
 from __future__ import annotations
 
@@ -11,11 +12,13 @@ from pathlib import Path
 
 import pytest
 from nemar_runner import scratch
+from nemar_runner.config import Tuning
 from runner_support import SIF, Rig, claim_job, job_dir, make_launcher, wait_for
 
 MIB = 1024**2
 GIB = 1024**3
-WRITTEN = 16 * MIB  # what the held job writes before it waits
+WRITTEN = 16 * MIB  # what the held job writes of its product before it waits
+SCRATCH = 24 * MIB  # and of its scratch, which the Worker never counts and so is never added back
 # The volume's free bytes move under a test while it runs (other processes write to it): every
 # comparison with a reading of it allows this much either way. It is far below the reserve (1 GiB)
 # and the bytes the held job writes, so neither term can hide inside it.
@@ -23,13 +26,17 @@ SLACK = 4 * MIB
 
 
 def held_launcher(directory: Path, go: Path) -> Path:
-    """A launcher that writes ``WRITTEN`` bytes into its output directory, then waits for ``go``."""
+    """A launcher that writes ``WRITTEN`` bytes into its output directory and ``SCRATCH`` into its
+    scratch and home, then waits for ``go``."""
     return make_launcher(
         directory,
         "with open(os.path.join(OUT, 'product.bin'), 'wb') as h: h.write(os.urandom({}))\n"
+        "with open(os.path.join(os.environ['NEMAR_SCRATCH_DIR'], 's.bin'), 'wb') as h:\n"
+        "    h.write(os.urandom({}))\n"
+        "with open(os.path.join(os.environ['HOME'], 'h.bin'), 'wb') as h: h.write(os.urandom({}))\n"
         "open(os.path.join(OUT, 'written'), 'w').close()\n"
         "while not os.path.exists({!r}): time.sleep(0.02)\n"
-        "write_result()\n".format(WRITTEN, str(go)),
+        "write_result()\n".format(WRITTEN, SCRATCH, SCRATCH, str(go)),
     )
 
 
@@ -48,7 +55,7 @@ def rig(tmp_path):
     made.close()
 
 
-def test_every_claim_states_the_disk_and_a_held_jobs_directory_is_added_back(rig):
+def test_every_claim_states_the_disk_and_only_a_held_jobs_product_is_added_back(rig):
     agent = rig.agent()
     try:
         reserve = rig.config.max_scratch_gb * GIB
@@ -63,14 +70,17 @@ def test_every_claim_states_the_disk_and_a_held_jobs_directory_is_added_back(rig
 
         out = job_dir(rig, 1) / "out"
         wait_for(lambda: (out / "written").exists(), what="the held job's bytes")
-        occupied = scratch.occupied_bytes(str(job_dir(rig, 1)))
+        occupied = scratch.occupied_bytes(str(job_dir(rig, 1) / "out"))
         assert occupied >= WRITTEN
+        assert scratch.occupied_bytes(str(job_dir(rig, 1) / "scratch")) >= SCRATCH
+        assert scratch.occupied_bytes(str(job_dir(rig, 1) / "home")) >= SCRATCH
 
         before = scratch.free_bytes(str(rig.root))
         assert agent.claim_once() == []  # the second slot: the stand-in answers no job
         after = scratch.free_bytes(str(rig.root))
         second = rig.routes.bodies("claim")[1]["free_disk_bytes"]
-        # the held job's directory is added back, and the job itself is never subtracted
+        # the held job's product is added back, its scratch and home are not, and the job itself is
+        # never subtracted
         assert min(before, after) + occupied - reserve - SLACK <= second
         assert second <= max(before, after) + occupied - reserve + SLACK
         assert rig.routes.problems == []  # each body is the pinned schema's claim
@@ -117,3 +127,22 @@ def test_occupied_bytes_counts_blocks_once_and_never_follows_a_link(tmp_path):
     counted = scratch.occupied_bytes(str(job))
     assert 2 * MIB <= counted < 3 * MIB
     assert scratch.occupied_bytes(str(tmp_path / "gone")) == 0
+
+
+def test_a_product_reading_is_kept_for_five_minutes_and_a_lease_let_go_is_forgotten(tmp_path):
+    now = [1000.0]
+    readings = scratch.ProductReadings(300.0, clock=lambda: now[0])
+    job = tmp_path / "job"
+    (job / "out").mkdir(parents=True)
+    (job / "out" / "a.bin").write_bytes(os.urandom(MIB))
+    first = readings.total({"lease": str(job)})
+    assert first >= MIB
+    (job / "out" / "b.bin").write_bytes(os.urandom(2 * MIB))
+    now[0] += 299.0
+    assert readings.total({"lease": str(job)}) == first  # within five minutes: the reading kept
+    now[0] += 1.0
+    assert readings.total({"lease": str(job)}) >= first + 2 * MIB  # read again
+    assert readings.total({}) == 0
+    (job / "out" / "c.bin").write_bytes(os.urandom(MIB))
+    assert readings.total({"lease": str(job)}) >= first + 3 * MIB  # a lease held again is read anew
+    assert Tuning().product_reading_seconds == 300.0

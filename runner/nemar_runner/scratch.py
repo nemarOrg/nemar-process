@@ -5,11 +5,13 @@ launcher's output directory), `scratch/` (its scratch) and `home/`. Nothing is s
 and the whole directory is deleted when the job ends, whatever happened (`discard`), and every
 leftover is deleted when the runner starts (`sweep_leftovers`).
 
-The runner's disk for products (`disk_capacity`, sent as the claim's `free_disk_bytes`) is the free
-bytes of the root's volume, plus what the directories of the live jobs it holds already take there,
-less the `max_scratch_gb` reserve, never below zero. The Worker subtracts each held job's whole disk
-need from it, so what those jobs have written is added back here and never counted twice; the runner
-itself never subtracts a held job.
+The runner's disk for products (`capacity`, sent as the claim's `free_disk_bytes`) is the free bytes
+of the root's volume, plus what the live jobs it holds have written of the parts the Worker counts in
+each job's `disk_bytes`, less the `max_scratch_gb` reserve, never below zero. Those parts are the
+product, `out/`, and the files its launch staged, which no runner job has today (nemar-cli's claim
+never hands a disk claim a job whose launch stages any); never `scratch/` or `home/`. The Worker
+subtracts each held job's whole `disk_bytes`, so what a job has written of it is added back here and
+never counted twice; the runner itself never subtracts a held job (`ProductReadings`).
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import time
+from collections.abc import Callable
 from typing import NamedTuple
 
 from .logs import Log
@@ -225,8 +229,28 @@ def capacity(free: int, held: int, reserve: int) -> int:
     return max(0, free + held - reserve)
 
 
-def disk_capacity(root: str, held_dirs: list[str], reserve_bytes: int) -> int:
-    """The runner's disk for products: ``free_bytes(root)`` plus ``occupied_bytes`` of each directory
-    in ``held_dirs`` (the live jobs this runner holds), less ``reserve_bytes`` (`capacity`)."""
-    held = sum(occupied_bytes(path) for path in held_dirs)
-    return capacity(free_bytes(root), held, reserve_bytes)
+class ProductReadings:
+    """What each live job this runner holds has written of its product (`occupied_bytes` of its
+    `out/`), by lease, each read again at most every ``refresh_seconds``. A reading only grows while a
+    job runs, so one that is older than the last write is lower, and the capacity it adds to stays
+    conservative. A lease that is no longer held is forgotten. ``clock`` is `time.monotonic`; only a
+    test passes another."""
+
+    def __init__(self, refresh_seconds: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self._refresh = refresh_seconds
+        self._clock = clock
+        self._read: dict[str, tuple[float, int]] = {}
+
+    def total(self, held: dict[str, str]) -> int:
+        """The bytes of every held job's product: ``held`` maps each live lease to its job directory."""
+        now = self._clock()
+        for lease in [lease for lease in self._read if lease not in held]:
+            del self._read[lease]
+        total = 0
+        for lease, directory in held.items():
+            cached = self._read.get(lease)
+            if cached is None or now - cached[0] >= self._refresh:
+                cached = (now, occupied_bytes(os.path.join(directory, "out")))
+                self._read[lease] = cached
+            total += cached[1]
+        return total

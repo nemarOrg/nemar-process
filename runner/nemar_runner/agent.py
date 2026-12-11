@@ -66,6 +66,7 @@ class Agent:
         self._skipping: str | None = None  # why the last claim was declined, until one is sent
         self._threads: dict[str, threading.Thread] = {}  # by lease id
         self._dirs: dict[str, str] = {}  # each live job's directory, by lease id (`disk_capacity`)
+        self._products = scratch.ProductReadings(self.tuning.product_reading_seconds)
         self._latest: dict[str, threading.Thread] = {}  # the newest run of each job id
         self._states: dict[str, str | None] = {}
         self._lock_fd: int | None = None
@@ -222,13 +223,17 @@ class Agent:
 
     def disk_capacity(self) -> int:
         """The claim's `free_disk_bytes`: the runner's disk for products, its capacity and not what is
-        free after the jobs it holds (`scratch.disk_capacity`). The free bytes of the root's volume, plus
-        what the directories of the live jobs it holds take there (the Worker subtracts each of those
-        jobs' whole disk need, so what they wrote is added back), less the `max_scratch_gb` reserve.
-        A held job is never subtracted here. A reading that fails raises, and no claim is sent."""
+        free after the jobs it holds. The free bytes of the root's volume, plus what each live job it
+        holds has written of its product (`out/`, read at most every `product_reading_seconds`:
+        `scratch.ProductReadings`), less the `max_scratch_gb` reserve, never below zero. The Worker
+        subtracts each held job's whole `disk_bytes`, which counts the product and no `scratch/` or
+        `home/`, so only the product is added back. A held job is never subtracted here. A reading
+        that fails raises, and no claim is sent."""
         self._reap()
-        return scratch.disk_capacity(
-            self.config.root, list(self._dirs.values()), self.config.max_scratch_gb * GIB
+        return scratch.capacity(
+            scratch.free_bytes(self.config.root),
+            self._products.total(self._dirs),
+            self.config.max_scratch_gb * GIB,
         )
 
     def _start(self, job: contract.ClaimedJob) -> None:
