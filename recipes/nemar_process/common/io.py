@@ -36,7 +36,7 @@ from nemar_process.common.errors import (
 from nemar_process.common.params import jsonable, signature_defaults
 
 if TYPE_CHECKING:
-    from nemar_process.common.zarr_input import ServingStore
+    from nemar_process.common.zarr_input import ServingStore, SignalSource
 
 SUPPORTED = (".edf", ".bdf", ".vhdr", ".set")
 # The most channels times samples a recording may declare or hold and still be loaded. A float64
@@ -116,7 +116,8 @@ class Loaded:
     """A loaded recording and what the loader reported about it.
 
     ``serving`` names the store a recording of the Zarr serving copy was read from
-    (``zarr_input.ServingStore``); it is None for a dataset directory.
+    (``zarr_input.ServingStore``); it is None for a dataset directory. ``signal`` is what a signal
+    written from that store copies of it (``zarr_input.SignalSource``), when the load was asked for it.
     """
 
     eeg: dict[str, Any]
@@ -129,6 +130,7 @@ class Loaded:
     power_line_hz_declared: float | int | None
     inputs: list[dict[str, Any]]
     serving: ServingStore | None = None
+    signal: SignalSource | None = None
 
     def take(self) -> dict[str, Any]:
         """Hand the dataset to the caller and keep nothing: a long recording is gigabytes per copy.
