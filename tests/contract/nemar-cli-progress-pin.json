@@ -1,7 +1,7 @@
 {
-  "comment": "The nemar-cli commit the live progress contract is copied from (ADR 0134, epic nemarOrg/nemar-cli#2324): the closed nemar.progress.v1 schema and the counting vectors, the plugin manifest schema and its vectors, the vendored neuroschema bundle and its view registry the recipes validate plugin outputs against (ADR 0137), the naming vectors of nemar-cli's port of common/naming.py, four of neuroschema's view vectors (the record checks, the preset checks, the view digest and the component activations) that the views writer's tests replay, and the three standalone contracts (the local launch specification, the recipe progress file and the results report). All are written in nemar-cli and copied here byte for byte. The commit is 38998d82, the merge commit with which nemarOrg/nemar-cli#3052 (card SIG1c) landed on nemar-cli's dev: the runner schema's optional free_disk_bytes on the claim, every copy this pin names byte for byte as at the commit before it. Before it the pin named 18a77e4a, the merge commit with which nemarOrg/nemar-cli#2945 landed on nemar-cli's dev (nemar-floor and nemar-ica at 1.0.0-b5 in the registry and the vectors, the maps unchanged, for nemarOrg/nemar-process#175); until that merge the pin named c4279f3f, the head of that pull request's branch feature/z4-registry-b5, with the same copies byte for byte. Before them the pin named 5a93b1ae, the merge commit with which nemarOrg/nemar-cli#2866 landed on nemar-cli's dev (stacked on #2864: nemar-floor and nemar-ica at 1.0.0-b4 in the registry and the vectors, the maps unchanged, for nemarOrg/nemar-process#162); until that merge the pin named 8d55fcac, the head of that pull request's branch feat/recipes-b4, with the same copies byte for byte. Before them the pin named 5e64cf6a, the merge commit with which nemarOrg/nemar-cli#2586 landed on nemar-cli's dev (card C5: nemar-floor 1.0.0-b3 and, for card P2, nemar-ica 1.0.0-b3 in the registry and vectors, and the 4 MiB cap on a recording's record that the floor's writer holds to), with nemarOrg/nemar-cli#2594 in it: the b3 maps with Zapline-plus's one line_noise step in place of line_noise_50 and line_noise_60 (nemarOrg/nemar-process#142), and ADR 0137's line-noise paragraph amended. Until that merge the pin named 56700b87 on nemarOrg/nemar-cli#2586's branch, which the merge keeps reachable. The neuroschema bundle is the 0.6.2 copy on nemar-cli's dev branch (the 0.6.1 re-vendor was nemar-cli #2439, issue #2411). Bump it deliberately: see docs/contracts.md. CI checks out exactly this commit; tests/contract/test_progress_drift.py compares against it.",
+  "comment": "The nemar-cli commit the live progress contract is copied from (ADR 0134, epic nemarOrg/nemar-cli#2324): the closed nemar.progress.v1 schema and the counting vectors, the plugin manifest schema and its vectors, the vendored neuroschema bundle and its view registry the recipes validate plugin outputs against (ADR 0137), the naming vectors of nemar-cli's port of common/naming.py, four of neuroschema's view vectors (the record checks, the preset checks, the view digest and the component activations) that the views writer's tests replay, and the three standalone contracts (the local launch specification, the recipe progress file and the results report). All are written in nemar-cli and copied here byte for byte. The commit is 8bea3643, the head of nemarOrg/nemar-cli#3059's branch feature/recipes-b6 (card B6: nemar-floor and nemar-ica at 1.0.0-b6 in the registry and the vectors, the floor's map counting signal at quality, each recipe's 1.0.0-b5 map retired; the runner schema's disk_bytes from nemarOrg/nemar-cli#3055; the .bzx packing vectors, folded into this pin, the same bytes as at 220b13d2); it moves to that pull request's merge commit on nemar-cli's dev before this repository's pull request merges. Before it the pin named 38998d82, the merge commit with which nemarOrg/nemar-cli#3052 (card SIG1c) landed on nemar-cli's dev: the runner schema's optional free_disk_bytes on the claim, every copy this pin names byte for byte as at the commit before it. Before that the pin named 18a77e4a, the merge commit with which nemarOrg/nemar-cli#2945 landed on nemar-cli's dev (nemar-floor and nemar-ica at 1.0.0-b5 in the registry and the vectors, the maps unchanged, for nemarOrg/nemar-process#175); until that merge the pin named c4279f3f, the head of that pull request's branch feature/z4-registry-b5, with the same copies byte for byte. Before them the pin named 5a93b1ae, the merge commit with which nemarOrg/nemar-cli#2866 landed on nemar-cli's dev (stacked on #2864: nemar-floor and nemar-ica at 1.0.0-b4 in the registry and the vectors, the maps unchanged, for nemarOrg/nemar-process#162); until that merge the pin named 8d55fcac, the head of that pull request's branch feat/recipes-b4, with the same copies byte for byte. Before them the pin named 5e64cf6a, the merge commit with which nemarOrg/nemar-cli#2586 landed on nemar-cli's dev (card C5: nemar-floor 1.0.0-b3 and, for card P2, nemar-ica 1.0.0-b3 in the registry and vectors, and the 4 MiB cap on a recording's record that the floor's writer holds to), with nemarOrg/nemar-cli#2594 in it: the b3 maps with Zapline-plus's one line_noise step in place of line_noise_50 and line_noise_60 (nemarOrg/nemar-process#142), and ADR 0137's line-noise paragraph amended. Until that merge the pin named 56700b87 on nemarOrg/nemar-cli#2586's branch, which the merge keeps reachable. The neuroschema bundle is the 0.6.2 copy on nemar-cli's dev branch (the 0.6.1 re-vendor was nemar-cli #2439, issue #2411). Bump it deliberately: see docs/contracts.md. CI checks out exactly this commit; tests/contract/test_progress_drift.py compares against it.",
   "repository": "nemarOrg/nemar-cli",
-  "ref": "38998d821288e611c55a074b5e133453e4268efb",
+  "ref": "8bea3643d4e71acf8f9a2846713478188d414f39",
   "schema": {
     "source": "shared/contract/compute-progress.schema.json",
     "copy": "launcher/schema/compute-progress.v1.json",
@@ -11,8 +11,8 @@
   "vectors": {
     "source": "shared/contract/compute-progress-vectors.json",
     "copy": "tests/contract/compute-progress-vectors.json",
-    "sha256": "ec025fb9f31b075dfcebc3c590d776ce6bd25c017346107d9e85cbd1036b4ecb",
-    "bytes": 21547
+    "sha256": "c530afc24503c846db3925ad5dd3243a940935cd386db607c6adb2f2b440d148",
+    "bytes": 23445
   },
   "plugin_manifest": {
     "source": "shared/contract/plugin-manifest.schema.json",
@@ -98,5 +98,41 @@
     "launch_contract": "shared/contract/compute-launch.ts",
     "outputs_body_limit": "backend/src/services/compute-records.ts",
     "quality_route": "shared/contract/quality-route.ts"
+  },
+  "bzx_pack": {
+    "comment": "The .bzx packing rule's vectors and their fixtures (nemar-cli ADR 0176 decision 6), copied byte for byte from nemar-cli at this pin's ref, with the progress contract's copies: one nemar-cli commit, one checkout and one requirement for both (card B6 folded the separate bzx pin into this one). recipes/nemar_process/common/bzx.py reproduces every vector (tests/recipes/test_bzx_pack.py), and the view-digest vectors its reader replays are this pin's view_digest_vectors; tests/contract/test_bzx_pack_drift.py compares the copies with nemar-cli at this ref. Bump it deliberately: see docs/contracts.md.",
+    "vectors": {
+      "source": "shared/contract/bzx-pack-vectors.json",
+      "copy": "tests/contract/bzx-pack-vectors.json",
+      "sha256": "fb40d2b075fde0cdc195d4daaa984a4dc049c32d6bf3023290b41629b719d9f9",
+      "bytes": 11898
+    },
+    "fixtures": [
+      {
+        "source": "shared/contract/bzx-pack-fixtures/empty-data.json",
+        "copy": "tests/contract/bzx-pack-fixtures/empty-data.json",
+        "sha256": "9866700749f6b440d9c3b7eca50f6a492db06459100e2d765e4608aabe15719d"
+      },
+      {
+        "source": "shared/contract/bzx-pack-fixtures/minimal.json",
+        "copy": "tests/contract/bzx-pack-fixtures/minimal.json",
+        "sha256": "ab924cff52d07671dd50ea90f8a8f4c69431d88cf6c3ea7d7adede78f16fe447"
+      },
+      {
+        "source": "shared/contract/bzx-pack-fixtures/nested.json",
+        "copy": "tests/contract/bzx-pack-fixtures/nested.json",
+        "sha256": "58de50e90e5fafcecececaa5e50341ea778d566c51889bbe346be061dc167a9e"
+      },
+      {
+        "source": "shared/contract/bzx-pack-fixtures/non-ascii.json",
+        "copy": "tests/contract/bzx-pack-fixtures/non-ascii.json",
+        "sha256": "0bfcbee40902ab8c4b92e08a567b29d6a3b2b262b8af228ff73025ffcdcae92a"
+      },
+      {
+        "source": "shared/contract/bzx-pack-fixtures/version-float.json",
+        "copy": "tests/contract/bzx-pack-fixtures/version-float.json",
+        "sha256": "c9b0942015f9a8f4930a387619c81ec8829538b64dbdca354869d1f98ddecf3e"
+      }
+    ]
   }
 }

@@ -247,7 +247,13 @@
                 ]
               },
               "gpus": { "type": "integer", "minimum": 0, "maximum": 8 },
-              "minutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+              "minutes": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "disk_bytes": {
+                "description": "Only in the answer to a claim that stated free_disk_bytes: the job's disk need on the runner, its byte bound plus what its launch stages there first. The Worker admits a claim on each job's byte bound; this equals disk_bytes while no runner job stages input (a guard test holds that). A runner need not read it.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
             }
           }
         },
