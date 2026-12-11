@@ -35,13 +35,15 @@ A dataset's cell for a checkpoint is `passed/total`, where the total is the numb
 
 ### `nemar-floor`
 
-From `STEP_ORDER` and `PRE_CHECKS` in `recipes/nemar_process/nemar_floor/steps.py`:
+From `STEP_ORDER`, `ZARR_STEPS` and `PRE_CHECKS` in `recipes/nemar_process/nemar_floor/steps.py`:
 
 | Step | Checkpoint |
 |---|---|
 | `load`, `signal_channels` | `import` |
 | `flatline`, `drift`, `line_noise_measure`, `line_noise`, `qc_amplitude`, `bad_channels`, `bad_windows` | `preprocess` |
-| `qc` | `quality` |
+| `qc`, then `signal` (the Zarr input only, from `1.0.0-b6`) | `quality` |
+
+`signal` writes a recording's cleaned EEG on the Zarr input ([recipes.md](recipes.md), "The cleaned EEG"); it is a step of that input's record that `STEP_ORDER` does not list, so the archive input never names it and `nemar-ica`'s map does not hold it.
 
 ### `nemar-ica`
 

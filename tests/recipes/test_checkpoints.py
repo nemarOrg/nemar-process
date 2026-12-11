@@ -38,12 +38,28 @@ def without_pre_checks(checkpoints, pre_checks) -> tuple:
     return tuple(step for step in flatten(checkpoints) if step not in pre_checks)
 
 
-def test_the_floors_map_is_its_step_order_and_its_pre_check():
+def test_the_floors_map_is_its_step_order_its_zarr_steps_and_its_pre_check():
     assert (
         without_pre_checks(floor_steps.CHECKPOINTS, floor_steps.PRE_CHECKS)
-        == floor_steps.STEP_ORDER
+        == floor_steps.STEP_ORDER + floor_steps.ZARR_STEPS
     )
     assert set(floor_steps.PRE_CHECKS) <= set(dict(floor_steps.CHECKPOINTS)["preprocess"])
+    assert set(floor_steps.ZARR_STEPS) <= set(dict(floor_steps.CHECKPOINTS)["quality"])
+
+
+def test_each_input_of_the_floor_states_the_steps_its_map_counts():
+    """On a dataset directory the record's steps are ``STEP_ORDER``; on the Zarr input they are
+    ``STEP_ORDER`` then ``ZARR_STEPS`` (``signal``), whose id is the signal writer's."""
+    from nemar_process.common import signal
+    from nemar_process.nemar_floor import recipe as floor_recipe
+    from nemar_process.nemar_floor import zarr_recipe
+
+    assert tuple(s.step_id for s in floor_recipe.dataset_steps()) == floor_steps.STEP_ORDER
+    assert (
+        tuple(s.step_id for s in zarr_recipe.dataset_steps())
+        == floor_steps.STEP_ORDER + floor_steps.ZARR_STEPS
+    )
+    assert floor_steps.ZARR_STEPS == (signal.STEP_ID,)
 
 
 def test_the_ica_map_is_the_floors_steps_then_its_own():
@@ -56,7 +72,7 @@ def test_the_ica_map_is_the_floors_steps_then_its_own():
     assert set(ica_steps.PRE_CHECKS) <= set(dict(ica_steps.CHECKPOINTS)["preprocess"])
     preprocess = dict(ica_steps.CHECKPOINTS)["preprocess"]
     assert "qc" in preprocess  # the floor's qc, re-run as preparation, is not ica's quality
-    assert dict(floor_steps.CHECKPOINTS)["quality"] == ("qc",)
+    assert dict(floor_steps.CHECKPOINTS)["quality"] == ("qc", "signal")
 
 
 @pytest.mark.parametrize("module", [floor_steps, ica_steps])

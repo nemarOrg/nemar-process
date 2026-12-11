@@ -344,7 +344,7 @@ def other_dataset_version(found: dict) -> None:
     ("change", "word"),
     [
         (other_floor_version, "floor_version_refused"),
-        (lambda f: unknown_floor_version(f, "1.0.0-b6"), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-b7"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b4"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b3"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b5 "), "floor_version_refused"),
@@ -355,8 +355,8 @@ def other_dataset_version(found: dict) -> None:
     ],
     ids=[
         "version",
-        "b6",
-        "b4, the floor before this one",
+        "b7",
+        "b4, the last floor before b5",
         "b3",
         "b5 and a space",
         "upper-case b5",
@@ -612,11 +612,63 @@ def test_the_replayed_result_names_the_mains_the_stored_floor_decided_with(both,
     assert floor_steps.RECIPE_VERSION in steps.FLOOR_VERSIONS_ACCEPTED
 
 
-def test_only_the_floors_current_version_is_replayed():
+def test_only_the_floors_since_its_last_change_of_decision_are_replayed():
     """1.0.0-b5 changed the floor's decisions (the line-noise step, the flat-line rule, the window
-    step's call), so nothing of an earlier floor is reused: the accepted set is that one version."""
-    assert frozenset({floor_steps.RECIPE_VERSION}) == steps.FLOOR_VERSIONS_ACCEPTED
-    assert frozenset({"1.0.0-b5"}) == steps.FLOOR_VERSIONS_ACCEPTED
+    step's call), so nothing of an earlier floor is reused; 1.0.0-b6 changed none (the golden
+    decisions moved by their version alone), so the accepted set is those two versions."""
+    assert floor_steps.RECIPE_VERSION in steps.FLOOR_VERSIONS_ACCEPTED
+    assert frozenset({"1.0.0-b5", "1.0.0-b6"}) == steps.FLOOR_VERSIONS_ACCEPTED
+
+
+@pytest.fixture(scope="module")
+def stored_b5_floor(tmp_path_factory):
+    """The floor's product of the tiny recording made by this code under the 1.0.0-b5 label, as a floor
+    stored at b5 was made (the same decisions, its plan hashed under b5), and its decisions file."""
+    root = tmp_path_factory.mktemp("floor-b5")
+    (recording,) = io.discover(DATASET)
+    context = make_context()
+    directory = root / "product"
+    b5 = dataclasses.replace(floor_outputs.INFO, version="1.0.0-b5")
+    with determinism.pinned_threads():
+        loaded = cut_fixture()
+        inputs = loaded.inputs
+        result = floor_process(loaded, recipe_version="1.0.0-b5")
+        product = floor_outputs.write_product(
+            recording, context, directory, result, inputs, info=b5
+        )
+    found = decisions.for_dataset(
+        directory,
+        "nemarfloor",
+        [product.row],
+        recipe={"id": floor_steps.RECIPE_ID, "version": "1.0.0-b5"},
+        dataset={"id": DATASET_ID, "version": DATASET_VERSION, "source_commit": SOURCE_COMMIT},
+        engine=context.engine,
+        input_kind="bids",
+        table=TABLE,
+        image_digest=FLOOR_IMAGE,
+    )
+    path = floor_file(found, root / "desc-nemarfloor_decisions.json")
+    return path, found, product
+
+
+def test_a_floor_stored_at_b5_is_replayed_as_the_floor_run_in_the_job(
+    both, stored_b5_floor, tmp_path
+):
+    """nemar-ica 1.0.0-b6 admits and replays a floor stored at 1.0.0-b5: the run takes it (``admit``,
+    which a version outside ``FLOOR_VERSIONS_ACCEPTED`` refuses), the working copy and the decomposition
+    are the floor run in the job's, and the floor's part of the plan is the stored b5 floor's own hash."""
+    (job, _), _, _, _ = both
+    path, found, product = stored_b5_floor
+    assert found["recipe"] == {"id": "nemar-floor", "version": "1.0.0-b5"}
+    stored = floor_source.read(str(path))
+    assert floor_source.admit(stored, identity(), "bids") is stored
+    fit, written = ica_run(tmp_path / "out", stored)
+    for name in ("data", "icaweights", "icasphere", "icawinv", "icachansind"):
+        assert np.asarray(job.eeg[name]).tobytes() == np.asarray(fit.eeg[name]).tobytes(), name
+    assert fit.floor_plan_hash == product.record["extensions"]["nemar"]["plan_hash"]
+    assert fit.floor_plan_hash != job.floor_plan_hash  # hashed under b5, not the job's b6
+    floor = written.record["extensions"]["nemar"]["ica"]["floor"]
+    assert floor["recipe"] == {"id": "nemar-floor", "version": "1.0.0-b5"}
 
 
 # ---- the stored floor is shared, never copied per recording -----------------------------------------

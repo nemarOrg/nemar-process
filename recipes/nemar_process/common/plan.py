@@ -218,9 +218,9 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "min_grad_norm": "float",
     },
     "eegprep.pop_iclabel": {"icversion": "str"},
-    # nemar-floor's last step on the Zarr input (``common/signal.py``, nemar-cli ADR 0176): the writer
-    # and its version, the sample type and quantization rule, the codec and chunking, the view levels,
-    # the packing rule's version and the upload bound.
+    # nemar-floor's last step on the Zarr input from 1.0.0-b6 on (``common/signal.py``, nemar-cli ADR
+    # 0176): the writer and its version, the sample type and quantization rule, the codec and chunking,
+    # the view levels, the packing rule's version and the upload bound.
     "nemar_process.common.signal.write_signal": {
         "writer": "str",
         "writer_version": "str",

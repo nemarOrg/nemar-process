@@ -12,7 +12,7 @@ On this input only, the floor writes one more file per recording, its cleaned EE
 (``{stem}_desc-nemarfloor_eeg.bzx``, nemar-cli ADR 0176): the working copy after the bad-channel
 step, every sample, by ``common/signal.py``, as a last step ``signal`` (``signal_stage``). It is not a
 step of ``STEP_ORDER``, which the floor on a dataset directory and nemar-ica share, and which write
-no signal.
+no signal: it is the one step of ``steps.ZARR_STEPS``, which the checkpoint map counts at ``quality``.
 """
 
 from __future__ import annotations
@@ -99,12 +99,16 @@ OPTIONS = (
 
 
 def dataset_steps() -> list[DatasetStep]:
-    """The floor's steps, the load step eegprep-lean's whole-recording read, and then ``signal``."""
+    """The floor's steps, the load step eegprep-lean's whole-recording read, and then the steps of
+    this input only (``steps.ZARR_STEPS``: ``signal``)."""
+    own = [DatasetStep(signal.STEP_ID, signal.FUNCTION, signal.parameters(), signal.DESCRIPTION)]
+    if tuple(step.step_id for step in own) != steps.ZARR_STEPS:
+        raise ValueError("the Zarr input's own steps are not the recipe's ZARR_STEPS, in its order")
     return [
         *floor.steps_with_load(
             zarr_input.LOAD_FUNCTION, zarr_input.load_parameters(zarr_input.DEFAULT_MAX_BYTES)
         ),
-        DatasetStep(signal.STEP_ID, signal.FUNCTION, signal.parameters(), signal.DESCRIPTION),
+        *own,
     ]
 
 

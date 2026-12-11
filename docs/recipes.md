@@ -216,7 +216,7 @@ Two things are decided from it.
 It is one billion values, which is 8 GB for a float64 copy and about 24 GB at the peak of three copies; 64 channels at 500 Hz for eight hours fits, 256 channels at 1 kHz for two hours does not.
 It is the arithmetic of the peak and not a measurement, and the scale measurement that replaces it is listed in `docs/unverified.md`.
 
-## `nemar-floor` 1.0.0-b5: the steps
+## `nemar-floor` 1.0.0-b6: the steps
 
 Every call is eegprep at the commit the lock pins: eegprep 0.5.0 as the owner's `develop` branch says it, with every record naming the commit too (`0.5.0+<commit>`, below).
 The order is the plan's, which differs from the design's in one place (decision O1): flatline runs before the drift filter, on the unfiltered copy.
@@ -526,7 +526,7 @@ So a recipe author who wants a new version published directly writes its runner 
 
 ### The per-recording record
 
-`pipelineInfo.name` is `nemar-floor` and `pipelineInfo.version` is `1.0.0-b5`.
+`pipelineInfo.name` is `nemar-floor` and `pipelineInfo.version` is `1.0.0-b6`.
 `processingSteps` has one entry per executed step in order, each with `stepId`, `name` (the function's dotted path; a test imports every one), `software`, `parameters` (what is hashed), `inputSources`, `outputTargets` (an in-memory target and, on the step that produced it, a file target), `dependsOn`, `executionDateTime` and `qualityMetrics`.
 `extensions.nemar` holds what the schema has no field for: the `recipe`, the `dataset` identity, the `recording`, the `inputs` and `outputs` with their size and SHA-256 (the schema's output targets have no checksum field), the `engine` (versions, the thread pin, the pools threadpoolctl found, the thread variables seen, the common layer's version, and `torch` and `pamica` when they are installed), the `process` block, the `image` (`digest` and `tag`), the `seeds`, the `rules` that fired, the `skipped_steps` with reasons, the `plan_hash`, the `mask_grid` (above) and the `run_id`.
 A recording whose recipe writes quality views (nemar-cli ADR 0137) adds `views`, its view declarations as neuroschema 0.6.0 defines them, and, when the run skipped a view it declares for other recordings, `views_skipped` (`{key, kind, reason}`); each view file is an output target of the step that wrote it and an `outputs` entry, and `records.views_problems` holds every declaration to the files written ([plugins.md](plugins.md#as-built-loading-running-rendering)). The floor writes no view, so its record has neither key. No plugin's view file may take a name of a recipe's own files, the record's included, compared case-folded (`views.RESERVED_SUFFIXES`), and `write_product` refuses two files of one case-folded name (`duplicate_file`).
@@ -804,7 +804,7 @@ It compares the samples byte for byte, every header field, the keep vectors, the
 ## The fixture
 
 `tests/fixtures/eeg/` holds one real recording and its sidecars (see its README for the source, the license and the checksums).
-Observed on the reference machine (macOS arm64) at `nemar-floor` `1.0.0-b5`, from the golden files in `tests/recipes/golden/nemar-floor-1.0.0-b5/` and the floor's metrics in the checked-in `nemar-ica` product, which embeds the floor (`tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json`).
+Observed on the reference machine (macOS arm64) at `nemar-floor` `1.0.0-b6`, from the golden files in `tests/recipes/golden/nemar-floor-1.0.0-b6/` and the floor's metrics in the checked-in `nemar-ica` product, which embeds the floor (`tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json`).
 No flat channel, no all-channel flat stretch and no bad channel (RANSAC removes none once the 60 Hz line is taken out); 36 bad segments (21,956 of 56,400 samples), so 61.0709 percent good samples; 100 percent good channels (21 of 21); a drift kernel of 1,005 samples.
 The recording stands alone and declares 60 Hz, so its mains is 60 Hz by `declared`; a line stands there (`E` 17.2 dB), one round is kept (four chunks, each with a detected peak, removing 4, 2, 4 and 4 components) and the status is `cleaned`: `E` falls to 3.6 dB.
 Line noise is 0.072 dB at 50 Hz and 7.480 dB at 60 Hz before the step, and 0.128 dB and 0.835 dB after it.
@@ -814,7 +814,7 @@ The window step removes more than a third of the samples on this recording (more
 
 `nemar-recipe run nemar-floor --input zarr --out DIR --dataset-id ID --dataset-version TAG --source-commit SHA --image-digest sha256:HEX --zarr-base https://zarr.nemar.org` runs the floor's steps, unchanged, on every EEG store of a dataset's Zarr serving copy, read whole over HTTPS, with nothing downloaded to disk.
 The input is the serving copy (EEG resampled to 250 Hz at most, 16-bit), not the archived recordings, and every record says so (`extensions.nemar.input.profile` is `serving`).
-It is the same recipe as the floor on a dataset directory: `pipelineInfo.name` is `nemar-floor`, the version is `1.0.0-b5` for both inputs (one recipe, one version; the version rule is under 'For the next recipe'), and the product label is `nemarfloor`.
+It is the same recipe as the floor on a dataset directory: `pipelineInfo.name` is `nemar-floor`, the version is `1.0.0-b6` for both inputs (one recipe, one version; the version rule is under 'For the next recipe'), and the product label is `nemarfloor`.
 `nemar-floor-zarr` was this input's name until the two converged: `nemar-recipe run nemar-floor-zarr ...` (and `aggregate`) now prints the one line `nemar-floor-zarr is now: nemar-floor --input zarr` and exits 2, and runs nothing.
 A published image that predates the change (`0.1.0-cpu`) still has the old name and not the argument.
 
@@ -964,14 +964,14 @@ A run on the archive copy writes none and has no `signal` step: its rate is the 
   Its `extensions.nemar.outputs` entry has the role `signal`, with the file's `size` and `sha256`.
   Its parameters state the writer and its version, the sample type and the quantization rule, the codec and the chunking, the view levels, the packing rule and the SHA-256 of the vectors that pin it, and the upload bound, so the plan hash changes with any of them.
   Its `qualityMetrics` state the channels, the samples, the group, the file's bytes and the store's own `nemar.store-content.v1` digest (`contentSha256`), the digest a reader computes from the file, so a view or a child recipe can name the signal as it names a serving store.
-  It is not a step of `STEP_ORDER`, which the archive input and nemar-ica share, and it belongs to no checkpoint of the floor's map yet (nemar-cli's registry holds the map for the recipe version; the move that adds it is the version move that releases the signal).
+  It is not a step of `STEP_ORDER`, which the archive input and nemar-ica share: it is the one step of `ZARR_STEPS` beside it, and the floor's checkpoint map counts it at `quality`, after `qc`, from `1.0.0-b6` on (nemar-cli's registry holds the same map), so a recording that fails in it passed `import` and `preprocess` and failed `quality`.
 - **Skips.** A recording whose cleaned signal holds a non-finite sample (`signal_nonfinite`), or whose file would be longer than one upload's 5,000,000,000 bytes (`signal_too_large`, known from the layout before a byte of the file is written), has no file; the step is a skip with that reason, the table's `signal_size` is `n/a`, and the rest of the product is kept.
 - **The reads.** On this input the load also reads the store root's `zarr.json` and its `events` group (`ZarrSource.load(path, signal=True)`, `signal_objects`), in the same count of bytes and hosts as the rest of the store; a failure to read them is the store's read failure like any other.
   nemar-ica on the same input reads neither and writes no signal.
 
 `tests/recipes/test_signal.py` runs the command on the Zarr stand-in with a store that carries a root `nemar` block, positions, the power-line frequency and events, and one with a flat channel and an untyped channel, and reads every file back three ways (Python's `zipfile`, the packer's own layout, and a Zarr store opened from the archive): every sample within half a `scale` of the working copy recomputed through the same source, the source's rate, `n_samples` and events byte for byte, the derivation's source row in the job's input digest, no runner fact, the content digest as eegprep-lean computes it, and a non-finite sample, a file over its bound and the archive input each writing no file.
 
-## `nemar-ica` 1.0.0-b5: the decomposition
+## `nemar-ica` 1.0.0-b6: the decomposition
 
 `nemar-recipe run nemar-ica` decomposes every recording of a dataset into independent components, on the floor's cleaned data, and writes the decomposition, ASR's state and ICLabel's classification as files with a signalJourney record that names every setting, version, digest and fact that decides what the numbers are.
 It is one recipe with two inputs, as the floor is (`--input bids`, the default, or `--input zarr`; the Zarr input block of every record is written by the same common code as the floor's), and the product label is `nemarica`.
@@ -1146,7 +1146,7 @@ A refusal ends the run with exit 2 and one line, `run_refused: <word>`, on stand
 | Word | When |
 |---|---|
 | `floor_decisions_unusable` | the file is missing, unreadable, not its canonical bytes, or does not hold to itself (a document whose content was changed after it was read included); with a directory, the recordings table beside it is not the one the file names |
-| `floor_version_refused` | its recipe is not `nemar-floor` at a version nemar-ica replays (`steps.FLOOR_VERSIONS_ACCEPTED`, exactly `1.0.0-b5`: a floor stored at `1.0.0-b3` or `1.0.0-b4` decided differently and is not replayed) |
+| `floor_version_refused` | its recipe is not `nemar-floor` at a version nemar-ica replays (`steps.FLOOR_VERSIONS_ACCEPTED`, exactly `1.0.0-b5` and `1.0.0-b6`, which decide alike: a floor stored at `1.0.0-b3` or `1.0.0-b4` decided differently and is not replayed) |
 | `floor_engine_differs` | its engine is not the run's (`eegprep` and its version text with the commit) |
 | `floor_dataset_differs` | its dataset id, version or source commit is not the run's (`--dataset-id`, `--dataset-version`, `--source-commit`, compared exactly, null included) |
 | `floor_input_differs` | the floor read another input (`bids` or `zarr`) than the run reads |
@@ -1168,7 +1168,7 @@ The record states where its floor came from, in `extensions.nemar.ica.floor` (no
 
 ```json
 {"source": "stored" | "in_job",
- "recipe": {"id": "nemar-floor", "version": "1.0.0-b5"},
+ "recipe": {"id": "nemar-floor", "version": "1.0.0-b6"},
  "file_sha256": "<the decisions file's bytes>" | null,
  "record_content_sha256": "<the floor record's content_sha256>" | null,
  "plan_hash": "sha256:...", "input_digest": "sha256:...", "image_digest": "sha256:..." | null}
@@ -1629,6 +1629,13 @@ The fixture's plan hash at `1.0.0` moved with the new parameters (above).
 `COMMON_VERSION` stays `1.0.0-b2`: the hooks the command gained (`Recipe.prepare`, which the floor's survey uses and which may end a run before its first recording, `PrepareRefused` at exit 6, and `Recipe.table_extras`) change no byte of a recipe that declares neither, and the statistics and the unit in `common/qc.py` change only the files of `nemar-floor` and `nemar-ica`, whose versions move.
 The row `component_scale` of `eegprep.pop_runica` in `PARAMETER_TYPES` (`common/plan.py`) moves no version either, as the four rows added at `1.0.0-b1` did not: `plan.typed` refuses a key the table does not type and `common/recipe.py` has no hook with which a recipe could type one, only the plan of `nemar-ica` `1.0.0-b5`, which no published image has written, holds the key, and the floor's plan, which calls no `pop_runica`, changes in no byte.
 nemar-cli's registry and progress vectors name `1.0.0-b5` at `18a77e4a`, the merge commit with which nemarOrg/nemar-cli#2945 landed on nemar-cli's `dev` branch, so the progress and runner pins name that commit, with the copies byte for byte ([contracts.md](contracts.md)); until that merge they named `c4279f3f`, the head of that pull request's branch, with the same copies, and the copies here are never edited by hand. `VECTORS_COMMIT` names the same commit: the input digest's vectors did not change, and the file there is the same bytes as at `5a93b1ae`, which it named before.
+
+`nemar-floor` and `nemar-ica` became `1.0.0-b6` with the runner facts and the floor's derived signal (nemar-cli ADR 0176), one move and one image for both, because image 0.1.10 published both at `1.0.0-b5` and both changes alter what their files state.
+Every runner fact of a job (thread counts and pins, GPU facts, widths) moved out of the records and the engine stamp into the job's runner file (["Runner facts"](#runner-facts)), so `nemar-ica`'s plan no longer states its thread count and its plan hash moved; and the floor on the Zarr input writes each recording's cleaned EEG as one `.bzx` in a last step `signal` ("The cleaned EEG"), a step of its record that `STEP_ORDER` does not list.
+The checkpoint map of the floor counts it at `quality`, after `qc`: `ZARR_STEPS` beside `STEP_ORDER` in `nemar_floor/steps.py` names it, and the archive input, whose steps are `STEP_ORDER`, and `nemar-ica`, whose map is the floor's `STEP_ORDER` then its own, are unchanged by it.
+The floor decided nothing differently: the golden files moved to `tests/recipes/golden/nemar-floor-1.0.0-b6/`, where `channels.tsv` and `badsegments.tsv` are byte-identical and `decisions.json` differs in `recipe.version` and `plan_hash` alone, so `nemar-ica` replays a floor stored at `1.0.0-b5` as well as one at `1.0.0-b6` (`steps.FLOOR_VERSIONS_ACCEPTED`), and runs the floor at `1.0.0-b6` in the job.
+`COMMON_VERSION` became `1.0.0-b3`: the common layer changed what the records and the engine stamp state.
+nemar-cli's registry and progress vectors name `1.0.0-b6`, with the floor's map counting `signal` at `quality` and each recipe's `1.0.0-b5` map kept as retired, at the commit the progress and runner pins name ([contracts.md](contracts.md)); the `.bzx` packing vectors are pinned with them, at the same commit.
 
 A second recipe that embeds the floor uses these, none of which the floor sets:
 
