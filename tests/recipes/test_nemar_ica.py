@@ -424,7 +424,9 @@ def test_the_pamica_block_is_the_engines_own_record_key_for_key(tiny):
     _, fit, product, _ = tiny
     block = block_of(product)
     etc = fit.eeg["etc"]["pamica"]
-    assert block["pamica"] == json.loads(json.dumps(etc))  # every key, under eegprep's name
+    # every key, under eegprep's name; eegprep holds ll_history as a float64 array
+    as_json = json.loads(json.dumps(etc, default=lambda value: np.asarray(value).tolist()))
+    assert block["pamica"] == as_json
     assert block["pamica"]["backend"] == "AMICATorchNG"
     assert block["pamica"]["pipeline"] == "pamica.AMICA(backend='torch').fit"
     assert block["pamica"]["version"] == metadata.version("pamica") == steps.PAMICA_VERSION
