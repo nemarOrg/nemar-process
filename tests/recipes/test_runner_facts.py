@@ -683,34 +683,34 @@ def zarr_floor(served, tmp_path_factory) -> Path:  # noqa: F811
 
 
 def test_the_floor_on_the_serving_copy_names_no_machine_but_the_public_hosts(zarr_floor):
-    """Every file of the floor's product on the serving copy: no runner fact outside the runner file,
-    no host fact but the stand-in's own loopback address (where the stand-in serves, in this case
-    only), and every host it names is a public Zarr host (``zarr_hosts.ALLOWED_HOSTS``)."""
+    """Every file of the floor's product on the serving copy: no runner fact outside the runner file
+    and no host fact, and every host it names is a public Zarr host (``zarr_hosts.ALLOWED_HOSTS``) or a
+    software's public page (``SOFTWARE_HOSTS``)."""
     from nemar_process.common import zarr_hosts
 
     files = product_files(zarr_floor)
     assert any(name.endswith("_inputstores.json") for name in files)
     # the signal files' store attributes are held to the same rule
     assert any(name.endswith("_eeg.bzx!/zarr.json") for name in files)
-    found = problems(files, "nemarfloor")
-    loopback = {"address 127.0.0.1", "address ::1"}
-    assert {name: [p for p in lines if p not in loopback] for name, lines in found.items()} == {
-        name: [] for name in found
-    }
-    # every host the product read from: the values under a member whose name says host
-    # (``hosts_contacted``, ``store_hosts``), and the host of each base it states (``zarr_base``,
-    # ``data_base``); a software's own page (eegprep's repository) is not a host it read from
+    assert problems(files, "nemarfloor") == {}
+    # every host the product names: the values under a member whose name says host
+    # (``hosts_contacted``, ``store_hosts``) and the host of every URL in any text it holds
     hosts: set[str] = set()
     for location, data in files.items():
         if not location.endswith(".json"):
             continue
-        for _, _, name, value in members(read_json(data)):
+        document = read_json(data)
+        for _, _, name, value in members(document):
             if "host" in name.lower():
                 hosts |= set(texts_in(value))
-            if name.lower().endswith("_base"):
-                hosts |= {m.group(1) for t in texts_in(value) for m in URL_HOST.finditer(t)}
+        hosts |= {m.group(1) for t in texts_in(document) for m in URL_HOST.finditer(t)}
     assert zarr_hosts.ZARR_HOSTS & hosts, "the product names the serving host it read from"
-    assert hosts <= zarr_hosts.ALLOWED_HOSTS, hosts - zarr_hosts.ALLOWED_HOSTS
+    allowed = zarr_hosts.ALLOWED_HOSTS | SOFTWARE_HOSTS
+    assert hosts <= allowed, hosts - allowed
+
+
+# The public pages of the software a record names (each step's ``software.url``): eegprep's repository.
+SOFTWARE_HOSTS = frozenset({"github.com"})
 
 
 URL_HOST = re.compile(r"[a-z][a-z0-9+.-]*://([^/:?#\s]+)")
