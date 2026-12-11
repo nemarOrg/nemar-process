@@ -1,7 +1,7 @@
 {
   "provenance": {
     "repository": "nemarOrg/nemar-cli",
-    "commit": "ed88f1747693cd2edb11d63128a9615b47450f28",
+    "commit": "ded5bf501df2670ff1b6b9a0db92b2fd447a2b51",
     "source": "shared/contract/compute-launch.ts",
     "function": "decodeLaunchSpecEnv",
     "generator": "scripts/gen_wire_cases.ts",
