@@ -1611,6 +1611,13 @@ def test_a_merge_of_product_directories_states_no_device_count_and_keeps_every_r
         dataset = located_dataset(tmp_path / "ds-{}".format(name), first=first)
         out = tmp_path / "out-{}".format(name)
         assert cli("run", "nemar-ica", "--dataset-dir", dataset, "--out", out, *run_args())[0] == 0
+    # an input's runner file that names a recording its table does not hold (a row that did not
+    # succeed is in no runner file's recordings): the merge states only the merged table's succeeded
+    # recordings
+    stray = tmp_path / "out-b" / "desc-nemarica_runner.json"
+    document = json.loads(stray.read_text(encoding="utf-8"))
+    document["recordings"]["sub-99/eeg/sub-99_task-rest_eeg.set"] = {"extensions": {}}
+    stray.write_text(json.dumps(document), encoding="utf-8")
     merged = tmp_path / "merged"
     args = ("--in", tmp_path / "out-a", "--in", tmp_path / "out-b", "--out", merged)
     assert cli("aggregate", "nemar-ica", *args)[0] == 0
@@ -1619,6 +1626,14 @@ def test_a_merge_of_product_directories_states_no_device_count_and_keeps_every_r
     assert "ica_run" not in nemar
     assert [row["device"] for row in table_of(merged)] == ["cpu", "cpu"]
     assert nemar["counts"]["succeeded"] == 2
+    # the merged runner file: both inputs' jobs, and every succeeded recording's facts
+    runner = runner_of(merged)
+    assert len(runner["jobs"]) == 2
+    succeeded = sorted(row["path"] for row in table_of(merged) if row["status"] == "succeeded")
+    assert sorted(runner["recordings"]) == succeeded
+    for facts in runner["recordings"].values():
+        stated = facts["extensions"]["nemar"]["ica"]
+        assert (stated["parallel_width"], stated["threads"]) == (1, 1)
 
 
 # ---- test 10: eegprep's version names the commit it was installed from -------------------------

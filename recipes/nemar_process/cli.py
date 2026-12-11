@@ -1786,7 +1786,7 @@ def merged_runner_facts(
     by_recording: dict[str, dict[str, Any]] = {}
     for number, item in enumerate(inputs, start=1):
         if item.directory is None:
-            continue
+            raise InputUnusable("input {} has no directory".format(number))
         try:
             found = runner_facts.read(
                 item.directory / runner_facts.path(recipe.label), recipe.id, recipe.version
@@ -1839,6 +1839,13 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 "the inputs were made by another version of the recipe than the one running"
             )
         merged_runner = merged_runner_facts(recipe, inputs)
+        # the merged record states the inputs' engine stamp as it is: a stamp that holds a runner fact
+        # (a thread count, a pool) was not written by a version that keeps them in its runner file
+        for number, item in enumerate(inputs, start=1):
+            if runner_facts.holds_fact(item.engine):
+                raise InputUnusable(
+                    "input {} states a runner fact in its engine stamp".format(number)
+                )
         engine = shared("engine", [item.engine for item in inputs])
         seeds = shared("seeds", [item.seeds for item in inputs])
         # the merged rows were made by the inputs' build, never by the one that merges them: a dev

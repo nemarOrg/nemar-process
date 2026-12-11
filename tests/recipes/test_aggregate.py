@@ -440,7 +440,7 @@ def test_the_merged_record_states_the_engine_and_seeds_of_its_inputs_and_not_the
     runs, cli, tmp_path
 ):
     """The aggregate runs somewhere else, and may run another python: it ran none of the steps."""
-    stamp = {"version": "0.4.0", "python": "3.0.0", "threads": 3}
+    stamp = {"version": "0.4.0", "python": "3.0.0", "numpy": "1.0.0"}
 
     def ran_elsewhere(nemar):
         nemar["engine"].update(stamp)
@@ -461,6 +461,24 @@ def test_the_merged_record_states_the_engine_and_seeds_of_its_inputs_and_not_the
             "recipe"
         ]
     )
+
+
+@pytest.mark.parametrize(
+    "fact", [{"threads": 3}, {"threadpools": []}, {"environment": {"OMP_NUM_THREADS": "1"}}]
+)
+def test_an_input_whose_engine_stamp_holds_a_runner_fact_is_refused(runs, cli, tmp_path, fact):
+    """The merged record states its inputs' stamp as it is: a stamp with a runner fact (as a version
+    before the runner file wrote one) would put the fact into the public record, so it is refused."""
+
+    def stamped(nemar):
+        nemar["engine"].update(fact)
+
+    first, second = (edited(runs[name], tmp_path / name, stamped) for name in ("a", "b"))
+    out = tmp_path / "o"
+    code, _, err = merge(cli, out, first, second)
+    assert code == 6
+    assert "input 1 states a runner fact in its engine stamp" in err
+    assert not out.exists()
 
 
 @pytest.mark.parametrize(
