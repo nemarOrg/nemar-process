@@ -1,7 +1,7 @@
 """The ``.bzx`` packer reproduces nemar-cli's vectors byte for byte (nemar-cli ADR 0176 decision 6).
 
 The vectors and their fixtures are nemar-cli's, copied by digest into ``tests/contract/`` (the
-``bzx_pack`` entry of ``tests/contract/nemar-cli-pin.json``). Each fixture is packed from memory and
+``bzx_pack`` entry of ``tests/contract/nemar-cli-progress-pin.json``). Each fixture is packed from memory and
 from a directory on disk (the streamed path a recording's signal takes), in more than one input order,
 and must give the vector's bytes, digest, entries, offsets and comment; each header vector, with sizes
 and offsets above 4 GiB, must give its record's bytes exactly. Python's own ``zipfile`` then reads
@@ -340,8 +340,8 @@ def test_brackets_inside_strings_are_not_nesting():
 
 # nemar-cli's view-digest refusal vectors (neuroschema's ``nemar.view-digest.v1``, vendored by nemar-cli in
 # ``shared/contract/neuroschema/views/vectors/view-digest.v1.json`` and copied here by digest under the
-# progress pin; ``tests/contract/test_bzx_pack_drift.py`` holds the copy to nemar-cli's file at the bzx
-# pin too). Every refusal there is a text nemar-cli's ``readIJson`` refuses, with one fault each, except
+# progress pin, which ``tests/contract/test_progress_drift.py`` holds to nemar-cli's file at that pin's
+# commit). Every refusal there is a text nemar-cli's ``readIJson`` refuses, with one fault each, except
 # ``not_an_object``: a declaration's own rule, which the reader accepts and the packer refuses as a root
 # with no attributes object. The word each vector's one fault earns:
 VIEW_DIGEST = json.loads(

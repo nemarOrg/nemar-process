@@ -6,7 +6,7 @@ directory. Every byte is fixed by the rule, so the same store always packs to th
 writer. nemar-cli writes the rule once (``shared/contract/bzx-pack.ts``) with its vectors
 (``shared/contract/bzx-pack-vectors.json``); this module is a port that reproduces every vector byte
 for byte (``tests/contract/bzx-pack-vectors.json``, a copy pinned by digest in
-``tests/contract/nemar-cli-pin.json``; ``tests/recipes/test_bzx_pack.py`` replays them).
+``tests/contract/nemar-cli-progress-pin.json``; ``tests/recipes/test_bzx_pack.py`` replays them).
 
 - Entries: the store's objects only, no directory entries, each named by its store-relative path in
   UTF-8 with general-purpose flag bit 11 set and no other flag bit; no entry has a file comment.
