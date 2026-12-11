@@ -28,12 +28,17 @@ response, the outputs request and response):
     answered as nemar-cli's Worker answers one (card D2): every output's address signs
     ``x-amz-checksum-sha256``, the base64 of the SHA-256 the request declared (or of
     ``checksum_override``'s digest for that key), and its item names it in ``headers``.
-    ``headers_override`` replaces an item's ``headers`` member as it is.
+    ``checksum_override_first`` does the same for the first answer only, so a renewed plan signs
+    another value. ``headers_override`` replaces an item's ``headers`` member as it is. Each
+    answer's addresses carry that answer's own ``nonce`` in their query, and what each address
+    signs is recorded by address, as a presigned address fixes what it signs.
 ``PUT  /s3/jobs/<id>/<outputs|launcher>/<path>``
     stores the body (kept in ``objects``), checks the declared length against the bytes received.
-    For an address that signed a checksum it does what S3 does: a request without that header
-    value is 403 ``SignatureDoesNotMatch``, and a body whose SHA-256 is not the header's is 400
-    ``BadDigest``. Every PUT's headers are kept in ``put_headers``.
+    It checks the signed headers as S3 does: an ``x-amz-`` header the address did not sign, a
+    signed one that is missing or has another value, or an address no answer gave is 403
+    ``SignatureDoesNotMatch``; then a body whose SHA-256 is not the signed checksum is 400
+    ``BadDigest``. An injected status (``put_statuses``, ``expire_urls_once``) is answered before
+    either check, as an expired address is. Every PUT's headers are kept in ``put_headers``.
 ``POST /compute/jobs/<id>/outputs/complete``
     header required; records the call.
 ``POST /compute/jobs/<id>/progress``
@@ -145,6 +150,7 @@ class Callbacks:
         # signed checksums (card D2): offered to a launcher_version at or above this one
         self.checksum_from_version: str | None = None
         self.checksum_override: dict[str, str] = {}  # key -> the hex digest signed instead
+        self.checksum_override_first: dict[str, str] = {}  # the same, in the first answer only
         self.headers_override: dict[str, object] = {}  # key -> the item's `headers`, as it is
         # the live progress route (ADR 0134)
         self.progress_floor = 0.0  # seconds after an accepted report before another is accepted
@@ -157,7 +163,9 @@ class Callbacks:
         self.events: list[str] = []
         self.outputs_requests: list[dict] = []
         self.put_headers: dict[str, list[dict[str, str]]] = {}  # key -> each PUT's headers
-        self._signed: dict[str, str] = {}  # key -> the checksum its latest address signs
+        # (key, nonce) -> the headers that address signs, lower-cased; nonce counts the answers
+        self._signed: dict[tuple[str, str], dict[str, str]] = {}
+        self._answers = 0
         self._lock = threading.Lock()
         self._expired = False
 
@@ -389,27 +397,37 @@ class Callbacks:
             and _version_core(stated) >= _version_core(self.checksum_from_version)
         )
         declared = {"outputs/" + o["path"]: o["sha256"] for o in body["outputs"]}
+        with self._lock:
+            self._answers += 1
+            nonce = str(self._answers)
+            overrides = dict(self.checksum_override)
+            if self._answers == 1:
+                overrides.update(self.checksum_override_first)
         uploads = []
         for key in wanted:
             if key in self.omit_from_plan:
                 continue
             item: dict = {
                 "path": key,
-                "url": "{}/s3/jobs/{}/{}?{}".format(
+                "url": "{}/s3/jobs/{}/{}?{}&nonce={}".format(
                     self.upload_url_base or self.server.base_url,
                     self.job_id,
                     quote(key),
                     PRESIGN_QUERY,
+                    nonce,
                 ),
                 "an_upload_key_added_later": True,
             }
             if offered and key in declared:
-                value = checksum_value(self.checksum_override.get(key, declared[key]))
-                with self._lock:
-                    self._signed[key] = value
-                item["headers"] = {CHECKSUM_HEADER: value}
+                item["headers"] = {
+                    CHECKSUM_HEADER: checksum_value(overrides.get(key, declared[key]))
+                }
             if key in self.headers_override:
                 item["headers"] = self.headers_override[key]
+            named = item.get("headers")
+            signs = {str(k).lower(): v for k, v in named.items()} if isinstance(named, dict) else {}
+            with self._lock:
+                self._signed[(key, nonce)] = signs
             uploads.append(item)
         return Response.json_body(
             200, {"uploads": uploads, "expires_at": _expires(), "a_key_added_later": [1]}
@@ -423,24 +441,42 @@ class Callbacks:
             time.sleep(self.put_delay)
             with self._lock:
                 self.puts_in_flight -= 1
+        nonce = (request.query_params().get("nonce") or [""])[0]
         with self._lock:
             self.put_headers.setdefault(key, []).append(dict(request.headers))
-            signed = self._signed.get(key)
+            signed = self._signed.get((key, nonce))
         declared = request.headers.get("content-length")
         if declared is None or int(declared) != len(request.body):
             return Response.json_body(400, {"error": "length mismatch"})
-        if signed is not None:
-            if request.headers.get(CHECKSUM_HEADER) != signed:
-                self._event("put-403:" + key)
-                return Response(
-                    status=403, body=b"<Error><Code>SignatureDoesNotMatch</Code></Error>"
-                )
-            if checksum_value(hashlib.sha256(request.body).hexdigest()) != signed:
-                self._event("put-400:" + key)
-                return Response(status=400, body=b"<Error><Code>BadDigest</Code></Error>")
+        injected = self._injected(key)
+        if injected is not None:
+            return injected
+        sent = {k: v for k, v in request.headers.items() if k.startswith("x-amz-")}
+        if (
+            signed is None
+            or any(request.headers.get(k) != v for k, v in signed.items())
+            or any(signed.get(k) != v for k, v in sent.items())
+        ):
+            self._event("put-403:" + key)
+            return Response(status=403, body=b"<Error><Code>SignatureDoesNotMatch</Code></Error>")
+        checksum = signed.get(CHECKSUM_HEADER)
+        if (
+            checksum is not None
+            and checksum_value(hashlib.sha256(request.body).hexdigest()) != checksum
+        ):
+            self._event("put-400:" + key)
+            return Response(status=400, body=b"<Error><Code>BadDigest</Code></Error>")
         if self.put_redirect_to is not None:
             self._event("put-307:" + key)
             return Response(status=307, headers={"Location": self.put_redirect_to})
+        with self._lock:
+            self.objects[key] = request.body
+            self.events.append("put:" + key)
+        return Response(status=200, headers={"ETag": '"stand-in"'})
+
+    def _injected(self, key: str) -> Response | None:
+        """A status a test injected for this PUT (an expired address, a fault), answered before the
+        signature is checked, as storage refuses an expired address first."""
         with self._lock:
             if self.expire_urls_once and not self._expired:
                 self._expired = True
@@ -455,9 +491,7 @@ class Callbacks:
                 if key.startswith(prefix):
                     self.events.append(f"put-{status}:{key}")
                     return Response(status=status, body=b"<Error>injected</Error>")
-            self.objects[key] = request.body
-            self.events.append("put:" + key)
-        return Response(status=200, headers={"ETag": '"stand-in"'})
+        return None
 
     def _complete(self, request: Request) -> Response:
         if not self._token_ok(request):

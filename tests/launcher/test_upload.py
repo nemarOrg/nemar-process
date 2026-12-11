@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 
 import pytest
 from callbacks import CHECKSUM_HEADER, PRESIGN_SIGNATURE, checksum_value
@@ -408,15 +409,21 @@ def test_an_empty_headers_member_sends_none(rig):
 
 
 def test_a_renewed_plan_carries_the_headers_of_its_own_answer(rig):
+    # The first answer signs one value for d.txt and its address expires (403); the renewed answer
+    # signs another. Each address accepts only what it signed, so the PUT after the 403 must carry
+    # the second answer's value: a launcher that kept the first answer's headers is refused again.
+    stale = checksum_value(hashlib.sha256(b"stale").hexdigest())
+    fresh = checksum_value(hashlib.sha256(b"world").hexdigest())
     rig.callbacks.checksum_from_version = __version__
-    rig.callbacks.expire_urls_once = True
+    rig.callbacks.checksum_override_first["outputs/d.txt"] = hashlib.sha256(b"stale").hexdigest()
+    rig.callbacks.put_statuses["outputs/d.txt"] = [403]
     launch = rig.launch(rig.script_spec(WRITE))
     assert launch.exit == 0, launch.log
     assert len(requests_to(rig, "/outputs")) == 2
-    for key, value in checksum_puts(rig):
-        if key.startswith("outputs/"):
-            data = rig.callbacks.objects[key]
-            assert value == checksum_value(hashlib.sha256(data).hexdigest()), key
+    sent = [each.get(CHECKSUM_HEADER) for each in rig.callbacks.put_headers["outputs/d.txt"]]
+    assert sent == [stale, fresh]
+    assert rig.callbacks.objects["outputs/d.txt"] == b"world"
+    assert rig.callbacks.events[-1] == "complete"
 
 
 def test_a_body_the_signed_checksum_refuses_is_a_failed_file_and_the_upload_fails(rig):
@@ -448,6 +455,16 @@ def test_a_body_the_signed_checksum_refuses_is_a_failed_file_and_the_upload_fail
         {"Content-Length": "1"},  # would replace the launcher's own
         {"content-type": "text/plain"},
         {"Host": "elsewhere.example"},
+        # hop-by-hop and framing headers would change how the request is carried
+        {"Transfer-Encoding": "chunked"},
+        {"Connection": "close"},
+        {"Keep-Alive": "timeout=5"},
+        {"TE": "trailers"},
+        {"Trailer": "x-amz-checksum-sha256"},
+        {"Upgrade": "h2c"},
+        {"Expect": "100-continue"},
+        {"Proxy-Authorization": "Basic eA=="},
+        {"proxy-connection": "keep-alive"},
         {CHECKSUM_HEADER: "a", CHECKSUM_HEADER.upper(): "b"},  # the same header twice
     ],
 )
@@ -471,3 +488,61 @@ def test_signed_headers_reads_an_item_as_named():
     assert upload.signed_headers({"headers": {"User-Agent": "x"}}) is None
     assert upload.signed_headers({"headers": {CHECKSUM_HEADER: "x" * 1025}}) is None
     assert upload.signed_headers({"headers": {CHECKSUM_HEADER: "x" * 1024}}) is not None
+
+
+def test_the_launcher_states_at_least_the_version_the_docs_name_as_the_checksum_floor():
+    # nemar-cli's CHECKSUM_RUNNER_VERSION is compared with the launcher_version an outputs request
+    # states, which is nemar_launch.__version__; 0.2.0 is the first launcher that sends the header,
+    # so it is the value the constant is set to, and every later launcher states at least that.
+    docs = (Path(__file__).resolve().parents[2] / "docs" / "launcher.md").read_text(
+        encoding="utf-8"
+    )
+    assert "Launcher 0.2.0 is the first that states `launcher_version`" in docs
+    assert "Runner 0.1.4 is the first" not in docs
+    assert tuple(int(p) for p in __version__.split("-")[0].split(".")) >= (0, 2, 0)
+
+
+# ---- the stand-in refuses what S3 refuses (the oracle of the tests above) -----------------------
+
+
+def standin_plan(rig, sha256_hex):
+    """One outputs answer from the stand-in, offered a checksum, for one output ``f``."""
+    rig.callbacks.checksum_from_version = __version__
+    body = {
+        "launcher_version": __version__,
+        "outputs": [{"path": "f", "size": 5, "sha256": sha256_hex}],
+        "launcher": [{"name": n, "size": 0} for n in sorted(upload.LAUNCHER_FILES)],
+    }
+    _status, answer = net.post_json(outputs_url(rig), body, TOKEN)
+    (item,) = [u for u in answer["uploads"] if u["path"] == "outputs/f"]
+    return item
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["unsigned x-amz header", "signed header missing", "signed header changed", "unknown address"],
+)
+def test_the_standin_refuses_a_put_whose_headers_its_address_did_not_sign(rig, case):
+    item = standin_plan(rig, hashlib.sha256(b"hello").hexdigest())
+    url, headers = item["url"], dict(item["headers"])
+    if case == "unsigned x-amz header":
+        headers["x-amz-meta-extra"] = "1"
+    elif case == "signed header missing":
+        headers = {}
+    elif case == "signed header changed":
+        headers[CHECKSUM_HEADER] = checksum_value("00" * 32)
+    else:
+        url = url.replace("nonce=1", "nonce=9")
+    with pytest.raises(net.HttpFailure) as info:
+        net.put_bytes(url, b"hello", headers)
+    assert info.value.status == 403
+    assert "outputs/f" not in rig.callbacks.objects
+    net.put_bytes(item["url"], b"hello", item["headers"])  # what the address signed is accepted
+    assert rig.callbacks.objects["outputs/f"] == b"hello"
+
+
+def test_the_standin_refuses_a_body_of_another_digest_with_bad_digest(rig):
+    item = standin_plan(rig, hashlib.sha256(b"hello").hexdigest())
+    with pytest.raises(net.HttpFailure) as info:
+        net.put_bytes(item["url"], b"HELLO", item["headers"])
+    assert (info.value.status, info.value.retryable) == (400, False)
