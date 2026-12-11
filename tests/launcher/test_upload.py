@@ -5,10 +5,10 @@ from __future__ import annotations
 import hashlib
 
 import pytest
-from callbacks import PRESIGN_SIGNATURE
+from callbacks import CHECKSUM_HEADER, PRESIGN_SIGNATURE, checksum_value
 from harness import JOB_ID, TOKEN, wire_encode
 from jsonschema import Draft202012Validator
-from nemar_launch import net, upload
+from nemar_launch import __version__, net, upload
 from nemar_launch import spec as spec_mod
 
 WRITE = (
@@ -343,3 +343,131 @@ def test_an_outputs_answer_over_its_bound_fails_the_upload_as_too_large(rig):
     assert (
         len(requests_to(rig, "/outputs")) == 2
     )  # not retried: the outputs request, then the launcher's own
+
+
+# ---- the launcher's version and the headers an address signs (card NP3) -------------------------
+
+
+def checksum_puts(rig):
+    """Each PUT's key with the checksum header it carried (None for none), in the order sent."""
+    return [
+        (key, sent.get(CHECKSUM_HEADER))
+        for key, each in rig.callbacks.put_headers.items()
+        for sent in each
+    ]
+
+
+def test_every_outputs_request_states_the_launchers_own_version(rig):
+    rig.callbacks.outputs_refusal = (
+        413,
+        "results_too_large",
+    )  # the full request, then the launcher's
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 16
+    bodies = rig.callbacks.outputs_requests
+    assert len(bodies) == 2
+    for body in bodies:
+        assert body["launcher_version"] == __version__
+        assert Draft202012Validator(spec_mod.schema_def("outputs_request")).is_valid(body)
+
+
+def test_an_answer_that_names_the_checksum_makes_each_put_carry_it(rig):
+    rig.callbacks.checksum_from_version = __version__
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 0, launch.log
+    assert uploaded_outputs(rig) == {
+        "outputs/a/b/c.txt": b"hello",
+        "outputs/d.txt": b"world",
+        "outputs/empty": b"",
+    }
+    sent = dict(checksum_puts(rig))
+    for key, data in uploaded_outputs(rig).items():
+        assert sent[key] == checksum_value(hashlib.sha256(data).hexdigest())
+    for key in LAUNCHER_KEYS:  # their items named no header, so none is sent
+        assert sent[key] is None
+    assert rig.callbacks.events[-1] == "complete"
+
+
+def test_an_answer_that_names_no_header_sends_none(rig):
+    # The stand-in offers a checksum only from a version above this launcher's, as the Worker does
+    # until CHECKSUM_RUNNER_VERSION is set: the launcher never computes one it was not handed.
+    rig.callbacks.checksum_from_version = "999.0.0"
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 0, launch.log
+    puts = checksum_puts(rig)
+    assert len(puts) == 7
+    assert all(value is None for _key, value in puts)
+    assert len(uploaded_outputs(rig)) == 3
+
+
+def test_an_empty_headers_member_sends_none(rig):
+    rig.callbacks.headers_override["outputs/d.txt"] = {}
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 0, launch.log
+    assert rig.callbacks.put_headers["outputs/d.txt"][0].get(CHECKSUM_HEADER) is None
+
+
+def test_a_renewed_plan_carries_the_headers_of_its_own_answer(rig):
+    rig.callbacks.checksum_from_version = __version__
+    rig.callbacks.expire_urls_once = True
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 0, launch.log
+    assert len(requests_to(rig, "/outputs")) == 2
+    for key, value in checksum_puts(rig):
+        if key.startswith("outputs/"):
+            data = rig.callbacks.objects[key]
+            assert value == checksum_value(hashlib.sha256(data).hexdigest()), key
+
+
+def test_a_body_the_signed_checksum_refuses_is_a_failed_file_and_the_upload_fails(rig):
+    # The address signs a digest the body does not have: the store enforcing the header answers
+    # 400 BadDigest, which fails the file (a 4xx is not retried), so the upload fails as for any
+    # failed file, the launcher's own files are still sent and `complete` is never called.
+    rig.callbacks.checksum_from_version = __version__
+    rig.callbacks.checksum_override["outputs/d.txt"] = hashlib.sha256(b"other").hexdigest()
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 16
+    assert launch.result["failure_code"] == "result_upload_failed"
+    assert launch.result["detail"] == "upload_failed"
+    assert rig.callbacks.events.count("put-400:outputs/d.txt") == 1
+    assert "outputs/d.txt" not in rig.callbacks.objects
+    assert rig.callbacks.put_headers["outputs/d.txt"][0][CHECKSUM_HEADER] == checksum_value(
+        hashlib.sha256(b"other").hexdigest()
+    )
+    assert "complete" not in rig.callbacks.events
+    assert sorted(k for k in rig.callbacks.objects if k.startswith("launcher/")) == LAUNCHER_KEYS
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {CHECKSUM_HEADER: "abc\r\nX-Injected: 1"},  # would split the request
+        {CHECKSUM_HEADER: ""},
+        {CHECKSUM_HEADER: " padded"},
+        {"x amz": "value"},  # not a header name
+        {"Content-Length": "1"},  # would replace the launcher's own
+        {"content-type": "text/plain"},
+        {"Host": "elsewhere.example"},
+        {CHECKSUM_HEADER: "a", CHECKSUM_HEADER.upper(): "b"},  # the same header twice
+    ],
+)
+def test_a_header_the_launcher_cannot_send_as_named_fails_the_answer(rig, headers):
+    rig.callbacks.headers_override["outputs/d.txt"] = headers
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 16
+    assert launch.result["failure_code"] == "result_upload_failed"
+    assert launch.result["detail"] == "bad_response"
+    assert uploaded_outputs(rig) == {}
+    assert not any(k.startswith("outputs/") for k in rig.callbacks.put_headers)
+    assert "complete" not in rig.callbacks.events
+
+
+def test_signed_headers_reads_an_item_as_named():
+    value = checksum_value("ab" * 32)
+    assert upload.signed_headers({"path": "outputs/x", "url": "u"}) == {}
+    assert upload.signed_headers({"headers": {}}) == {}
+    assert upload.signed_headers({"headers": {CHECKSUM_HEADER: value}}) == {CHECKSUM_HEADER: value}
+    assert upload.signed_headers({"headers": {CHECKSUM_HEADER: "a b"}}) == {CHECKSUM_HEADER: "a b"}
+    assert upload.signed_headers({"headers": {"User-Agent": "x"}}) is None
+    assert upload.signed_headers({"headers": {CHECKSUM_HEADER: "x" * 1025}}) is None
+    assert upload.signed_headers({"headers": {CHECKSUM_HEADER: "x" * 1024}}) is not None

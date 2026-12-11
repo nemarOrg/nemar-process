@@ -24,8 +24,16 @@ response, the outputs request and response):
 ``POST /compute/jobs/<id>/outputs``
     header required; the body is the outputs request; answers ``{uploads, expires_at}`` with one
     presigned-style PUT address per requested file, each carrying a signature in its query string.
+    With ``checksum_from_version`` set, a request whose ``launcher_version`` is at or above it is
+    answered as nemar-cli's Worker answers one (card D2): every output's address signs
+    ``x-amz-checksum-sha256``, the base64 of the SHA-256 the request declared (or of
+    ``checksum_override``'s digest for that key), and its item names it in ``headers``.
+    ``headers_override`` replaces an item's ``headers`` member as it is.
 ``PUT  /s3/jobs/<id>/<outputs|launcher>/<path>``
     stores the body (kept in ``objects``), checks the declared length against the bytes received.
+    For an address that signed a checksum it does what S3 does: a request without that header
+    value is 403 ``SignatureDoesNotMatch``, and a body whose SHA-256 is not the header's is 400
+    ``BadDigest``. Every PUT's headers are kept in ``put_headers``.
 ``POST /compute/jobs/<id>/outputs/complete``
     header required; records the call.
 ``POST /compute/jobs/<id>/progress``
@@ -42,6 +50,8 @@ of the meaningful steps, so a test can assert that ``complete`` came last.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -72,6 +82,19 @@ def _too_soon(headers: dict) -> Response:
     answer = Response.json_body(429, {"error": "too soon", "code": "report_too_soon"})
     answer.headers.update(headers)
     return answer
+
+
+CHECKSUM_HEADER = "x-amz-checksum-sha256"
+
+
+def _version_core(version: str) -> tuple[int, ...]:
+    """The numbers of a Semantic Versioning version's core, for an at-or-above comparison."""
+    return tuple(int(part) for part in version.split("+")[0].split("-")[0].split("."))
+
+
+def checksum_value(sha256_hex: str) -> str:
+    """The value of ``x-amz-checksum-sha256`` for a SHA-256 given as 64 hex digits."""
+    return base64.b64encode(bytes.fromhex(sha256_hex)).decode("ascii")
 
 
 def _expires() -> str:
@@ -119,6 +142,10 @@ class Callbacks:
         self.upload_url_base: str | None = None  # give every upload address this base instead
         self.outputs_raw: bytes | None = None  # answer the outputs route with exactly these bytes
         self.expire_urls_once = False  # first PUT of the run answers 403
+        # signed checksums (card D2): offered to a launcher_version at or above this one
+        self.checksum_from_version: str | None = None
+        self.checksum_override: dict[str, str] = {}  # key -> the hex digest signed instead
+        self.headers_override: dict[str, object] = {}  # key -> the item's `headers`, as it is
         # the live progress route (ADR 0134)
         self.progress_floor = 0.0  # seconds after an accepted report before another is accepted
         self.progress_retry_after: str | None = "1"  # the Retry-After header of a 429
@@ -129,6 +156,8 @@ class Callbacks:
         self.objects: dict[str, bytes] = {}
         self.events: list[str] = []
         self.outputs_requests: list[dict] = []
+        self.put_headers: dict[str, list[dict[str, str]]] = {}  # key -> each PUT's headers
+        self._signed: dict[str, str] = {}  # key -> the checksum its latest address signs
         self._lock = threading.Lock()
         self._expired = False
 
@@ -353,22 +382,35 @@ class Callbacks:
         wanted = ["outputs/" + o["path"] for o in body["outputs"]] + [
             "launcher/" + f["name"] for f in body["launcher"]
         ]
+        stated = body.get("launcher_version")
+        offered = (
+            self.checksum_from_version is not None
+            and isinstance(stated, str)
+            and _version_core(stated) >= _version_core(self.checksum_from_version)
+        )
+        declared = {"outputs/" + o["path"]: o["sha256"] for o in body["outputs"]}
         uploads = []
         for key in wanted:
             if key in self.omit_from_plan:
                 continue
-            uploads.append(
-                {
-                    "path": key,
-                    "url": "{}/s3/jobs/{}/{}?{}".format(
-                        self.upload_url_base or self.server.base_url,
-                        self.job_id,
-                        quote(key),
-                        PRESIGN_QUERY,
-                    ),
-                    "an_upload_key_added_later": True,
-                }
-            )
+            item: dict = {
+                "path": key,
+                "url": "{}/s3/jobs/{}/{}?{}".format(
+                    self.upload_url_base or self.server.base_url,
+                    self.job_id,
+                    quote(key),
+                    PRESIGN_QUERY,
+                ),
+                "an_upload_key_added_later": True,
+            }
+            if offered and key in declared:
+                value = checksum_value(self.checksum_override.get(key, declared[key]))
+                with self._lock:
+                    self._signed[key] = value
+                item["headers"] = {CHECKSUM_HEADER: value}
+            if key in self.headers_override:
+                item["headers"] = self.headers_override[key]
+            uploads.append(item)
         return Response.json_body(
             200, {"uploads": uploads, "expires_at": _expires(), "a_key_added_later": [1]}
         )
@@ -381,9 +423,21 @@ class Callbacks:
             time.sleep(self.put_delay)
             with self._lock:
                 self.puts_in_flight -= 1
+        with self._lock:
+            self.put_headers.setdefault(key, []).append(dict(request.headers))
+            signed = self._signed.get(key)
         declared = request.headers.get("content-length")
         if declared is None or int(declared) != len(request.body):
             return Response.json_body(400, {"error": "length mismatch"})
+        if signed is not None:
+            if request.headers.get(CHECKSUM_HEADER) != signed:
+                self._event("put-403:" + key)
+                return Response(
+                    status=403, body=b"<Error><Code>SignatureDoesNotMatch</Code></Error>"
+                )
+            if checksum_value(hashlib.sha256(request.body).hexdigest()) != signed:
+                self._event("put-400:" + key)
+                return Response(status=400, body=b"<Error><Code>BadDigest</Code></Error>")
         if self.put_redirect_to is not None:
             self._event("put-307:" + key)
             return Response(status=307, headers={"Location": self.put_redirect_to})
