@@ -95,15 +95,25 @@ def outputs_response_limit(files: int) -> int:
 # or tabs, so no answer can split a request line or smuggle a second header.
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}")
 _HEADER_VALUE = re.compile(r"[\x21-\x7e]([\x20\x21-\x7e\t]{0,1022}[\x21-\x7e])?")
-# The headers the launcher sets on every PUT itself (net._put), and Host, which urllib sets: an
-# answer that names one of them is refused, never allowed to replace it.
-_OWN_PUT_HEADERS = frozenset(name.lower() for name in net.PUT_HEADERS) | {"host"}
+# The headers an answer may never name: the ones the launcher sets on every PUT itself (net._put),
+# Host, which urllib sets, and the hop-by-hop and framing headers that would change how the request
+# is carried rather than what it says (RFC 9110 section 7.6.1), with every `Proxy-` header.
+_REFUSED_HEADERS = frozenset(name.lower() for name in net.PUT_HEADERS) | {
+    "host",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "expect",
+}
 
 
 def signed_headers(item: dict[str, Any]) -> dict[str, str] | None:
     """The headers one upload item names for its PUT, as named; ``{}`` for an item that names
-    none (the member is optional); None when one cannot be sent as it is or would replace a header
-    the launcher sets itself."""
+    none (the member is optional); None when one cannot be sent as it is, would replace a header
+    the launcher sets itself, or would change how the request is carried."""
     named = item.get("headers")
     if named is None:
         return {}
@@ -114,7 +124,8 @@ def signed_headers(item: dict[str, Any]) -> dict[str, str] | None:
         if (
             _HEADER_NAME.fullmatch(name) is None
             or _HEADER_VALUE.fullmatch(value) is None
-            or lowered in _OWN_PUT_HEADERS
+            or lowered in _REFUSED_HEADERS
+            or lowered.startswith("proxy-")
             or lowered in seen
         ):
             return None
@@ -184,6 +195,8 @@ class Uploader:
     def _set_body(self, files: list[dict[str, Any]]) -> None:
         """Build the outputs request and check it the way the Worker will, before sending it."""
         body = {
+            # nemar-cli offers a signed checksum only from CHECKSUM_RUNNER_VERSION, which is 0.2.0,
+            # the first launcher that sends it (docs/launcher.md, Upload).
             "launcher_version": __version__,
             "outputs": [
                 {"path": f["path"], "size": f["size"], "sha256": f["sha256"]} for f in files
