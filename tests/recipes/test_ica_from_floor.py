@@ -27,6 +27,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import recipe_support
 from floor_replay_support import resigned
 from nemar_process import cli as command
 from nemar_process.common import determinism, device, files, io, records, versions
@@ -709,3 +710,85 @@ def test_a_large_file_is_looked_up_once_per_recording(stored_floor, tmp_path):
     assert command.frozen({"floor_decisions": stored})["floor_decisions"] is stored
     assert len(stored.by_path) == 2000
     assert floor_source.document_for(stored, "r1999.edf")["recording"]["path"] == "r1999.edf"
+
+
+@pytest.fixture(scope="module")
+def b5_parent_run(tmp_path_factory):
+    """nemar-ica 1.0.0-b6, the command, on the whole fixture recording, given a floor stored at 1.0.0-b5: the
+    floor's product made by this code under the b5 label (as ``stored_b5_floor``, on the whole recording), and
+    its dataset decisions file. Returns the run's product directory."""
+    root = tmp_path_factory.mktemp("b5-parent")
+    (recording,) = io.discover(DATASET)
+    context = make_context()
+    b5 = dataclasses.replace(floor_outputs.INFO, version="1.0.0-b5")
+    with determinism.pinned_threads():
+        loaded = recipe_support.loaded_fixture()
+        inputs = loaded.inputs
+        result = floor_process(loaded, recipe_version="1.0.0-b5")
+        product = floor_outputs.write_product(
+            recording, context, root / "floor", result, inputs, info=b5
+        )
+    found = decisions.for_dataset(
+        root / "floor",
+        "nemarfloor",
+        [product.row],
+        recipe={"id": floor_steps.RECIPE_ID, "version": "1.0.0-b5"},
+        dataset={"id": DATASET_ID, "version": DATASET_VERSION, "source_commit": SOURCE_COMMIT},
+        engine=context.engine,
+        input_kind="bids",
+        table=TABLE,
+        image_digest=FLOOR_IMAGE,
+    )
+    path = floor_file(found, root / "desc-nemarfloor_decisions.json")
+    out = root / "product"
+    arguments = [
+        "run",
+        "nemar-ica",
+        "--dataset-dir",
+        str(DATASET),
+        "--out",
+        str(out),
+        "--dataset-id",
+        DATASET_ID,
+        "--dataset-version",
+        DATASET_VERSION,
+        "--source-commit",
+        SOURCE_COMMIT,
+        "--floor-decisions",
+        str(path),
+        "--ica-device",
+        "cpu",
+        "--ica-max-iter",
+        "5",
+        "--ica-threads",
+        "1",
+    ]
+    with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        code = command.main(arguments)
+    assert code == 0
+    return out
+
+
+def test_a_b6_run_on_a_b5_floor_parent_keeps_every_runner_fact_in_its_runner_file(b5_parent_run):
+    """The lead's condition on accepting b5 floors (card B6): nemar-ica 1.0.0-b6 replaying a floor stored at
+    1.0.0-b5 writes its runner facts to its runner file and to no other file, as a run on a b6 floor does; the
+    b5 parent's own records, which hold its thread facts, are not part of the product."""
+    import test_runner_facts as facts
+
+    files = facts.product_files(b5_parent_run)
+    record = json.loads(
+        next(
+            data
+            for location, data in files.items()
+            if location.endswith("_signalJourney.json") and "/" in location
+        )
+    )
+    assert record["extensions"]["nemar"]["ica"]["floor"]["recipe"] == {
+        "id": "nemar-floor",
+        "version": "1.0.0-b5",
+    }
+    assert record["extensions"]["nemar"]["ica"]["floor"]["source"] == "stored"
+    assert [location for location in files if facts.is_private(location)] == [
+        "desc-nemarica_runner.json"
+    ]
+    assert facts.problems(files, "nemarica") == {}

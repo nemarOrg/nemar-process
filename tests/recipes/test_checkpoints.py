@@ -152,3 +152,31 @@ def test_a_recipe_without_a_map_is_still_a_recipe():
     plain = replace(recipe, variants=(), checkpoints=())
     assert isinstance(plain, Recipe)
     assert plain.checkpoints == ()
+
+
+def test_an_archive_run_writes_no_signal_and_still_reaches_every_checkpoint(tmp_path):
+    """The floor's map counts the Zarr input's ``signal`` at ``quality`` for both inputs (a variant reports
+    progress at the same checkpoints), and the archive input never runs it: the command on the fixture dataset
+    writes no ``.bzx`` and no ``signal`` step, and its recording passes ``import``, ``preprocess`` and
+    ``quality`` by the launcher's counting rules (nemar-cli's), the last one with ``signal`` unseen."""
+    from nemar_launch import checkpoints as rules
+    from nemar_process import cli as command
+    from recipe_support import DATASET
+
+    out = tmp_path / "product"
+    code = command.main(["run", "nemar-floor", "--dataset-dir", str(DATASET), "--out", str(out)])
+    assert code == 0
+    assert not list(out.rglob("*.bzx"))
+    table = (out / "desc-nemarfloor_recordings.tsv").read_text(encoding="utf-8")
+    rows = rules.parse_recordings_table(table)
+    assert rows
+    assert all(row["status"] == "succeeded" for row in rows)
+    record = json.loads(
+        next(out.glob("sub-*/eeg/*_desc-nemarfloor_signalJourney.json")).read_text()
+    )
+    assert "signal" not in [step["stepId"] for step in record["processingSteps"]]
+    assert "signal" in dict(floor_steps.CHECKPOINTS)["quality"]
+    counts = rules.count_recordings(rows, floor_steps.CHECKPOINTS)
+    assert list(counts) == ["import", "preprocess", "quality"]
+    for name, counted in counts.items():
+        assert counted == {"passed": len(rows), "failed": 0, "skipped": 0, "total": len(rows)}, name
