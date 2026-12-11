@@ -658,7 +658,7 @@ The failure is `result_upload_failed`, and it never replaces an earlier failure 
 **A signed checksum is sent only when the answer names it** (plan derivative-store-direct, card NP3; nemar-cli ADR 0175).
 The Worker signs `x-amz-checksum-sha256`, the base64 of the SHA-256 the request declared for a file, into that file's address only for a request whose `launcher_version` is at or above the first release whose launcher sends it (nemar-cli's `CHECKSUM_RUNNER_VERSION`), and names it in the item's `headers`.
 The launcher sends every header an item names as it is named and never computes one: an item that names none gets none.
-Runner 0.1.4 is the first runner release whose launcher states `launcher_version` and sends the header.
+Launcher 0.2.0 is the first that states `launcher_version` and sends the header, so `CHECKSUM_RUNNER_VERSION` is set to 0.2.0 once a runner release carries it; that release ships the launcher together with card NP4, and a Tapis application of the launcher at 0.2.0 is registered by the owner when Tapis goes live.
 Storage then refuses a body of another digest with a 400 `BadDigest`, which fails that file like any other 4xx (it is not retried), and the upload fails as for any failed file (`upload_failed`).
 A header name that is not an HTTP token, a value that is not visible ASCII (at most 1,024 characters, inner spaces and tabs allowed), a header named twice, or one that would replace a header the launcher sets itself (`Content-Length`, `Content-Type`, `User-Agent`, `Host`) makes the answer `bad_response` before any PUT.
 Whether R2 enforces a signed checksum is not verified (see [unverified.md](unverified.md)).
