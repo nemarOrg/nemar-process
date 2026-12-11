@@ -505,7 +505,7 @@ def table_row(recording: Recording, result: FloorResult, content_sha256: str) ->
         "record_content_sha256": content_sha256,
         # the bytes of the recording's signal file; set by the floor on the Zarr input when it wrote
         # one (``zarr_recipe.run_recording``), null otherwise (``skipped_steps`` says why it did not)
-        "signal_bytes": None,
+        "signal_size": None,
     }
 
 

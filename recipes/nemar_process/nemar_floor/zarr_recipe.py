@@ -139,7 +139,7 @@ def engine_text(engine: Any) -> str:
 @dataclass(frozen=True)
 class SignalStage:
     """What the ``signal`` step gave a recording: the file to list (none when it was skipped) and
-    its size, the recordings table's ``signal_bytes``."""
+    its size, the recordings table's ``signal_size``."""
 
     products: tuple[outputs.Product, ...]
     size: int | None
@@ -254,7 +254,7 @@ def run_recording(
         extra_products=stage.products,
         nemar_extra=source.recording_extras(recording.path),
     )
-    product.row["signal_bytes"] = stage.size
+    product.row["signal_size"] = stage.size
     return product
 
 

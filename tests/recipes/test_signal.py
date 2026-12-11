@@ -191,11 +191,11 @@ def test_one_signal_file_per_recording_with_its_size_in_the_table(ran):
     for path in SUCCEEDED:
         assert rows[path]["status"] == "succeeded"
         file = ran / located(path, "eeg", "bzx")
-        assert int(rows[path]["signal_bytes"]) == file.stat().st_size
+        assert int(rows[path]["signal_size"]) == file.stat().st_size
         assert "signal:" not in rows[path]["skipped_steps"]
     for path, row in rows.items():
         if row["status"] != "succeeded":
-            assert row["signal_bytes"] == "n/a"
+            assert row["signal_size"] == "n/a"
             assert not (ran / located(path, "eeg", "bzx")).exists()
     assert sorted(p.relative_to(ran).as_posix() for p in ran.rglob("*.bzx")) == sorted(
         located(path, "eeg", "bzx") for path in SUCCEEDED
@@ -221,7 +221,7 @@ def test_the_record_names_the_file_as_a_signal_output_of_a_last_step(ran):
         }
         assert step["parameters"]["codec"] == signal.CODEC
         assert step["parameters"]["view_levels"] == 0
-        assert step["parameters"]["rules"] == {"max_bytes": 5_000_000_000}
+        assert step["parameters"]["rules"] == {"max_size": 5_000_000_000}
         # it takes the bad-channel step's working copy, not the quality step's
         assert step["dependsOn"] == ["bad_channels"]
         assert step["inputSources"][0]["outputId"] == "EEG working copy after bad_channels"
@@ -468,7 +468,7 @@ def test_a_non_finite_cleaned_sample_writes_no_file_and_says_why(stand_in, ran, 
     }
     assert "signal" not in [step["stepId"] for step in product.record["processingSteps"]]
     assert "signal:signal_nonfinite" in product.row["skipped_steps"]
-    assert product.row["signal_bytes"] is None
+    assert product.row["signal_size"] is None
     # the rest of the product is kept
     assert any(location.endswith("_channels.tsv") for location in product.files)
     assert plans.verify(product.record) == []
@@ -504,7 +504,7 @@ def test_the_archive_input_writes_no_signal_and_no_signal_step(tmp_path):
     assert code == 0
     assert not list(out.rglob("*.bzx"))
     for row in table(out).values():
-        assert row["signal_bytes"] == "n/a"
+        assert row["signal_size"] == "n/a"
     for file in out.rglob("*_desc-nemarfloor_signalJourney.json"):
         record = json.loads(file.read_text(encoding="utf-8"))
         assert "signal" not in [step["stepId"] for step in record["processingSteps"]]

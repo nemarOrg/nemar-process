@@ -230,7 +230,7 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "chunking": {"chunk_s": "float", "shard_s": "float"},
         "view_levels": "int",
         "packing": {"rule": "str", "vectors_sha256": "str"},
-        "rules": {"max_bytes": "int"},
+        "rules": {"max_size": "int"},
     },
 }
 

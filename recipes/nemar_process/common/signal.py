@@ -125,7 +125,7 @@ def parameters() -> dict[str, Any]:
         "chunking": {"chunk_s": CHUNK_SECONDS, "shard_s": SHARD_SECONDS},
         "view_levels": 0,
         "packing": {"rule": bzx.RULE, "vectors_sha256": bzx.VECTORS_SHA256},
-        "rules": {"max_bytes": MAX_BYTES},
+        "rules": {"max_size": MAX_BYTES},
     }
 
 
