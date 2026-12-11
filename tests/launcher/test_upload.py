@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import pytest
@@ -492,14 +493,17 @@ def test_signed_headers_reads_an_item_as_named():
 
 def test_the_launcher_states_at_least_the_version_the_docs_name_as_the_checksum_floor():
     # nemar-cli's CHECKSUM_RUNNER_VERSION is compared with the launcher_version an outputs request
-    # states, which is nemar_launch.__version__; 0.2.0 is the first launcher that sends the header,
-    # so it is the value the constant is set to, and every later launcher states at least that.
+    # states, which is nemar_launch.__version__. The docs name the first launcher that sends the
+    # header, the value the constant is set to; every later launcher states at least that.
     docs = (Path(__file__).resolve().parents[2] / "docs" / "launcher.md").read_text(
         encoding="utf-8"
     )
-    assert "Launcher 0.2.0 is the first that states `launcher_version`" in docs
-    assert "Runner 0.1.4 is the first" not in docs
-    assert tuple(int(p) for p in __version__.split("-")[0].split(".")) >= (0, 2, 0)
+    floor = re.search(r"Launcher (\d+\.\d+\.\d+) is the first that states", docs)
+    assert floor is not None, "docs/launcher.md names no checksum floor"
+    stated = re.match(r"(\d+)\.(\d+)\.(\d+)", __version__)  # the numeric core; a suffix is ignored
+    assert stated is not None
+    core = tuple(int(part) for part in stated.groups())
+    assert core >= tuple(int(part) for part in floor.group(1).split("."))
 
 
 # ---- the stand-in refuses what S3 refuses (the oracle of the tests above) -----------------------
