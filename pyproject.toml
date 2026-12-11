@@ -74,6 +74,11 @@ runtime = [
     # and `uv lock`. zarr is pinned to the version the reader's `zarr` extra was written against.
     "zarr==3.4.0",
     "eegprep-lean[zarr] @ git+https://github.com/sccn/eegprep@2736f99265f278ea9b9184a8b639a2e384f7859b#subdirectory=packages/eegprep-lean",
+    # The writer of nemar-floor's cleaned EEG (`common/signal.py`, ADR 0176 of nemar-cli): biosigIO's
+    # Zarr exporter, at the version of the converter that wrote the serving copy the floor reads (the
+    # index's and every store root's `biosigio_version`), so a signal's `format` and `format_version`
+    # are the serving copy's. Moving it is a nemar-floor version move: the store's bytes change with it.
+    "biosigio[zarr]==1.2.14",
     "numpy",
     "scipy",
     # The recipes pin the BLAS thread pools to one and record what they found (docs/recipes.md).
