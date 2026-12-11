@@ -48,6 +48,7 @@ from typing import Any
 
 import pytest
 from recipe_support import DATASET, ROOT
+from zarr_support import served  # noqa: F401  the stand-in serving copy, a fixture
 
 LISTS = json.loads(
     (ROOT / "recipes" / "nemar_process" / "common" / "contract" / "runner-facts.json").read_text(
@@ -69,7 +70,7 @@ ICA_RECORD = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_signalJourn
 # out in NOT_RUNNER_FACTS.
 RUNNER_SHAPED = re.compile(
     r"(?:^|_)(?:gpus?|cuda|cpus?|cores?|threads?|threadpools?|memory|mem|ram|swap|rss|allocator|"
-    r"width|hostname|host|node|user|username|serial|uuid|machine|pid)(?:_|$)"
+    r"width|hostname|host|node|user|username|serial|uuid|machine|pid|reproducible)(?:_|$)"
     r"|_(?:mb|mib|gb|gib|bytes)$|NUM_THREADS$",
     re.IGNORECASE,
 )
@@ -85,6 +86,9 @@ NOT_RUNNER_FACTS: dict[tuple[str | None, str], str] = {
     ("devices", "cuda"): "a device fact: the recordings that ran on a GPU (nemar-cli D6)",
     ("*", "torch_cuda"): "the CUDA version torch was built for: a software version",
     ("parameters", "max_bytes"): "the Zarr reader's cap on one read, a recipe constant",
+    # an accepted disclosure (the lead's ruling on card NP2): a reproducibility statement, true only
+    # for pAMICA on the CPU at one thread, so it reveals at most that the pin was one thread
+    ("*", "bit_reproducible"): "a reproducibility statement, public by ruling",
 }
 # Who may be named as a host: the public Zarr serving hosts.
 PUBLIC_HOSTS = frozenset({"zarr.nemar.org", "zarr-test.nemar.org"})
@@ -93,6 +97,9 @@ USER_PATH = re.compile(r"(?<![A-Za-z0-9_.~-])/(?:home|Users|root|scratch|expanse
 IPV4 = re.compile(r"(?<![0-9.])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?![0-9.])")
 IPV6 = re.compile(r"(?<![0-9A-Za-z:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![0-9A-Za-z:])")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+# A GPU's index in a device's text (``cuda:0``): a runner fact (the owner's rule on hardware facts);
+# a public file states the device's kind only.
+GPU_INDEX = re.compile(r"cuda:[0-9]")
 DIGEST_MEMBERS = frozenset(
     {"sha256", "size", "content_sha256", "file_sha256", "file_size", "bytes"}
 )
@@ -284,6 +291,7 @@ def problems(files: dict[str, bytes], label: str | None) -> dict[str, list[str]]
         here = host_facts(location, data)
         if not is_private(location):
             here += ["runner fact {}".format(p) for p in listed_facts(location, data)]
+            here += ["gpu index {}".format(m) for m in GPU_INDEX.findall(data.decode("utf-8"))]
             here += ["unclassified {}".format(p) for p in unclassified(location, data)]
         if here:
             found[location] = here
@@ -348,6 +356,10 @@ def test_each_product_has_one_runner_file_and_it_holds_runner_facts_only(floor_p
             continue
         if not isinstance(value, (dict, list)):
             left.append(re.sub(r"/[0-9]+/", "/N/", pointer))
+    # pAMICA's device with its GPU index (``cuda:0``), whose kind alone the record states, is the one
+    # value the runner file holds that is not under a listed member (a run on a GPU only)
+    indexed = re.compile(r"/recordings/[^/]+/extensions/nemar/ica/pamica/device")
+    left = [pointer for pointer in left if not indexed.fullmatch(pointer)]
     assert sorted(set(left)) == ["/format", "/jobs/N/run_id", "/recipe/id", "/recipe/version"]
 
 
@@ -539,6 +551,7 @@ def ica_files() -> dict[str, bytes]:
         # written in two halves: the repository's hygiene test refuses a home path in a tracked file
         (lambda r: r["extensions"]["nemar"].update(note="/ho" + "me/example/data"), "path"),
         (lambda r: r["extensions"]["nemar"].update(parallel={"width": 2}), "runner fact"),
+        (lambda r: r["extensions"]["nemar"]["ica"]["pamica"].update(device="cuda:1"), "gpu index"),
     ],
 )
 def test_a_planted_fact_is_found(change, expected):
@@ -617,3 +630,79 @@ def test_the_writers_split_matches_this_walker():
             "nemar": {"ica": document["recordings"][ICA_RECORDING]["extensions"]["nemar"]["ica"]}
         }
     }
+
+
+# ---- the floor on the Zarr serving copy, through the stand-in -------------------------------------
+
+
+@pytest.fixture(scope="module")
+def zarr_floor(served, tmp_path_factory) -> Path:  # noqa: F811
+    """nemar-floor's product on the stand-in serving copy (``zarr_support``): real Zarr over real
+    HTTP, the stand-in replacing only ``fetch_https`` (as ``test_floor_input_zarr.py`` runs it)."""
+    import contextlib
+    import io as stdlib_io
+
+    import zarr_support as z
+    from nemar_process import cli as command
+    from nemar_process.common import zarr_hosts, zarr_input
+
+    out = tmp_path_factory.mktemp("zarr-runner-facts") / "product"
+    stand_in = z.StandIn(served.port)
+    served.policy = z.default_policy
+    patch = pytest.MonkeyPatch()
+    patch.setattr(zarr_input, "fetch_https", stand_in.fetch)
+    patch.setattr(zarr_hosts, "fence", contextlib.nullcontext)
+    arguments = [
+        *("--zarr-base", z.ORIGIN, "--dataset-id", z.DATASET, "--dataset-version", z.VERSION),
+        *("--source-commit", z.SOURCE_COMMIT, "--image-digest", "sha256:" + "0" * 64),
+    ]
+    try:
+        with contextlib.redirect_stdout(stdlib_io.StringIO()):
+            code = command.main(
+                ["run", "nemar-floor", "--input", "zarr", "--out", str(out), *arguments]
+            )
+    finally:
+        patch.undo()
+    assert code in (0, 4)  # the stand-in serves stores that fail on purpose
+    return out
+
+
+def test_the_floor_on_the_serving_copy_names_no_machine_but_the_public_hosts(zarr_floor):
+    """Every file of the floor's product on the serving copy: no runner fact outside the runner file,
+    no host fact but the stand-in's own loopback address (where the stand-in serves, in this case
+    only), and every host it names is a public Zarr host (``zarr_hosts.ALLOWED_HOSTS``)."""
+    from nemar_process.common import zarr_hosts
+
+    files = product_files(zarr_floor)
+    assert any(name.endswith("_inputstores.json") for name in files)
+    found = problems(files, "nemarfloor")
+    loopback = {"address 127.0.0.1", "address ::1"}
+    assert {name: [p for p in lines if p not in loopback] for name, lines in found.items()} == {
+        name: [] for name in found
+    }
+    # every host the product read from: the values under a member whose name says host
+    # (``hosts_contacted``, ``store_hosts``), and the host of each base it states (``zarr_base``,
+    # ``data_base``); a software's own page (eegprep's repository) is not a host it read from
+    hosts: set[str] = set()
+    for location, data in files.items():
+        if not location.endswith(".json"):
+            continue
+        for _, _, name, value in members(read_json(data)):
+            if "host" in name.lower():
+                hosts |= set(texts_in(value))
+            if name.lower().endswith("_base"):
+                hosts |= {m.group(1) for t in texts_in(value) for m in URL_HOST.finditer(t)}
+    assert zarr_hosts.ZARR_HOSTS & hosts, "the product names the serving host it read from"
+    assert hosts <= zarr_hosts.ALLOWED_HOSTS, hosts - zarr_hosts.ALLOWED_HOSTS
+
+
+URL_HOST = re.compile(r"[a-z][a-z0-9+.-]*://([^/:?#\s]+)")
+
+
+def texts_in(value: Any) -> list[str]:
+    """Every text a JSON value holds, at any depth (an object's member names aside)."""
+    if isinstance(value, dict):
+        return [t for item in value.values() for t in texts_in(item)]
+    if isinstance(value, list):
+        return [t for item in value for t in texts_in(item)]
+    return [value] if isinstance(value, str) else []
