@@ -9,8 +9,10 @@ segments"), ``_samplemask.tsv`` (the same rows as sample indices of the samples 
 floor read, absent in the same case; ``segment_tables_written``), ``_filters.json``, ``_qc.json``
 and the signalJourney record, which holds the size and SHA-256 of the others. The record also names
 the grid of the samples that were read (``extensions.nemar.mask_grid``: how many, at what rate, and
-whether they are the archived recording's or NEMAR's serving copy). Everything is TSV and JSON:
-nothing that carries samples is written, so the raw samples are never altered in outputs.
+whether they are the archived recording's or NEMAR's serving copy). Everything written here is TSV
+and JSON; the one file that carries samples is the cleaned EEG the Zarr input adds
+(``_desc-nemarfloor_eeg.bzx``, ``zarr_recipe.signal_stage``, passed in as an extra product), and the
+raw source is never rewritten.
 
 The floor's own record is the canonical carrier of its decisions: the exact text of
 ``_channels.tsv``, ``_samplemask.tsv``, ``_filters.json`` and ``_qc.json`` is in it, as an
