@@ -509,6 +509,13 @@ Every recording that succeeded has a `mask_grid`, whether or not a mask file was
 `_filters.json` states the drift filter (with the kernel's SHA-256) and, under `lineNoise`, the line-noise measurements, the dataset's mains and its basis, what the line-noise step decided (its class, its status word, the statistics before and after, the rounds, the collateral) and the Zapline-plus stages it kept (`zapline`, null when no round was kept; the keys are listed under "The line-noise step: Zapline-plus" above).
 `_qc.json` is described below.
 
+### Where the product goes, for a recipe author
+
+A recipe writes its product under `product/` as above wherever it runs; where the files are uploaded is the Worker's decision, made once per job, and the launcher follows the addresses it is given ([launcher.md](launcher.md#where-a-pipeline-product-goes)).
+A recipe version goes straight into NEMAR's public S3 bucket, under `{dataset}/nemar-derivatives/{folder}/`, only when nemar-cli's public-view contract (`shared/contract/derivative-public-view.ts`) lists that exact version: `nemar-floor` `1.0.0-b5` is listed to be published as written, and a version listed as separated must keep every runner fact (the runner's hardware identity or capacity, and the thread counts the run used) out of every product file except the job's runner file, `desc-<label>_runner.json`, which goes only to a private records bucket and whose digest no other file names; every product file of such a version is checked for runner facts before it is published.
+A recipe version that is not listed, a new version included, is never uploaded to the public bucket: its product goes to the results bucket as before.
+So a recipe author who wants a new version published directly writes its runner facts to the runner file and asks for the version to be added to nemar-cli's list.
+
 ### The per-recording record
 
 `pipelineInfo.name` is `nemar-floor` and `pipelineInfo.version` is `1.0.0-b5`.
