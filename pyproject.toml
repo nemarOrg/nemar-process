@@ -103,6 +103,15 @@ conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
 # requirements are still fetched from PyPI by name and version (docs/images.md).
 build-constraint-dependencies = ["setuptools==84.2.1"]
 
+# biosigIO 1.2.14 declares wfdb as a core dependency, which brings physionet, boto3, botocore and
+# aiohttp, and through botocore a cap that would move python-dateutil down from 4.0.0. The floor uses
+# biosigIO's Zarr exporter only, which never imports wfdb (only `biosigio.importers.wfdb` does), so wfdb
+# is left out of the resolution altogether and never installed: the image carries what writing a Zarr
+# store needs (tests/images/test_dependencies.py and tests/recipes/test_signal.py hold this). An
+# override with a marker no platform meets would keep wfdb's tree, and botocore's cap, in the universal
+# lock. Card BIO1 removes this once a biosigIO release moves wfdb into an extra.
+exclude-dependencies = ["wfdb"]
+
 # torch comes from one of two explicit indexes, never from PyPI (whose Linux wheels carry the CUDA
 # runtime): the CPU index for the `cpu` extra, the CUDA 12.9 index for the `cuda` extra.
 [tool.uv.sources]
