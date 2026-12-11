@@ -272,6 +272,20 @@ A timestamp that has the right shape and a date the calendar refuses (`2026-02-3
 Under Docker or Podman the runner reads its registration id from `GET /compute/runners/me` at start (the answer's `runner_id`) and refuses to start if it cannot.
 Redirects are never followed, so a credential cannot be sent elsewhere.
 
+### The runner's disk
+
+A job holds its whole product on the runner's disk before it uploads it (nemar-cli ADR 0176 decision 11), so every claim states `free_disk_bytes`, the runner's disk for products: its capacity, not what is free after the jobs it already holds.
+NEMAR's Worker subtracts the disk need of every live job the runner holds, and of each job it hands in that claim, and hands a job only while they fit (nemar-cli ADR 0175, amendment of 2026-12-10); the runner never subtracts a held job itself.
+The figure is the free bytes of the volume that holds `root`, plus the bytes the directories of the live jobs this runner holds already take there (the Worker subtracts each of those jobs' whole need, so what they have written is added back and never counted twice), less the `max_scratch_gb` reserve, and never below zero.
+A job's directory is read without changing anything, by the blocks its files take; what cannot be read is not counted, so the figure can only be low.
+A finished job's directory needs no term: it is deleted before the job reports, so none is left at the next claim.
+A reading that fails is a `claim_error`, and no claim is sent.
+
+A Worker older than the field (after a rollback) refuses such a claim with 400 `invalid_body`, because the claim request is closed.
+The runner then sends the same claim once more without the field, logs `claim_free_disk_refused` (`retry=without_free_disk`, `off_seconds=3600`), and leaves the field out of every claim for one hour; any other refusal, and a refusal of the claim without the field, is handled as before.
+
+The release order: nemarOrg/nemar-cli#3052 (card SIG1c), which accepts the field, reaches production (the owner's hand deploy) before the owner tags the runner release that sends it (runner 0.1.4 with launcher 0.2.0, which also carries card NP3's signed checksum, [launcher.md](launcher.md#upload)); the fallback covers a rollback only.
+
 ## Sharing a workstation
 
 A workstation is often not dedicated to this runner: other people compute on it, their processor use is rare, their memory use can be large, and a deadline can make the graphics processing unit (GPU) busy for days.
