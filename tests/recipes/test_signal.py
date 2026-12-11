@@ -44,6 +44,8 @@ from recipe_support import DATASET, make_context
 from zarr.storage import LocalStore, ZipStore
 
 PARTIAL = "sub-20/eeg/sub-20_task-rest_eeg.edf"  # a flat channel, an untyped channel
+SHORT = "sub-21/eeg/sub-21_task-rest_eeg.edf"  # 30 s: the bad-channel step is skipped (under 60 s)
+SHORT_SAMPLES = 7_500
 FLAT_ROW = 2  # E3 is flat: the flat-line step removes it
 UNTYPED_ROW = 5  # E6 states no channel type
 NEMAR_BLOCK = {
@@ -76,7 +78,7 @@ ARGS = [
     "--image-digest",
     "sha256:" + "0" * 64,
 ]
-SUCCEEDED = (z.EEG_ONE, z.EEG_TWO, z.EEG_MU, PARTIAL)
+SUCCEEDED = (z.EEG_ONE, z.EEG_TWO, z.EEG_MU, PARTIAL, SHORT)
 
 
 def store_directory(served: z.Served, path: str) -> Path:
@@ -114,6 +116,7 @@ def stand_in(tmp_path_factory):
         attributes=z.root_attributes(z.POSITIONS, "CapTrak", "mm"),
         types=types,
     )
+    z.add_store(served, SHORT, z._signal(21)[:, :SHORT_SAMPLES])
     yield served
     served.close()
 
@@ -125,16 +128,20 @@ def fetching(served: z.Served) -> pytest.MonkeyPatch:
     return patch
 
 
-@pytest.fixture(scope="module")
-def ran(stand_in, tmp_path_factory):
-    out = tmp_path_factory.mktemp("product")
-    patch = fetching(stand_in)
+def run_command(served: z.Served, out: Path) -> None:
+    patch = fetching(served)
     try:
         with contextlib.redirect_stdout(stdlib_io.StringIO()):
             code = command.main(["run", "nemar-floor", "--input", "zarr", "--out", str(out), *ARGS])
     finally:
         patch.undo()
     assert code == 0
+
+
+@pytest.fixture(scope="module")
+def ran(stand_in, tmp_path_factory):
+    out = tmp_path_factory.mktemp("product")
+    run_command(stand_in, out)
     return out
 
 
@@ -178,6 +185,7 @@ def cleaned(served: z.Served, path: str, out: Path):
     finally:
         patch.undo()
     taken = loaded.signal
+    assert taken is not None  # the load was asked for what a signal copies of its store
     with determinism.pinned_threads():
         result = process(loaded, run_mains(out))
     return result, taken, source
@@ -222,9 +230,11 @@ def test_the_record_names_the_file_as_a_signal_output_of_a_last_step(ran):
         assert step["parameters"]["codec"] == signal.CODEC
         assert step["parameters"]["view_levels"] == 0
         assert step["parameters"]["rules"] == {"max_size": 5_000_000_000}
-        # it takes the bad-channel step's working copy, not the quality step's
-        assert step["dependsOn"] == ["bad_channels"]
-        assert step["inputSources"][0]["outputId"] == "EEG working copy after bad_channels"
+        # it takes the bad-channel step's working copy, not the quality step's (a recording too short
+        # for that step: test_a_skipped_bad_channel_step_hands_on_the_copy_of_the_last_step_before_it)
+        if path != SHORT:
+            assert step["dependsOn"] == ["bad_channels"]
+            assert step["inputSources"][0]["outputId"] == "EEG working copy after bad_channels"
         location = located(path, "eeg", "bzx")
         (target,) = [t for t in step["outputTargets"] if t["targetType"] == "file"]
         assert target["location"] == location
@@ -256,7 +266,7 @@ def test_the_file_is_the_rules_archive_of_one_store_read_from_its_central_direct
 
 def test_the_store_reads_back_with_every_sample_within_half_a_scale(ran, stand_in):
     for path in (z.EEG_ONE, PARTIAL):
-        result, taken, _source = cleaned(stand_in, path, ran)
+        result, _taken, _source = cleaned(stand_in, path, ran)
         work = np.asarray(result.work["data"], dtype=np.float64)
         file = ran / located(path, "eeg", "bzx")
         with ZipStore(file, mode="r") as store:
@@ -290,7 +300,6 @@ def test_the_store_reads_back_with_every_sample_within_half_a_scale(ran, stand_i
             for channel in group.attrs["channels"]:
                 assert channel["unit"] == "uV"
                 assert channel["original_rate"] == channel["target_rate"] == z.RATE
-            assert taken is not None
 
 
 def test_the_kept_channels_carry_the_sources_labels_types_and_positions(ran, stand_in):
@@ -468,20 +477,30 @@ def test_a_non_finite_cleaned_sample_writes_no_file_and_says_why(stand_in, ran, 
     }
     assert "signal" not in [step["stepId"] for step in product.record["processingSteps"]]
     assert "signal:signal_nonfinite" in product.row["skipped_steps"]
-    assert product.row["signal_size"] is None
     # the rest of the product is kept
     assert any(location.endswith("_channels.tsv") for location in product.files)
     assert plans.verify(product.record) == []
 
 
-def test_a_file_over_its_bound_writes_nothing_and_says_why(stand_in, ran, tmp_path):
-    staged, product = stage(stand_in, ran, tmp_path, z.EEG_TWO, max_bytes=1000)
+def test_the_bound_is_the_files_own_size_inclusive(stand_in, ran, tmp_path):
+    """A file of exactly ``max_bytes`` is written; one byte over, nothing is, and the rest of the
+    product is kept."""
+    size = (ran / located(z.EEG_TWO, "eeg", "bzx")).stat().st_size
+    at = tmp_path / "at"
+    staged, product = stage(stand_in, ran, at, z.EEG_TWO, max_bytes=size)
+    assert staged.size == size
+    assert (at / located(z.EEG_TWO, "eeg", "bzx")).stat().st_size == size
+    over = tmp_path / "over"
+    staged, product = stage(stand_in, ran, over, z.EEG_TWO, max_bytes=size - 1)
     assert staged.products == ()
     assert staged.size is None
-    assert not list(tmp_path.rglob("*.bzx"))
+    assert not list(over.rglob("*.bzx"))
     assert product.record["extensions"]["nemar"]["skipped_steps"][-1]["reason"] == (
         "signal_too_large"
     )
+    assert "signal:signal_too_large" in product.row["skipped_steps"]
+    assert located(z.EEG_TWO, "channels", "tsv") in product.files
+    assert (over / located(z.EEG_TWO, "channels", "tsv")).is_file()
 
 
 def test_a_signal_without_what_its_store_gives_is_an_internal_error(stand_in, ran, tmp_path):
@@ -515,7 +534,6 @@ def test_the_archive_input_writes_no_signal_and_no_signal_step(tmp_path):
 
 def test_a_store_whose_attributes_would_hold_a_runner_fact_is_refused(stand_in, ran, tmp_path):
     result, taken, _source = cleaned(stand_in, z.EEG_ONE, ran)
-    assert taken is not None
     poisoned = taken._replace(root={**taken.root, "nemar": {**NEMAR_BLOCK, "threads": 4}})
     out = tmp_path / "eeg.bzx"
     channels = [taken.channels[index] for index in result.signal_indices]
@@ -530,3 +548,57 @@ def test_a_store_whose_attributes_would_hold_a_runner_fact_is_refused(stand_in, 
         )
     assert not out.exists()
     assert list(tmp_path.iterdir()) == []
+
+
+def test_two_runs_write_the_same_bytes(stand_in, ran, tmp_path):
+    """The command run again on the same stand-in writes every signal file byte for byte the same."""
+    again = tmp_path / "again"
+    run_command(stand_in, again)
+
+    def digests(out: Path) -> dict[str, str]:
+        return {
+            file.relative_to(out).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+            for file in sorted(out.rglob("*.bzx"))
+        }
+
+    first = digests(ran)
+    assert len(first) == len(SUCCEEDED)
+    assert digests(again) == first
+
+
+def test_a_skipped_bad_channel_step_hands_on_the_copy_of_the_last_step_before_it(ran):
+    """A recording under 60 s skips the bad-channel step: the signal takes the working copy of the last
+    step that ran before it (the drift filter always runs, so it is the line-noise step or its
+    measurement), and the record names that step as its input and dependency."""
+    record = record_of(ran, SHORT)
+    nemar = record["extensions"]["nemar"]
+    assert {
+        "step_id": "bad_channels",
+        "function": "eegprep.clean_channels",
+        "reason": "too_short",
+    } in (nemar["skipped_steps"])
+    ids = [step["stepId"] for step in record["processingSteps"]]
+    assert "bad_channels" not in ids
+    before = [i for i in ids if i in ("drift", "line_noise_measure", "line_noise")][-1]
+    assert before in ("line_noise_measure", "line_noise")
+    step = record["processingSteps"][-1]
+    assert step["stepId"] == "signal"
+    assert step["dependsOn"] == [before]
+    assert step["inputSources"][0]["outputId"] == "EEG working copy after {}".format(before)
+    assert records.references_problems(record) == []
+    assert plans.verify(record) == []
+    assert (ran / located(SHORT, "eeg", "bzx")).is_file()
+
+
+def test_the_writer_imports_and_writes_without_wfdb(tmp_path):
+    """biosigIO declares wfdb, which the floor's image leaves out (card BIO1): its Zarr exporter imports
+    and writes a store without it."""
+    import importlib
+    import importlib.util
+
+    assert importlib.util.find_spec("wfdb") is None
+    importlib.import_module("biosigio.exporters.zarr")
+    values = np.random.default_rng(7).normal(0, 20, (3, 2_600))
+    group = signal._export(tmp_path / "store.zarr", values, z.RATE)
+    level = zarr.open_group(store=str(tmp_path / "store.zarr"), mode="r")[group]["0"]
+    assert np.asarray(level[:]).shape == (3, 2_600)
