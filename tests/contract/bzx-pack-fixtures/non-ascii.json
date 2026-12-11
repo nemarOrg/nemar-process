@@ -1,0 +1,38 @@
+{
+  "format": "nemar.bzx-pack-fixture.v1",
+  "description": "Paths with non-ASCII names: é (U+00E9), the fullwidth Ａ (U+FF21) and the mathematical 𝛼 (U+1D6FC). By UTF-8 bytes U+FF21 (EF BC A1) sorts before U+1D6FC (F0 9D 9B BC), where by UTF-16 code units it sorts after (FF21 against D835). The root states format biosig-zarr and format_version 3, so the comment is seen to follow the store.",
+  "entries": [
+    {
+      "path": "𝛼/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"array\",\n  \"shape\": [\n    2\n  ],\n  \"data_type\": \"int16\",\n  \"chunk_grid\": {\n    \"name\": \"regular\",\n    \"configuration\": {\n      \"chunk_shape\": [\n        2\n      ]\n    }\n  },\n  \"chunk_key_encoding\": {\n    \"name\": \"default\",\n    \"configuration\": {\n      \"separator\": \"/\"\n    }\n  },\n  \"fill_value\": 0,\n  \"codecs\": [\n    {\n      \"name\": \"bytes\",\n      \"configuration\": {\n        \"endian\": \"little\"\n      }\n    }\n  ],\n  \"attributes\": {},\n  \"dimension_names\": [\n    \"time\"\n  ]\n}\n"
+    },
+    {
+      "path": "𝛼/c/0",
+      "base64": "y28D/A=="
+    },
+    {
+      "path": "Ａ/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"array\",\n  \"shape\": [\n    2\n  ],\n  \"data_type\": \"int16\",\n  \"chunk_grid\": {\n    \"name\": \"regular\",\n    \"configuration\": {\n      \"chunk_shape\": [\n        2\n      ]\n    }\n  },\n  \"chunk_key_encoding\": {\n    \"name\": \"default\",\n    \"configuration\": {\n      \"separator\": \"/\"\n    }\n  },\n  \"fill_value\": 0,\n  \"codecs\": [\n    {\n      \"name\": \"bytes\",\n      \"configuration\": {\n        \"endian\": \"little\"\n      }\n    }\n  ],\n  \"attributes\": {},\n  \"dimension_names\": [\n    \"time\"\n  ]\n}\n"
+    },
+    {
+      "path": "Ａ/c/0",
+      "base64": "TQUFCA=="
+    },
+    {
+      "path": "é/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"array\",\n  \"shape\": [\n    2\n  ],\n  \"data_type\": \"int16\",\n  \"chunk_grid\": {\n    \"name\": \"regular\",\n    \"configuration\": {\n      \"chunk_shape\": [\n        2\n      ]\n    }\n  },\n  \"chunk_key_encoding\": {\n    \"name\": \"default\",\n    \"configuration\": {\n      \"separator\": \"/\"\n    }\n  },\n  \"fill_value\": 0,\n  \"codecs\": [\n    {\n      \"name\": \"bytes\",\n      \"configuration\": {\n        \"endian\": \"little\"\n      }\n    }\n  ],\n  \"attributes\": {},\n  \"dimension_names\": [\n    \"time\"\n  ]\n}\n"
+    },
+    {
+      "path": "é/c/0",
+      "base64": "vha4YA=="
+    },
+    {
+      "path": "zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {\n    \"format\": \"biosig-zarr\",\n    \"format_version\": 3,\n    \"biosigio_version\": \"0.1.0\",\n    \"channel_groups\": [\n      \"eeg_250hz\"\n    ]\n  }\n}\n"
+    },
+    {
+      "path": "z/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {}\n}\n"
+    }
+  ]
+}

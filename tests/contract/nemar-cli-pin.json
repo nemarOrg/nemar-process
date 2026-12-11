@@ -11,5 +11,42 @@
   "words": {
     "failure_codes": "shared/compute-state.ts",
     "launcher_files_and_env": "shared/contract/compute.ts"
+  },
+  "bzx_pack": {
+    "comment": "The .bzx packing rule's vectors and their fixtures (nemar-cli ADR 0176 decision 6), copied byte for byte from the nemar-cli commit named here, which is this entry's own and not the launch specification's: 220b13d2, the merge commit with which nemarOrg/nemar-cli#3050 landed on nemar-cli's dev. recipes/nemar_process/common/bzx.py reproduces every vector (tests/recipes/test_bzx_pack.py); tests/contract/test_bzx_pack_drift.py compares the copies with nemar-cli at this commit. Bump it deliberately: see docs/contracts.md.",
+    "ref": "220b13d28c459d1e7cb903025edbe90c5e2b6c38",
+    "vectors": {
+      "source": "shared/contract/bzx-pack-vectors.json",
+      "copy": "tests/contract/bzx-pack-vectors.json",
+      "sha256": "fb40d2b075fde0cdc195d4daaa984a4dc049c32d6bf3023290b41629b719d9f9",
+      "bytes": 11898
+    },
+    "fixtures": [
+      {
+        "source": "shared/contract/bzx-pack-fixtures/empty-data.json",
+        "copy": "tests/contract/bzx-pack-fixtures/empty-data.json",
+        "sha256": "9866700749f6b440d9c3b7eca50f6a492db06459100e2d765e4608aabe15719d"
+      },
+      {
+        "source": "shared/contract/bzx-pack-fixtures/minimal.json",
+        "copy": "tests/contract/bzx-pack-fixtures/minimal.json",
+        "sha256": "ab924cff52d07671dd50ea90f8a8f4c69431d88cf6c3ea7d7adede78f16fe447"
+      },
+      {
+        "source": "shared/contract/bzx-pack-fixtures/nested.json",
+        "copy": "tests/contract/bzx-pack-fixtures/nested.json",
+        "sha256": "58de50e90e5fafcecececaa5e50341ea778d566c51889bbe346be061dc167a9e"
+      },
+      {
+        "source": "shared/contract/bzx-pack-fixtures/non-ascii.json",
+        "copy": "tests/contract/bzx-pack-fixtures/non-ascii.json",
+        "sha256": "0bfcbee40902ab8c4b92e08a567b29d6a3b2b262b8af228ff73025ffcdcae92a"
+      },
+      {
+        "source": "shared/contract/bzx-pack-fixtures/version-float.json",
+        "copy": "tests/contract/bzx-pack-fixtures/version-float.json",
+        "sha256": "c9b0942015f9a8f4930a387619c81ec8829538b64dbdca354869d1f98ddecf3e"
+      }
+    ]
   }
 }

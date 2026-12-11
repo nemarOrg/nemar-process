@@ -70,6 +70,10 @@ jobs:
       # by bun; a missing checkout fails, never skips.
       NEMAR_REQUIRE_RUNNER_FACTS_DRIFT: "1"
       NEMAR_CLI_RUNNER_FACTS_DIR: ${{ github.workspace }}/.nemar-cli-runner-facts
+      # The .bzx packing rule's vectors and fixtures (card SIG1a) are compared with nemar-cli's at the
+      # commit of their own entry in the launch pin (`bzx_pack`); a missing checkout fails, never skips.
+      NEMAR_REQUIRE_BZX_DRIFT: "1"
+      NEMAR_CLI_BZX_DIR: ${{ github.workspace }}/.nemar-cli-bzx
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -128,6 +132,22 @@ jobs:
           path: .nemar-cli-runner-facts
           sparse-checkout: |
             /shared/contract/derivative-public-view.ts
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Read the nemar-cli pin of the .bzx packing vectors
+        id: bzx-pin
+        run: echo "ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-pin.json"))["bzx_pack"]["ref"])')" >> "$GITHUB_OUTPUT"
+
+      - name: Check out nemar-cli at that commit (the .bzx vectors are compared with its own)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nemarOrg/nemar-cli
+          ref: ${{ steps.bzx-pin.outputs.ref }}
+          path: .nemar-cli-bzx
+          sparse-checkout: |
+            /shared/contract/bzx-pack-vectors.json
+            /shared/contract/bzx-pack-fixtures/
           sparse-checkout-cone-mode: false
           fetch-depth: 1
 
