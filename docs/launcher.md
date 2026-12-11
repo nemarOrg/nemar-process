@@ -659,11 +659,12 @@ The failure is `result_upload_failed`, and it never replaces an earlier failure 
 The Worker signs `x-amz-checksum-sha256`, the base64 of the SHA-256 the request declared for a file, into that file's address only for a request whose `launcher_version` is at or above the first release whose launcher sends it (nemar-cli's `CHECKSUM_RUNNER_VERSION`), and names it in the item's `headers`.
 The launcher sends every header an item names as it is named and never computes one: an item that names none gets none.
 Launcher 0.2.0 is the first that states `launcher_version` and sends the header, so `CHECKSUM_RUNNER_VERSION` is set to 0.2.0 once a runner release carries it; that release ships the launcher together with card NP4, and a Tapis application of the launcher at 0.2.0 is registered by the owner when Tapis goes live.
-**The release order.** That runner release (runner 0.1.4, launcher 0.2.0) also states the runner's disk at every claim (`free_disk_bytes`, [runner.md](runner.md#the-runners-disk)), which a Worker accepts only from nemarOrg/nemar-cli#3052 (card SIG1c) on, because the claim request is closed.
-So nemar-cli's SIG1c reaches production (the owner's hand deploy) before the owner tags the runner release; the runner's fallback for a refused field covers a rollback only.
 Storage then refuses a body of another digest with a 400 `BadDigest`, which fails that file like any other 4xx (it is not retried), and the upload fails as for any failed file (`upload_failed`).
 A header name that is not an HTTP token, a value that is not visible ASCII (at most 1,024 characters, inner spaces and tabs allowed), a header named twice, one that would replace a header the launcher sets itself (`Content-Length`, `Content-Type`, `User-Agent`, `Host`), or a hop-by-hop or framing header (`Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Expect`, any `Proxy-` header) makes the answer `bad_response` before any PUT.
 Whether R2 enforces a signed checksum is not verified (see [unverified.md](unverified.md)).
+
+**The release order.** The runner release that carries launcher 0.2.0 (runner 0.1.4, launcher 0.2.0) also states the runner's disk at every claim (`free_disk_bytes`, [runner.md](runner.md#the-runners-disk)), which a Worker accepts only from nemarOrg/nemar-cli#3052 (card SIG1c) on, because the claim request is closed.
+So nemar-cli's SIG1c reaches production (the owner's hand deploy) before the owner tags the runner release; the runner's fallback for a refused field covers a rollback only.
 
 ### Where a pipeline product goes
 
