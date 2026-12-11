@@ -1,9 +1,9 @@
 {
   "id": "nemar-launch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "NEMAR launcher. Fetches a code bundle, stages datasets, runs the entry in a contained image and uploads the results through NEMAR's own routes. Every job is owned by NEMAR.",
   "runtime": "ZIP",
-  "containerImage": "https://github.com/nemarOrg/nemar-process/releases/download/nemar-launch-v0.1.0/nemar-launch-0.1.0.zip",
+  "containerImage": "https://github.com/nemarOrg/nemar-process/releases/download/nemar-launch-v0.2.0/nemar-launch-0.2.0.zip",
   "jobType": "BATCH",
   "strictFileInputs": true,
   "locked": true,
@@ -59,7 +59,7 @@
   },
   "tags": ["nemar", "launcher"],
   "notes": {
-    "launcher_sha256": "9916c0c1fa10eb027b468d665fc4f3019f6c191d27bb13e7f52feebddcf94101",
+    "launcher_sha256": "c8a3ac8c059816ae2508a53dd79974d5c19362178c6a7b9c2a8f253f600ce15a",
     "source": "https://github.com/nemarOrg/nemar-process"
   }
 }

@@ -22,6 +22,7 @@ import pytest
 import register
 import tapis_policy as policy
 import tapis_support as ts
+from nemar_launch import __version__ as LAUNCH_VERSION
 from server import StandinServer
 from tapis import TapisStandin
 
@@ -306,11 +307,13 @@ def app_with(digest: str) -> dict[str, Any]:
 
 
 def test_a_released_version_must_keep_its_recorded_digest():
-    released = {"nemar-launch": {"0.1.0": DIGEST_A}}
+    released = {"nemar-launch": {LAUNCH_VERSION: DIGEST_A}}
     assert policy.ledger_violations([app_with(DIGEST_A)], released) == []
     found = policy.ledger_violations([app_with(DIGEST_B)], released)
     assert found == [
-        "nemar-launch 0.1.0 is released with a different zip digest than its definition records"
+        "nemar-launch {} is released with a different zip digest than its definition records".format(
+            LAUNCH_VERSION
+        )
     ]
 
 
@@ -343,10 +346,12 @@ def test_a_ledger_entry_that_is_not_a_map_does_not_crash_the_check_of_an_applica
 
 
 def test_a_ledger_with_an_odd_entry_for_another_application_leaves_this_one_checked():
-    released: Any = {"someone-else": "x", "nemar-launch": {"0.1.0": DIGEST_A}}
+    released: Any = {"someone-else": "x", "nemar-launch": {LAUNCH_VERSION: DIGEST_A}}
     found = policy.ledger_violations([app_with(DIGEST_B)], released)
     assert (
-        "nemar-launch 0.1.0 is released with a different zip digest than its definition records"
+        "nemar-launch {} is released with a different zip digest than its definition records".format(
+            LAUNCH_VERSION
+        )
         in found
     )
     assert "the ledger entry for someone-else is not a map of versions" in found
