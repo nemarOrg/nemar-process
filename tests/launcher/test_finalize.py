@@ -363,7 +363,7 @@ def test_a_request_within_the_cap_is_accepted(rig):
 def test_the_run_may_ask_for_new_addresses_fifty_times_and_no_more(rig):
     uploader = make_uploader(rig)
     uploader._set_body([])
-    uploader._urls = uploader._request_plan()
+    uploader._urls, uploader._headers = uploader._request_plan()
     for _ in range(50):
         assert uploader._refresh(uploader._version)
     assert not uploader._refresh(uploader._version)

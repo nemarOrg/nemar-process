@@ -2,14 +2,17 @@
 
 The node holds no storage credential. After the documents are written the launcher:
 
-1. ``POST <api_base>/compute/jobs/<job_id>/outputs`` with the job token: every output's ``path``,
-   ``size`` and ``sha256`` and the sizes of the four launcher files. The request is validated
-   against the schema's ``outputs_request`` and capped at ``OUTPUTS_REQUEST_MAX_BYTES`` (64 MiB,
-   the most the Worker's own limit can be; the Worker refuses more for a job with a lower result
-   limit) BEFORE it is sent, and encoded once: a retry or a re-request sends the same bytes. NEMAR
-   answers with one presigned PUT address per file (read up to a bound that grows with the number
-   of files, ``outputs_response_limit``), or refuses (a size cap, a quota);
-2. PUTs each file to its address (outputs four at a time, three attempts each with backoff, no
+1. ``POST <api_base>/compute/jobs/<job_id>/outputs`` with the job token: the launcher's own
+   version (``launcher_version``), every output's ``path``, ``size`` and ``sha256`` and the sizes
+   of the four launcher files. The request is validated against the schema's ``outputs_request``
+   and capped at ``OUTPUTS_REQUEST_MAX_BYTES`` (64 MiB, the most the Worker's own limit can be;
+   the Worker refuses more for a job with a lower result limit) BEFORE it is sent, and encoded
+   once: a retry or a re-request sends the same bytes. NEMAR answers with one presigned PUT
+   address per file (read up to a bound that grows with the number of files,
+   ``outputs_response_limit``), each with the headers that address signs (``headers``; absent
+   means none), or refuses (a size cap, a quota);
+2. PUTs each file to its address with exactly the headers the answer named for it (outputs four
+   at a time, three attempts each with backoff, no
    redirect followed, the token NOT sent): the outputs first, then the launcher files with
    ``result.json`` LAST. The launcher files are sent from MEMORY (the documents and a snapshot of
    the log), never re-read from disk; an output is opened without following a link and must still
@@ -28,17 +31,27 @@ outputs and sends only the four launcher files (with a fresh re-request budget o
 NEMAR can read why; ``complete`` is not called then. The failure is ``result_upload_failed``, which
 never replaces an earlier failure code.
 
+The headers an address signs are sent as the answer named them and never computed here: an
+answer that names ``x-amz-checksum-sha256`` (the base64 of the SHA-256 this request declared,
+offered only to a ``launcher_version`` NEMAR knows sends it) makes the store refuse a body of
+another digest, with a 400 ``BadDigest``. That refusal fails the file like any other 4xx, and
+the upload fails as for any failed file. A header name or value the launcher could not send as
+it is, one that would replace a header the launcher sets itself, or a hop-by-hop or framing
+header (Transfer-Encoding, Connection, Keep-Alive, TE, Trailer, Upgrade, Expect, any Proxy-
+header) makes the answer ``bad_response``.
+
 Nothing secret is logged: addresses are shown as host and path.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from . import net, spec
+from . import __version__, net, spec
 from .codes import (
     LAUNCHER_FILES,
     LOG_FILE,
@@ -79,6 +92,49 @@ def outputs_response_limit(files: int) -> int:
     return net.MAX_JSON_RESPONSE + files * OUTPUTS_RESPONSE_ENTRY_BYTES
 
 
+# A header name is an HTTP token (RFC 9110 section 5.6.2); a value is visible ASCII with inner spaces
+# or tabs, so no answer can split a request line or smuggle a second header.
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}")
+_HEADER_VALUE = re.compile(r"[\x21-\x7e]([\x20\x21-\x7e\t]{0,1022}[\x21-\x7e])?")
+# The headers an answer may never name: the ones the launcher sets on every PUT itself (net._put),
+# Host, which urllib sets, and the hop-by-hop and framing headers that would change how the request
+# is carried rather than what it says (RFC 9110 section 7.6.1), with every `Proxy-` header.
+_REFUSED_HEADERS = frozenset(name.lower() for name in net.PUT_HEADERS) | {
+    "host",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "expect",
+}
+
+
+def signed_headers(item: dict[str, Any]) -> dict[str, str] | None:
+    """The headers one upload item names for its PUT, as named; ``{}`` for an item that names
+    none (the member is optional); None when one cannot be sent as it is, would replace a header
+    the launcher sets itself, or would change how the request is carried."""
+    named = item.get("headers")
+    if named is None:
+        return {}
+    headers: dict[str, str] = {}
+    seen: set[str] = set()
+    for name, value in named.items():
+        lowered = name.lower()
+        if (
+            _HEADER_NAME.fullmatch(name) is None
+            or _HEADER_VALUE.fullmatch(value) is None
+            or lowered in _REFUSED_HEADERS
+            or lowered.startswith("proxy-")
+            or lowered in seen
+        ):
+            return None
+        seen.add(lowered)
+        headers[name] = value
+    return headers
+
+
 def _detail(failure: net.HttpFailure, refused: str) -> str:
     """The declared detail for a failed call to a route. One of the three results refusals (the
     submitter's) when the response names it; ``refused`` (``outputs_refused`` or
@@ -112,6 +168,7 @@ class Uploader:
         self._base = "{}/compute/jobs/{}".format(job.api_base.rstrip("/"), job.job_id)
         self._lock = threading.Lock()
         self._urls: dict[str, str] = {}
+        self._headers: dict[str, dict[str, str]] = {}
         self._version = 0
         self._rerequests = 0
         self._body: dict[str, Any] = {}
@@ -139,6 +196,9 @@ class Uploader:
     def _set_body(self, files: list[dict[str, Any]]) -> None:
         """Build the outputs request and check it the way the Worker will, before sending it."""
         body = {
+            # nemar-cli offers a signed checksum only from CHECKSUM_RUNNER_VERSION, which is 0.2.0,
+            # the first launcher that sends it (docs/launcher.md, Upload).
+            "launcher_version": __version__,
             "outputs": [
                 {"path": f["path"], "size": f["size"], "sha256": f["sha256"]} for f in files
             ],
@@ -158,7 +218,8 @@ class Uploader:
         self._body = body
         self._data = data
 
-    def _request_plan(self) -> dict[str, str]:
+    def _request_plan(self) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """The addresses of every declared file, and the headers each address signs."""
         url = self._base + "/outputs"
         limit = outputs_response_limit(len(self._body["outputs"]) + len(self._body["launcher"]))
 
@@ -186,6 +247,13 @@ class Uploader:
             self.log.error("outputs route answered with the wrong shape")
             raise UploadFailed("bad_response")
         urls = {item["path"]: item["url"] for item in answer["uploads"]}
+        headers: dict[str, dict[str, str]] = {}
+        for item in answer["uploads"]:
+            named = signed_headers(item)
+            if named is None:
+                self.log.error("outputs route named a header that cannot be sent as it is")
+                raise UploadFailed("bad_response")
+            headers[item["path"]] = named
         wanted = ["outputs/" + o["path"] for o in self._body["outputs"]] + [
             "launcher/" + f["name"] for f in self._body["launcher"]
         ]
@@ -195,11 +263,11 @@ class Uploader:
         if not all(net.url_allowed(urls[key]) for key in wanted):
             self.log.error("outputs route gave an address that is not https")
             raise UploadFailed("bad_response")
-        return urls
+        return urls, headers
 
-    def _address(self, key: str) -> tuple[int, str]:
+    def _address(self, key: str) -> tuple[int, str, dict[str, str]]:
         with self._lock:
-            return self._version, self._urls[key]
+            return self._version, self._urls[key], self._headers[key]
 
     def _refresh(self, seen: int) -> bool:
         """After a 403: new addresses. True if there are newer ones than ``seen``; False when the
@@ -212,7 +280,7 @@ class Uploader:
             self._rerequests += 1
             self.log.warning("an upload address was refused (403); requesting new addresses")
             try:
-                self._urls = self._request_plan()
+                self._urls, self._headers = self._request_plan()
             except UploadFailed:
                 return False
             self._version += 1
@@ -226,13 +294,13 @@ class Uploader:
         while True:
             if stoppable and self.stop.is_set():
                 raise Stopped
-            version, url = self._address(key)
+            version, url, headers = self._address(key)
             with self._lock:
                 self._puts_logged += 1
                 if self._puts_logged <= _LOG_LIMIT:
                     self.log.info("put {}".format(net.redact(url)))
             try:
-                send(url)
+                send(url, headers)
                 return
             except net.OutputChanged:
                 self.log.error("{} is no longer the file that was hashed".format(key))
@@ -260,7 +328,9 @@ class Uploader:
         for name in UPLOAD_ORDER:
             data = self._launcher_bytes(name)
             self._put(
-                "launcher/" + name, lambda url, d=data: net.put_bytes(url, d), stoppable=False
+                "launcher/" + name,
+                lambda url, headers, d=data: net.put_bytes(url, d, headers),
+                stoppable=False,
             )
 
     def _put_outputs(self, files: list[dict[str, Any]]) -> None:
@@ -275,7 +345,7 @@ class Uploader:
             try:
                 self._put(
                     "outputs/" + item["path"],
-                    lambda url: net.put_file(url, path, item["size"]),
+                    lambda url, headers: net.put_file(url, path, item["size"], headers),
                     stoppable=True,
                 )
             except Stopped:
@@ -335,7 +405,7 @@ class Uploader:
         self.log.info(
             "upload: {} outputs and {} launcher files".format(len(files), len(LAUNCHER_FILES))
         )
-        self._urls = self._request_plan()
+        self._urls, self._headers = self._request_plan()
         self._put_outputs(files)
         if self.stop.is_set():
             raise Stopped
@@ -354,7 +424,7 @@ class Uploader:
         self.log.info("upload: sending only the launcher files")
         try:
             self._set_body([])
-            self._urls = self._request_plan()
+            self._urls, self._headers = self._request_plan()
             self._put_launcher_files()
         except UploadFailed as problem:
             self.log.error(

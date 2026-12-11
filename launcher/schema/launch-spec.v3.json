@@ -306,6 +306,12 @@
       "additionalProperties": false,
       "required": ["outputs", "launcher"],
       "properties": {
+        "launcher_version": {
+          "description": "Optional: the version of the process that will PUT the files (Semantic Versioning 2.0.0). The Worker signs x-amz-checksum-sha256 into the addresses only for a version at or above the release whose launcher sends it; absent means none.",
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?![\\s\\S])"
+        },
         "outputs": {
           "type": "array",
           "maxItems": 100000,
@@ -386,6 +392,11 @@
                 "type": "string",
                 "maxLength": 4096,
                 "pattern": "^https?://[^\\s]+(?![\\s\\S])"
+              },
+              "headers": {
+                "description": "Optional: the headers the address signs, which the PUT must send exactly (x-amz-checksum-sha256 when the Worker offered a signed checksum). Absent or empty means none.",
+                "type": "object",
+                "additionalProperties": { "type": "string" }
               }
             }
           }

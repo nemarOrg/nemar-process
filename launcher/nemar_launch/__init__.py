@@ -7,4 +7,4 @@ failure code in a directory the container never had mounted, then uploads output
 through NEMAR's outputs routes. Nothing the container writes is trusted.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
