@@ -146,3 +146,27 @@ def test_a_product_reading_is_kept_for_five_minutes_and_a_lease_let_go_is_forgot
     (job / "out" / "c.bin").write_bytes(os.urandom(MIB))
     assert readings.total({"lease": str(job)}) >= first + 3 * MIB  # a lease held again is read anew
     assert Tuning().product_reading_seconds == 300.0
+
+
+def test_a_deleted_product_counts_nothing_within_the_window(tmp_path):
+    readings = scratch.ProductReadings(300.0, clock=lambda: 1000.0)
+    job = tmp_path / "job"
+    (job / "out").mkdir(parents=True)
+    (job / "out" / "a.bin").write_bytes(os.urandom(MIB))
+    assert readings.total({"lease": str(job)}) >= MIB
+    scratch.discard(
+        str(job / "out")
+    )  # the job ended: its directory goes before its lease is let go
+    assert readings.total({"lease": str(job)}) == 0
+    (job / "out").mkdir()
+    assert readings.total({"lease": str(job)}) == 0  # the old reading was dropped, not kept
+
+
+def test_an_out_that_is_a_link_counts_nothing(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "big.bin").write_bytes(os.urandom(4 * MIB))
+    job = tmp_path / "job"
+    job.mkdir()
+    (job / "out").symlink_to(elsewhere, target_is_directory=True)
+    assert scratch.ProductReadings(300.0).total({"lease": str(job)}) == 0

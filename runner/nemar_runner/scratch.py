@@ -231,10 +231,12 @@ def capacity(free: int, held: int, reserve: int) -> int:
 
 class ProductReadings:
     """What each live job this runner holds has written of its product (`occupied_bytes` of its
-    `out/`), by lease, each read again at most every ``refresh_seconds``. A reading only grows while a
-    job runs, so one that is older than the last write is lower, and the capacity it adds to stays
-    conservative. A lease that is no longer held is forgotten. ``clock`` is `time.monotonic`; only a
-    test passes another."""
+    `out/`), by lease, each read again at most every ``refresh_seconds``. This assumes the launcher only
+    adds to a job's `out/` while the job runs, so a reading older than the last write is lower and
+    the capacity it adds to stays conservative. A job's directory is deleted before its lease is let
+    go, so every call first checks `out/` with `lstat`: one that is gone, or is not a directory (a
+    link included), counts 0 and its reading is dropped. A lease that is no longer held is forgotten.
+    ``clock`` is `time.monotonic`; only a test passes another."""
 
     def __init__(self, refresh_seconds: float, clock: Callable[[], float] = time.monotonic) -> None:
         self._refresh = refresh_seconds
@@ -248,9 +250,17 @@ class ProductReadings:
             del self._read[lease]
         total = 0
         for lease, directory in held.items():
+            out = os.path.join(directory, "out")
+            try:
+                is_dir = stat.S_ISDIR(os.lstat(out).st_mode)
+            except OSError:
+                is_dir = False
+            if not is_dir:  # deleted (the job ended) or not a real directory: nothing is added back
+                self._read.pop(lease, None)
+                continue
             cached = self._read.get(lease)
             if cached is None or now - cached[0] >= self._refresh:
-                cached = (now, occupied_bytes(os.path.join(directory, "out")))
+                cached = (now, occupied_bytes(out))
                 self._read[lease] = cached
             total += cached[1]
         return total
