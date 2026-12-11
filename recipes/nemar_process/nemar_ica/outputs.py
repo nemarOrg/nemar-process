@@ -315,12 +315,19 @@ def facts_and_runner(
         # "Recordings at once"): a runner fact, chosen from the runner's memory
         "parallel_width": tally.width(),
     }
+    indexed = None
     if settings.native:
         block["amica15"] = {"binary_sha256": account["binary_sha256"]}
     else:
         block["pamica"] = jsonable(copy.deepcopy(fit.fit))
+        # pAMICA states the torch device it ran on (``cuda:0``): the record states its kind only,
+        # and the GPU's index is a runner fact, which the runner file states at the same path
+        if "device" in block["pamica"]:
+            block["pamica"]["device"], indexed = device.device_kind(block["pamica"]["device"])
     public, private = runner_facts.split(block)
     stated: dict[str, Any] = {"extensions": {"nemar": {"ica": private or {}}}}
+    if indexed is not None:
+        stated["extensions"]["nemar"]["ica"].setdefault("pamica", {})["device"] = indexed
     if fit.call_facts:
         stated["processingSteps"] = {"ica": {"parameters": copy.deepcopy(fit.call_facts)}}
     return public, stated

@@ -371,6 +371,26 @@ def test_the_cap_and_the_allocator_limit_each_reach_their_own_field(fresh_tally)
         assert block["device"] == "cpu"
 
 
+@pytest.mark.parametrize(
+    ("stated", "public", "private"),
+    [("cuda:1", "cuda", "cuda:1"), ("cuda", "cuda", None), ("cpu", "cpu", None)],
+)
+def test_pamicas_device_is_its_kind_in_the_record_and_its_index_in_the_runner_facts(
+    fresh_tally, stated, public, private
+):
+    """pAMICA states the torch device it ran on, ``cuda:1`` on a GPU: the record and ``_ica.json``
+    state its kind, and the GPU's index is a runner fact, at the same path in the runner facts."""
+    settings = Settings.from_options(RECIPE.option_values({"ica_max_iter": 5}))
+    with determinism.pinned_threads(), command.quiet():
+        fit = pipeline.process(cut_loaded(), settings, device.resolve("cpu"))
+    fit = dataclasses.replace(fit, fit={**fit.fit, "device": stated})
+    block, runner = outputs.facts_and_runner(fit, "archive")
+    assert block["pamica"]["device"] == public
+    assert runner["extensions"]["nemar"]["ica"]["pamica"].get("device") == private
+    assert device.device_kind("cuda:12") == ("cuda", "cuda:12")
+    assert device.device_kind("mps") == ("mps", None)  # not a device this rule names: as it is
+
+
 def test_the_refit_on_the_cpu_passes_every_setting_the_fit_on_the_gpu_passed():
     settings = Settings.from_options(RECIPE.option_values({"ica_max_iter": 50}))
     on_gpu = pipeline.decomposition_call(settings, GPU_IDLE, 6)

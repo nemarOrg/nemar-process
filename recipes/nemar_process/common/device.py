@@ -493,6 +493,20 @@ def bit_reproducible(engine: str, device: str, threads: int) -> bool | None:
     return None
 
 
+# A device as torch writes it: its kind, and for a GPU perhaps its index (``cuda:0``).
+TORCH_DEVICE = re.compile(r"(?P<kind>cuda|cpu)(?::(?P<index>[0-9]+))?")
+
+
+def device_kind(text: Any) -> tuple[Any, Any]:
+    """A device as a public record states it, and what of it is a runner fact: ``cuda:1`` is
+    ``("cuda", "cuda:1")``, the kind public and the whole text (the GPU's index) the runner file's;
+    ``cuda`` and ``cpu`` are themselves and no fact; any other value is left as it is."""
+    found = TORCH_DEVICE.fullmatch(text) if isinstance(text, str) else None
+    if found is None or found.group("index") is None:
+        return text, None
+    return found.group("kind"), text
+
+
 def facts(resolution: Resolution) -> dict[str, Any]:
     """The device facts of one recording's record, as the record and ``_ica.json`` state them: which
     kind of device ran and why, whether it was a fallback, and the versions of torch and the image.
