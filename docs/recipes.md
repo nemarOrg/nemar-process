@@ -509,6 +509,18 @@ Every recording that succeeded has a `mask_grid`, whether or not a mask file was
 `_filters.json` states the drift filter (with the kernel's SHA-256) and, under `lineNoise`, the line-noise measurements, the dataset's mains and its basis, what the line-noise step decided (its class, its status word, the statistics before and after, the rounds, the collateral) and the Zapline-plus stages it kept (`zapline`, null when no round was kept; the keys are listed under "The line-noise step: Zapline-plus" above).
 `_qc.json` is described below.
 
+### Where the product goes, for a recipe author
+
+A recipe writes its product under `product/` as above wherever it runs; where the files are uploaded is the Worker's decision, made once per job, and the launcher follows the addresses it is given ([launcher.md](launcher.md#where-a-pipeline-product-goes)).
+A recipe version goes straight into NEMAR's public S3 bucket, under `{dataset}/nemar-derivatives/{folder}/`, only when nemar-cli's public-view contract (`shared/contract/derivative-public-view.ts`) lists that exact version.
+`nemar-floor` `1.0.0-b5` is listed to be published as written.
+A version listed as separated must keep every runner fact (the runner's hardware identity or capacity, and the thread counts or pins the run used) out of every product file except the job's runner file, `desc-<label>_runner.json`, which goes only to a private records bucket and whose digest no other file names; every other product file of such a version is checked for runner facts before it is published.
+Any product file whose name ends in `_runner.json` is treated as a runner file and is never published.
+A recipe version that is not listed, a new version included, is never uploaded to the public bucket: its product goes to the results bucket as before.
+A listed version can still go to the results bucket for one job: the dataset is not eligible, its license allows no public derivative and the bucket keeps none of its derivatives private, a product file is over 1 GiB while the launcher signs no checksum, or, for a separated version, its public `.json` and `.tsv` files pass 64 MiB together.
+A product file name of a listed version must not hold `..`, `#` or `?`, or a `%` sequence that does not decode: the Worker refuses the whole upload for such a name, and the job fails.
+So a recipe author who wants a new version published directly writes its runner facts to the runner file, keeps those characters out of its file names, and asks for the version to be added to nemar-cli's list.
+
 ### The per-recording record
 
 `pipelineInfo.name` is `nemar-floor` and `pipelineInfo.version` is `1.0.0-b5`.
