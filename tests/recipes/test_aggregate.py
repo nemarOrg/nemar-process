@@ -233,6 +233,23 @@ def test_the_merged_runner_file_lists_every_inputs_job_in_any_input_order(runs, 
     assert merged["recordings"] == {}  # the floor states no fact of its own per recording
 
 
+def test_an_input_with_no_directory_has_no_runner_file_to_merge(runs):
+    """``merged_runner_facts`` reads each input's runner file from its directory: an input without
+    one is refused by its number, never skipped (its recordings' facts would be lost)."""
+    import dataclasses
+
+    from nemar_process import cli as command
+    from nemar_process.cli import REGISTRY
+
+    recipe = REGISTRY["nemar-floor"]
+    table, record = "desc-nemarfloor_recordings.tsv", RECORD
+    read = [command.read_input(runs[name], recipe, table, record) for name in "ab"]
+    assert len(command.merged_runner_facts(recipe, read)[0]) == 2
+    lost = [read[0], dataclasses.replace(read[1], directory=None)]
+    with pytest.raises(command.InputUnusable, match="input 2 has no directory"):
+        command.merged_runner_facts(recipe, lost)
+
+
 @pytest.mark.parametrize("damage", ["missing", "another version", "not JSON"])
 def test_an_input_without_a_runner_file_of_this_version_is_refused(runs, cli, tmp_path, damage):
     damaged = tmp_path / "damaged"
