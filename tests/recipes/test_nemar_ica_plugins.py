@@ -49,7 +49,7 @@ def cut_fixture():
 def run_context():
     options = RECIPE.option_values({"ica_max_iter": 5})
     with determinism.pinned_threads(1):
-        engine = determinism.engine_info(1, RECIPE.engine_extra(options))
+        engine = determinism.engine_info(RECIPE.engine_extra(options))
     return dataclasses.replace(make_context(), engine=engine, options=options)
 
 

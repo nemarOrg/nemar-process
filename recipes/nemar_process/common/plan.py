@@ -162,8 +162,11 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
     },
     "nemar_process.qc.floor_metrics": {"spectrum_hz": "ints", "robust_amplitude": "str"},
     # nemar-ica's four steps after the floor's (docs/recipes.md). `pop_runica` takes the keywords of
-    # the engine that was asked for: pamica's (`n_models`, `n_mix`, `block_size`, `seed`, `device`,
-    # `threads`) or the binary's (`num_models`, `num_mix_comps`, `max_threads`, `amica_binary`).
+    # the engine that was asked for: pamica's (`n_models`, `n_mix`, `block_size`, `seed`, `device`)
+    # or the binary's (`num_models`, `num_mix_comps`, `amica_binary`). The thread count the call
+    # passes (pamica's `threads`, the binary's `max_threads`) is a runner fact: the job's runner file
+    # states it and the plan does not, so the plan hash does not cover it and a plan that states it
+    # is refused here (`common/runner_facts.py`).
     "eegprep.clean_asr": {
         "cutoff": "float",
         "window_len": "float",
@@ -187,11 +190,9 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "block_size": "int",
         "seed": "int",
         "device": "str",
-        "threads": "int",
         "pcakeep": "int",
         "num_models": "int",
         "num_mix_comps": "int",
-        "max_threads": "int",
         "amica_binary": "str",
         # what decided the decomposition's channels and is not an argument: the types of the input's
         # rows, as their digest (``decomposition_input.channel_types``); and the least frames per squared
@@ -217,6 +218,20 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "min_grad_norm": "float",
     },
     "eegprep.pop_iclabel": {"icversion": "str"},
+    # nemar-floor's last step on the Zarr input (``common/signal.py``, nemar-cli ADR 0176): the writer
+    # and its version, the sample type and quantization rule, the codec and chunking, the view levels,
+    # the packing rule's version and the upload bound.
+    "nemar_process.common.signal.write_signal": {
+        "writer": "str",
+        "writer_version": "str",
+        "dtype": "str",
+        "quantization": "str",
+        "codec": "any",
+        "chunking": {"chunk_s": "float", "shard_s": "float"},
+        "view_levels": "int",
+        "packing": {"rule": "str", "vectors_sha256": "str"},
+        "rules": {"max_size": "int"},
+    },
 }
 
 
@@ -279,6 +294,10 @@ class PlanStep:
     # A plugin's step names the plugin as its software (``plugins.Plugin.software``); None means the
     # function's own (``software_of``). It is not hashed: the plan hash covers the function path.
     software: dict[str, Any] | None = None
+    # The earlier step whose working copy this step takes, when it is not the step just before it
+    # (nemar-floor's ``signal`` takes the bad-channel step's); None means the step before. The record
+    # names it as the step's input and dependency (``records``). It is not hashed.
+    reads: str | None = None
 
 
 @dataclass
@@ -311,9 +330,14 @@ class Plan:
         quality: dict[str, Any] | None = None,
         software: dict[str, Any] | None = None,
         plugin: Mapping[str, str] | None = None,
+        reads: str | None = None,
     ) -> PlanStep:
         if self.has_step(step_id):
             raise ValueError("step {} is already in the plan".format(step_id))
+        if reads is not None and not self.has_step(reads):
+            raise ValueError(
+                "step {} reads {}, which is not an earlier step".format(step_id, reads)
+            )
         step = PlanStep(
             step_id=step_id,
             function=function,
@@ -322,6 +346,7 @@ class Plan:
             executed_at=utc_now(),
             quality=dict(quality or {}),
             software=None if software is None else dict(software),
+            reads=reads,
         )
         self.steps.append(step)
         self._events.append(("step", step_id))

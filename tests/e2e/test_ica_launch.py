@@ -281,7 +281,13 @@ def test_the_pamica_record_of_a_cpu_image_with_no_gpu_says_so(runs):
     assert facts["torch_version"].startswith("2.12.1")
     assert facts["torch_cuda"] is None
     assert facts["max_iter"] == EXPECTED_ITERATIONS["pamica"]
-    assert facts["threads"] == 1
+    # the thread count is a runner fact: the job's runner file states it, never _ica.json
+    assert "threads" not in facts
+    runner = json.loads(
+        (product_of(base, "pamica") / "desc-nemarica_runner.json").read_text(encoding="utf-8")
+    )
+    (stated,) = runner["recordings"].values()
+    assert stated["extensions"]["nemar"]["ica"]["threads"] == 1
     assert facts["pamica"]["pipeline"] == "pamica.AMICA(backend='torch').fit"
 
 

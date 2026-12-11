@@ -21,6 +21,7 @@ conflicts = [[
 ]]
 
 [manifest]
+excludes = ["wfdb"]
 build-constraints = [{ name = "setuptools", specifier = "==84.2.1" }]
 
 [[package]]
@@ -65,6 +66,28 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/5c/d6/5ff28d7285d9adafff01e3043c5c7dff561a3edba7c2f4fd561f11542444/bidsschematools-2.0.1.tar.gz", hash = "sha256:7660ad633bfb9831dc793ccdbbddfb8c7e039e432bfd8b3e0cf7552853286d77", size = 1770318, upload-time = "2026-10-14T19:08:00.219Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/f5/15fb5146e3aa90ff087ecaba568a19896176f623ef1793dcb81e645eeb42/bidsschematools-2.0.1-py3-none-any.whl", hash = "sha256:b661138f510d196dc878297bc62678538f6ed6b98eef4cd8a507f59f281c744e", size = 195663, upload-time = "2026-10-14T19:07:58.219Z" },
+]
+
+[[package]]
+name = "biosigio"
+version = "1.2.14"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "matplotlib" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pyedflib" },
+    { name = "pyxdf" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3b/99/97c74d762ef2bf02bbc4681e8ee935fe5ab4f9d2040d6804bf2095e9bc4f/biosigio-1.2.14.tar.gz", hash = "sha256:69355b362bf18c3657209cb021d72d28b513456d627c9ef0587a52462965d798", size = 440939, upload-time = "2026-11-21T00:44:50.395Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/03/2b/355ad757da3a50dc1f074bb77b3254070577dacda948adc35a377b33e086/biosigio-1.2.14-py3-none-any.whl", hash = "sha256:9446d72b7ff1c45aa982711a7930a0b908028fe400758cfb040d6c99cc8b4613", size = 483100, upload-time = "2026-11-21T00:44:48.38Z" },
+]
+
+[package.optional-dependencies]
+zarr = [
+    { name = "zarr" },
 ]
 
 [[package]]
@@ -1488,6 +1511,7 @@ dev = [
     { name = "ty" },
 ]
 runtime = [
+    { name = "biosigio", extra = ["zarr"] },
     { name = "eegprep", extra = ["iclabel", "mne", "pamica", "picard", "pybids", "torch"] },
     { name = "eegprep-lean", extra = ["zarr"] },
     { name = "mne" },
@@ -1524,6 +1548,7 @@ dev = [
     { name = "ty", specifier = ">=0.0.89" },
 ]
 runtime = [
+    { name = "biosigio", extras = ["zarr"], specifier = "==1.2.14" },
     { name = "eegprep", extras = ["mne", "pybids", "picard", "torch", "pamica", "iclabel"], git = "https://github.com/sccn/eegprep?rev=172b4d483ba64782a42a27fcc928162a39708db7" },
     { name = "eegprep-lean", extras = ["zarr"], git = "https://github.com/sccn/eegprep?subdirectory=packages%2Feegprep-lean&rev=2736f99265f278ea9b9184a8b639a2e384f7859b" },
     { name = "mne", specifier = "==1.13.2" },
@@ -2480,6 +2505,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a1/4b/cd049f1c742cd6005b3c2758b1568149da2f27d5e1b90ecfe662d5e52b82/python_picard-0.8.2.tar.gz", hash = "sha256:42259763f87673837dcc2772cc941139c8ee547093d1b970e95097393c628cde", size = 65272, upload-time = "2026-04-27T14:11:04.17Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/44/75/05ebe70bd6836877aaf60ac25db926041a806984d373d084d61092bc3cc0/python_picard-0.8.2-py3-none-any.whl", hash = "sha256:21d5762f40cef179596dd1eb66bbfd7518da8ae2a7ab772d864834fbe6dcd006", size = 16866, upload-time = "2026-04-27T14:11:02.688Z" },
+]
+
+[[package]]
+name = "pyxdf"
+version = "1.18.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/9d/28/298505b91f5e6b9325f94e1cc25003fc3cc8dc7073506f30149dfe8bd247/pyxdf-1.18.0.tar.gz", hash = "sha256:9aa78f3c7c50020f0fa30a04f094d7966b3eefde570e488d3ddef40de5c00f31", size = 38003, upload-time = "2026-10-28T08:27:19.673Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dc/f5/3466677c07801f6a8d7e845660b17b5093fe82f07129db75b7537799d15e/pyxdf-1.18.0-py3-none-any.whl", hash = "sha256:e78ca4c45fdb7f1e0c014f3c4501b5354fe5b8f8fd8ec427cfce577b2592b551", size = 20813, upload-time = "2026-10-28T08:27:18.739Z" },
 ]
 
 [[package]]

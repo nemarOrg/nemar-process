@@ -213,6 +213,67 @@ def test_an_input_whose_table_or_record_cannot_be_read_is_refused_with_only_the_
     assert not out.exists()
 
 
+RUNNER = "desc-nemarfloor_runner.json"
+
+
+def test_the_merged_runner_file_lists_every_inputs_job_in_any_input_order(runs, cli, tmp_path):
+    """The runner file of a merge is written from its inputs' (never copied): their jobs, in an order
+    that does not depend on the inputs' order, and the facts of the recordings it holds."""
+    one, two = tmp_path / "one", tmp_path / "two"
+    assert merge(cli, one, runs["a"], runs["b"])[0] == 0
+    assert merge(cli, two, runs["b"], runs["a"])[0] == 0
+    assert (one / RUNNER).read_bytes() == (two / RUNNER).read_bytes()
+    merged = json.loads((one / RUNNER).read_text(encoding="utf-8"))
+    given = [json.loads((runs[name] / RUNNER).read_text(encoding="utf-8")) for name in "ab"]
+    assert merged["recipe"] == given[0]["recipe"] == given[1]["recipe"]
+    assert sorted(map(json.dumps, merged["jobs"])) == sorted(
+        json.dumps(job) for document in given for job in document["jobs"]
+    )
+    assert all(job["extensions"]["nemar"]["engine"]["threads"] == 1 for job in merged["jobs"])
+    assert merged["recordings"] == {}  # the floor states no fact of its own per recording
+
+
+def test_an_input_with_no_directory_has_no_runner_file_to_merge(runs):
+    """``merged_runner_facts`` reads each input's runner file from its directory: an input without
+    one is refused by its number, never skipped (its recordings' facts would be lost)."""
+    import dataclasses
+
+    from nemar_process import cli as command
+    from nemar_process.cli import REGISTRY
+
+    recipe = REGISTRY["nemar-floor"]
+    table, record = "desc-nemarfloor_recordings.tsv", RECORD
+    read = [command.read_input(runs[name], recipe, table, record) for name in "ab"]
+    assert len(command.merged_runner_facts(recipe, read)[0]) == 2
+    lost = [read[0], dataclasses.replace(read[1], directory=None)]
+    with pytest.raises(command.InputUnusable, match="input 2 has no directory"):
+        command.merged_runner_facts(recipe, lost)
+
+
+@pytest.mark.parametrize("damage", ["missing", "another version", "not JSON"])
+def test_an_input_without_a_runner_file_of_this_version_is_refused(runs, cli, tmp_path, damage):
+    damaged = tmp_path / "damaged"
+    shutil.copytree(runs["a"], damaged)
+    runner = damaged / RUNNER
+    if damage == "missing":
+        runner.unlink()
+    elif damage == "another version":
+        document = json.loads(runner.read_text(encoding="utf-8"))
+        document["recipe"]["version"] = "0.0.0"
+        runner.write_text(json.dumps(document), encoding="utf-8")
+    else:
+        runner.write_text("not what it should be\n", encoding="utf-8")
+    out = tmp_path / "o"
+    code, _, err = merge(cli, out, runs["b"], damaged)
+    assert code == 6
+    if damage == "missing":
+        assert "input 2 holds no runner file" in err
+    else:
+        assert "input 2's runner file cannot be read (RunnerFileUnreadable)" in err
+    assert str(tmp_path) not in err
+    assert not out.exists()
+
+
 def test_the_dataset_identity_is_what_the_inputs_say_when_the_aggregate_is_told_nothing(
     runs, cli, tmp_path
 ):
@@ -396,7 +457,7 @@ def test_the_merged_record_states_the_engine_and_seeds_of_its_inputs_and_not_the
     runs, cli, tmp_path
 ):
     """The aggregate runs somewhere else, and may run another python: it ran none of the steps."""
-    stamp = {"version": "0.4.0", "python": "3.0.0", "threads": 3}
+    stamp = {"version": "0.4.0", "python": "3.0.0", "numpy": "1.0.0"}
 
     def ran_elsewhere(nemar):
         nemar["engine"].update(stamp)
@@ -417,6 +478,24 @@ def test_the_merged_record_states_the_engine_and_seeds_of_its_inputs_and_not_the
             "recipe"
         ]
     )
+
+
+@pytest.mark.parametrize(
+    "fact", [{"threads": 3}, {"threadpools": []}, {"environment": {"OMP_NUM_THREADS": "1"}}]
+)
+def test_an_input_whose_engine_stamp_holds_a_runner_fact_is_refused(runs, cli, tmp_path, fact):
+    """The merged record states its inputs' stamp as it is: a stamp with a runner fact (as a version
+    before the runner file wrote one) would put the fact into the public record, so it is refused."""
+
+    def stamped(nemar):
+        nemar["engine"].update(fact)
+
+    first, second = (edited(runs[name], tmp_path / name, stamped) for name in ("a", "b"))
+    out = tmp_path / "o"
+    code, _, err = merge(cli, out, first, second)
+    assert code == 6
+    assert "input 1 states a runner fact in its engine stamp" in err
+    assert not out.exists()
 
 
 @pytest.mark.parametrize(

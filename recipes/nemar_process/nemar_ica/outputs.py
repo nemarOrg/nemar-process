@@ -30,7 +30,7 @@ recipe's own in ``extensions.nemar.views``, their headline metrics join the summ
 that fails is skipped and keeps the recording (``plugins.run_checkpoint``).
 
 What the record says is one block, ``extensions.nemar.ica``, and ``_ica.json`` is the same block
-under the recipe's name and version, less the facts of the job's width (``records.WIDTH_FACTS``, the
+under the recipe's name and version, less where the floor came from (``LINEAGE_FACTS``, the
 record's alone) (``facts``): the engine, pAMICA's own account of the run copied
 whole under its names, the settings, the start, whether the run repeats bit for bit, the device facts,
 ASR's state digest, the good channels, ICLabel's version and the digest of its network, the
@@ -38,6 +38,8 @@ input profile, what the fit was given (``decomposition_input``), the share of sa
 and where (``asr_burst_fraction``, ``asr_bursts``) and the browser's matrix (``browser_transform``) and where the channels' positions came from
 (``positions``). Nothing in it says the
 decomposition agrees with EEGLAB's AMICA: it is pAMICA's.
+The block holds no runner fact (the GPU's name, the memory cap and limit, the width, any thread count):
+those go to the job's runner file (``facts_and_runner``, ``common/runner_facts.py``).
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ from nemar_process.common import (
     naming,
     plugins,
     records,
+    runner_facts,
     serving_index,
     versions,
     views,
@@ -202,7 +205,25 @@ def facts(
     browser_reason: str | None = None,
     served: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The block ``extensions.nemar.ica`` and ``_ica.json`` hold.
+    """The block ``extensions.nemar.ica`` and ``_ica.json`` hold: ``facts_and_runner``'s first."""
+    return facts_and_runner(fit, profile, browser, browser_reason, served)[0]
+
+
+def facts_and_runner(
+    fit: pipeline.Decomposition,
+    profile: str,
+    browser: Mapping[str, Any] | None = None,
+    browser_reason: str | None = None,
+    served: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The block ``extensions.nemar.ica`` and ``_ica.json`` hold, and the recording's runner facts.
+
+    The block is stated whole and its runner facts are then taken out of it (``runner_facts.split``)
+    before anything hashes it: the GPU's name, the memory cap and the allocator limit, the thread
+    count (``device.runner_facts``), the width the recording started under (``parallel_width``),
+    pAMICA's own ``threads`` and ICLabel's ``onnxruntime_threads``. The second value is those facts
+    at the record's paths, with the call's thread count (``Decomposition.call_facts``) under the
+    ``ica`` step, as the job's runner file holds them for the recording (``runner_facts``).
 
     ``served`` is what the run says of the serving index it was given on a dataset directory
     (``serving_index.ServingIndex.facts``: its digest, the dataset it names and the commit of the version
@@ -283,21 +304,33 @@ def facts(
         "browser_transform_reason": browser_reason,
         "positions": copy.deepcopy(fit.positions),
         "serving_index": None if served is None else copy.deepcopy(dict(served)),
-        **device.facts(
+        **device.facts(resolution),
+        **device.runner_facts(
             resolution,
             threads=settings.threads,
             gpu_memory_cap_mb=tally.gpu_memory_cap_mb(),
             gpu_allocator_limit_mb=tally.gpu_allocator_limit_mb(),
         ),
         # how many recordings the job decomposed at once when this one started (docs/recipes.md,
-        # "Recordings at once"): a run fact, like the clock, that two widths' products differ by
+        # "Recordings at once"): a runner fact, chosen from the runner's memory
         "parallel_width": tally.width(),
     }
+    indexed = None
     if settings.native:
         block["amica15"] = {"binary_sha256": account["binary_sha256"]}
     else:
         block["pamica"] = jsonable(copy.deepcopy(fit.fit))
-    return block
+        # pAMICA states the torch device it ran on (``cuda:0``): the record states its kind only,
+        # and the GPU's index is a runner fact, which the runner file states at the same path
+        if "device" in block["pamica"]:
+            block["pamica"]["device"], indexed = device.device_kind(block["pamica"]["device"])
+    public, private = runner_facts.split(block)
+    stated: dict[str, Any] = {"extensions": {"nemar": {"ica": private or {}}}}
+    if indexed is not None:
+        stated["extensions"]["nemar"]["ica"].setdefault("pamica", {})["device"] = indexed
+    if fit.call_facts:
+        stated["processingSteps"] = {"ica": {"parameters": copy.deepcopy(fit.call_facts)}}
+    return public, stated
 
 
 def matrix_fields(values: np.ndarray, rows: list[str], columns: list[str]) -> dict[str, Any]:
@@ -440,20 +473,13 @@ def products(recording: Recording, fit: pipeline.Decomposition, block: Mapping[s
             "json",
             "ica",
             "What the run says of its decomposition: engine, settings, start, device",
-            # the block less the facts of the job's width and the floor's lineage, which only the
-            # record states, so this file and every digest over it are the same at every width and
-            # whether the floor ran here or was replayed from its stored decisions
-            # (records.WIDTH_FACTS, LINEAGE_FACTS)
+            # the block less the floor's lineage, which only the record states, so this file and
+            # every digest over it are the same whether the floor ran here or was replayed from its
+            # stored decisions (LINEAGE_FACTS); the block holds no runner fact, so the file is the
+            # same at every width too (``facts_and_runner``)
             lambda path: files.write_json(
                 path,
-                {
-                    **stamp,
-                    **{
-                        k: v
-                        for k, v in block.items()
-                        if k not in records.WIDTH_FACTS and k not in LINEAGE_FACTS
-                    },
-                },
+                {**stamp, **{k: v for k, v in block.items() if k not in LINEAGE_FACTS}},
             ),
         ),
     ]
@@ -1140,7 +1166,7 @@ def write_product(
     )
     spans = fit.bursts["spans"]
     written = floor_outputs.segment_tables_written(fit.floor_result, spans)
-    block = facts(
+    block, runner = facts_and_runner(
         fit,
         profile,
         browser_transform(recording, fit, written),
@@ -1213,6 +1239,7 @@ def write_product(
     product.row = table_row(
         recording, result, block, records.content_sha256(product.record), product.record
     )
+    product.runner = runner
     return product
 
 
