@@ -36,8 +36,9 @@ answer that names ``x-amz-checksum-sha256`` (the base64 of the SHA-256 this requ
 offered only to a ``launcher_version`` NEMAR knows sends it) makes the store refuse a body of
 another digest, with a 400 ``BadDigest``. That refusal fails the file like any other 4xx, and
 the upload fails as for any failed file. A header name or value the launcher could not send as
-it is, or one that would replace a header the launcher sets itself, makes the answer
-``bad_response``.
+it is, one that would replace a header the launcher sets itself, or a hop-by-hop or framing
+header (Transfer-Encoding, Connection, Keep-Alive, TE, Trailer, Upgrade, Expect, any Proxy-
+header) makes the answer ``bad_response``.
 
 Nothing secret is logged: addresses are shown as host and path.
 """
