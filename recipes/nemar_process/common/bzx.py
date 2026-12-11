@@ -238,10 +238,9 @@ def comment_text(format_name: Any, version: Any, refusal: str = "root_format") -
     number = _whole(version)
     if number is None:
         raise BzxError(refusal, "format_version is not a non-negative integer")
-    try:
-        format_name.encode("utf-8")
-    except UnicodeEncodeError as error:
-        raise BzxError(refusal, "format is not canonical JSON text (a lone surrogate)") from error
+    problem = string_problem(format_name)
+    if problem is not None:
+        raise BzxError(refusal, "format is not canonical JSON text ({})".format(problem))
     # json.dumps escapes exactly what JSON.stringify does once ensure_ascii is off: the quote, the
     # backslash, \b \f \n \r \t, and every other control character as lower-case \u00XX
     text = '{{"biosig-zarr":{{"format":{},"format_version":{}}}}}'.format(
@@ -252,29 +251,132 @@ def comment_text(format_name: Any, version: Any, refusal: str = "root_format") -
     return text
 
 
+# nemar-cli's I-JSON reader (``readIJson`` and ``canonicalJson`` of ``shared/contract/view-digest.ts``):
+# its nesting bound and its words for a text it refuses.
+I_JSON_MAX_DEPTH = 64
+I_JSON_REFUSALS = (
+    "not_json",
+    "duplicate_member",
+    "lone_surrogate",
+    "noncharacter",
+    "too_deep",
+    "not_finite",
+)
+# A JSON integer of more digits than this is past binary64's range (about 1.8e308), so not finite.
+LONGEST_FINITE_INTEGER = 309
+
+
+class IJsonError(ValueError):
+    """A text that is not I-JSON as nemar-cli reads it; ``reason`` is one of ``I_JSON_REFUSALS``."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
+def is_noncharacter(code_point: int) -> bool:
+    """Whether a code point is one of Unicode's 66 noncharacters."""
+    return 0xFDD0 <= code_point <= 0xFDEF or (code_point & 0xFFFE) == 0xFFFE
+
+
+def string_problem(text: str) -> str | None:
+    """``lone_surrogate`` or ``noncharacter`` for a string that holds one (written or escaped), else
+    None: nemar-cli's ``stringProblem``. A Python string holds a surrogate pair as two code points only
+    when it was decoded from an escape of each half, so either half alone is a lone surrogate."""
+    for character in text:
+        code_point = ord(character)
+        if 0xD800 <= code_point <= 0xDFFF:
+            return "lone_surrogate"
+        if is_noncharacter(code_point):
+            return "noncharacter"
+    return None
+
+
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     found: dict[str, Any] = {}
     for key, value in pairs:
         if key in found:
-            raise ValueError("a member is repeated")
+            raise IJsonError("duplicate_member")
         found[key] = value
     return found
 
 
+def _constant(token: str) -> Any:
+    raise IJsonError("not_json")  # NaN, Infinity and -Infinity are not JSON
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise IJsonError("not_finite")
+    return value
+
+
+def _finite_int(text: str) -> int:
+    """An integer literal; one past binary64's range is not finite to a reader of binary64."""
+    if len(text.lstrip("-")) > LONGEST_FINITE_INTEGER:
+        raise IJsonError("not_finite")
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError as error:
+        raise IJsonError("not_finite") from error
+    return value
+
+
+def _checked(value: Any, depth: int) -> None:
+    """Refuse a string or member name nemar-cli's reader refuses, and nesting past its bound."""
+    if isinstance(value, str):
+        problem = string_problem(value)
+        if problem is not None:
+            raise IJsonError(problem)
+    elif isinstance(value, (dict, list)):
+        if depth + 1 > I_JSON_MAX_DEPTH:
+            raise IJsonError("too_deep")
+        for key in value if isinstance(value, dict) else ():
+            _checked(key, depth)
+        for item in value.values() if isinstance(value, dict) else value:
+            _checked(item, depth + 1)
+
+
+def read_i_json(text: str) -> Any:
+    """One JSON text read as nemar-cli's ``readIJson`` reads it: the JSON grammar with no byte order
+    mark, no ``NaN`` or ``Infinity``, no number that is not finite as a binary64, no two members of one
+    object with one name however they are escaped, no lone surrogate or noncharacter in a string or a
+    member name, and nothing nested more than ``I_JSON_MAX_DEPTH`` deep. ``IJsonError`` otherwise."""
+    if text.startswith("\ufeff"):
+        raise IJsonError("not_json")
+    try:
+        value = json.loads(
+            text,
+            object_pairs_hook=_no_duplicates,
+            parse_constant=_constant,
+            parse_float=_finite_float,
+            parse_int=_finite_int,
+        )
+    except IJsonError:
+        raise
+    except (ValueError, RecursionError) as error:
+        raise IJsonError("not_json") from error
+    _checked(value, 0)
+    return value
+
+
 def comment(root_zarr_json: bytes) -> str:
     """The archive comment for a store's root ``zarr.json`` (``comment_text`` of its ``format`` and
-    ``format_version`` attributes). The root is read as Internet JSON (RFC 7493): strict UTF-8, and a
-    repeated member is refused, not resolved."""
+    ``format_version`` attributes). The root is read as Internet JSON (RFC 7493) the way nemar-cli's
+    packer reads it (``read_i_json``): strict UTF-8, and anything it refuses is refused here
+    (``root_format``), never resolved."""
     try:
         text = bytes(root_zarr_json).decode("utf-8")
     except UnicodeDecodeError as error:
         raise BzxError("root_format", "the root zarr.json is not UTF-8") from error
-    if text.startswith("﻿"):
-        raise BzxError("root_format", "the root zarr.json is not I-JSON (a byte order mark)")
     try:
-        root = json.loads(text, object_pairs_hook=_no_duplicates)
-    except ValueError as error:
-        raise BzxError("root_format", "the root zarr.json is not I-JSON") from error
+        root = read_i_json(text)
+    except IJsonError as error:
+        raise BzxError(
+            "root_format", "the root zarr.json is not I-JSON ({})".format(error.reason)
+        ) from error
     attributes = root.get("attributes") if isinstance(root, dict) else None
     if not isinstance(attributes, dict):
         raise BzxError("root_format", "the root zarr.json has no attributes object")
@@ -409,8 +511,8 @@ def layout(infos: Iterable[EntryInfo], text: str) -> Layout:
 def _comment_fields(text: str) -> None:
     """Refuse a comment that is not exactly the rule's canonical text for its own fields."""
     try:
-        outer = json.loads(text, object_pairs_hook=_no_duplicates)
-    except ValueError as error:
+        outer = read_i_json(text)
+    except IJsonError as error:
         raise BzxError("comment", "the comment is not a biosig-zarr object") from error
     inner = outer.get("biosig-zarr") if isinstance(outer, dict) else None
     if not isinstance(inner, dict):

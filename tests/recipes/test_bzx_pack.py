@@ -257,3 +257,64 @@ def test_writing_streams_each_object_and_holds_no_whole_file(tmp_path, monkeypat
         assert hashlib.sha256(out.getvalue()).hexdigest() == VECTORS["vectors"][0]["bzx_sha256"]
     assert max(sizes) < found.layout.length / 2
     assert max(sizes) <= max(64, len(bzx.tail(found.layout)), bzx.LOCAL_HEADER_BYTES + 64)
+
+
+# nemar-cli's packer reads a root zarr.json with its I-JSON reader (``readIJson``): each text below is
+# one it refuses, so the port refuses it too, with the same word.
+ROOT_WITH = '{{"zarr_format": 3, "node_type": "group", "attributes": {{"format": "biosigio-zarr", "format_version": 2, "x": {}}}}}'
+
+
+@pytest.mark.parametrize(
+    ("value", "reason"),
+    [
+        ("NaN", "not_json"),
+        ("Infinity", "not_json"),
+        ("-Infinity", "not_json"),
+        ("1e400", "not_finite"),
+        ("-1e400", "not_finite"),
+        ("1" + "0" * 309, "not_finite"),
+        ("1" + "0" * 400, "not_finite"),
+        ('"\\ud800"', "lone_surrogate"),
+        ('"\\udc00x"', "lone_surrogate"),
+        ('"\\ufdd0"', "noncharacter"),
+        ('"\\uffff"', "noncharacter"),
+        ('"\\ud83f\\udffe"', "noncharacter"),  # U+1FFFE, a pair
+        ('{"\\ud800": 1}', "lone_surrogate"),
+        ('{"\\ufffe": 1}', "noncharacter"),
+        ('{"a": 1, "\\u0061": 2}', "duplicate_member"),
+        ("[" * 63 + "]" * 63, "too_deep"),
+    ],
+)
+def test_a_root_nemar_clis_reader_refuses_is_refused_with_its_word(value, reason):
+    with pytest.raises(bzx.BzxError) as refused:
+        bzx.comment(ROOT_WITH.format(value).encode("utf-8"))
+    assert refused.value.refusal == "root_format"
+    assert "({})".format(reason) in str(refused.value)
+
+
+def test_the_depth_bound_is_nemar_clis():
+    # the root, its attributes and 62 arrays are 64 levels: the bound; one more is past it
+    assert bzx.comment(ROOT_WITH.format("[" * 62 + "]" * 62).encode("utf-8")).startswith("{")
+    bzx.read_i_json("[" * 64 + "]" * 64)
+    with pytest.raises(bzx.IJsonError) as refused:
+        bzx.read_i_json("[" * 65 + "]" * 65)
+    assert refused.value.reason == "too_deep"
+
+
+def test_safe_and_unsafe_integers_and_escaped_text_are_read():
+    assert bzx.read_i_json('{"a": 9007199254740993, "b": "\\ud83d\\ude00", "c": -0.0}') == {
+        "a": 9007199254740993,
+        "b": "\U0001f600",
+        "c": -0.0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("a﷐", "noncharacter"), ("a\U0010ffff", "noncharacter"), ("a\udfff", "lone_surrogate")],
+)
+def test_a_format_name_with_a_noncharacter_or_lone_surrogate_is_refused(name, reason):
+    with pytest.raises(bzx.BzxError) as refused:
+        bzx.comment_text(name, 2)
+    assert refused.value.refusal == "root_format"
+    assert reason in str(refused.value)
