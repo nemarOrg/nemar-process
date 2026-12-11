@@ -11,7 +11,8 @@ Abbreviations used here: ICLabel (EEGLAB's classifier of independent components;
 Two rules bind every recipe (see [`AGENTS.md`](../AGENTS.md)).
 A recipe holds no numerics: every signal-processing call is an eegprep function, and a step eegprep lacks is added to eegprep upstream, never written here.
 `tests/recipes/test_upstream_first.py` scans the package and fails on a filter, a window, a decomposition or an import of a signal-processing library.
-A recipe annotates: nothing that carries samples is ever written, so raw samples are never altered in outputs, and `tests/recipes/test_product_formats.py` lists the floor's product, written by the command on the fixture, and nemar-ica's committed product (`tests/fixtures/ica-views/product`), and fails on any file that is not TSV or JSON or is a symbolic link; `tests/e2e/test_nemar_ica_views_e2e.py` checks the same of a fresh nemar-ica run's product (`views_support.product_files`).
+A recipe annotates, and the raw source is never rewritten: a product holds nothing that carries samples, except the one file nemar-cli's ADR 0176 decides, each recording's cleaned EEG that `nemar-floor` writes on the Zarr input as one packed biosig-zarr file, `<entities>_desc-nemarfloor_eeg.bzx` ("The cleaned EEG" below).
+`tests/recipes/test_product_formats.py` lists the floor's product, written by the command on the fixture and on the Zarr stand-in, and nemar-ica's committed product (`tests/fixtures/ica-views/product`), and fails on any file that is not TSV or JSON or is a symbolic link, allowing that one name in the floor's product and nowhere else; `tests/e2e/test_nemar_ica_views_e2e.py` checks the same of a fresh nemar-ica run's product (`views_support.product_files`).
 The two are separate checks of different products, and neither replaces the other.
 
 ## The command
@@ -485,6 +486,7 @@ product/
     <entities>_desc-nemarfloor_samplemask.tsv     the same segments as sample indices; absent likewise
     <entities>_desc-nemarfloor_filters.json
     <entities>_desc-nemarfloor_qc.json
+    <entities>_desc-nemarfloor_eeg.bzx            the cleaned EEG: on the Zarr input only, absent when skipped ("The cleaned EEG")
 ```
 
 `desc` is the last entity of a BIDS name and the label is the recipe id without its hyphen; a source that already has `desc-<x>` gets `desc-<x>nemarfloor`.
@@ -625,7 +627,8 @@ The channel mask comes from the working copy; the sample mask is the second retu
 ## The recordings table and the dataset record
 
 `desc-nemarfloor_recordings.tsv` has one row per discovered recording in path order, written as each recording ends so a killed job leaves a readable table.
-Its columns are `path`, `datatype`, `status`, `code`, `step`, `detail`, `n_channels`, `n_signal_channels`, `duration_s`, `srate_hz`, `plan_hash`, `pct_good_channels`, `pct_good_samples`, `line_hz`, `line_basis`, `line_db_before`, `line_db_after`, `line_step`, `n_bad_channels`, `n_not_assessed`, `n_bad_segments`, `skipped_steps` and `record_content_sha256`.
+Its columns are `path`, `datatype`, `status`, `code`, `step`, `detail`, `n_channels`, `n_signal_channels`, `duration_s`, `srate_hz`, `plan_hash`, `pct_good_channels`, `pct_good_samples`, `line_hz`, `line_basis`, `line_db_before`, `line_db_after`, `line_step`, `n_bad_channels`, `n_not_assessed`, `n_bad_segments`, `skipped_steps`, `record_content_sha256` and `signal_size`.
+`signal_size` is the size of the recording's cleaned EEG file on the Zarr input, and `n/a` on the archive input, for a recording that did not succeed, and for one whose file was skipped (its `skipped_steps` says `signal:signal_nonfinite` or `signal:signal_too_large`).
 `line_hz` is the dataset's mains (`n/a` when it is undetermined) and `line_basis` its basis word, the same in every row of a run that succeeded; `line_db_before` and `line_db_after` are the excess `L` at the mains before and after the line-noise step (`n/a` in a dataset with no mains), and `line_step` is the status word of that step ("The line-noise step: Zapline-plus" above).
 `n_bad_channels` counts the flatline and bad-channel removals together; it and `pct_good_channels` are `n/a` for a recording whose bad-channel step was skipped, and `n_not_assessed` counts the signal channels that passed flatline and that step did not judge.
 A recording without a percentage is left out of the percent-good-channels histogram, whose `n` counts the recordings that have a value.
@@ -923,6 +926,38 @@ The tests: `tests/recipes/test_floor_input_zarr_args.py` (arguments, the input o
 ```bash
 uv run --frozen --group runtime --extra cpu pytest tests/recipes/test_floor_input_zarr_network.py -m network -q
 ```
+
+### The cleaned EEG: `_desc-nemarfloor_eeg.bzx`
+
+On this input, and only on it, the floor writes one more file per recording that succeeded, `<entities>_desc-nemarfloor_eeg.bzx`, beside the recording's other files: the floor's working copy after the bad-channel step, every sample.
+nemar-cli's ADR 0176 decides it (its decisions 1, 3, 4, 5, 6, 7 and 11); this section says how the floor carries it out.
+A run on the archive copy writes none and has no `signal` step: its rate is the recording's own, on a grid no serving store shares.
+
+- **What it holds.** The signal channels (typed `EEG` or untyped) left after the flat-line and bad-channel removals, after the drift filter and, where a round was kept, line-noise removal, with every sample kept; bad windows and flat stretches stay flagged in `_badsegments.tsv` and `_samplemask.tsv`, whose sample indices count this file's samples (`mask_grid`).
+- **The store.** One biosig-zarr store, written by biosigIO's Zarr exporter (`biosigio[zarr]==1.2.14` in the `runtime` group, the converter version every serving store and index states as `biosigio_version`), so `format` is `biosigio-zarr` and `format_version` is 2, as the serving copy's.
+  biosigIO 1.2.14 declares wfdb as a core dependency, which the exporter never imports and which would bring physionet, boto3, botocore and aiohttp and move python-dateutil down: it is left out of the resolution (`[tool.uv] exclude-dependencies`) until card BIO1 removes the exclusion after a biosigIO release moves wfdb into an extra, and `tests/recipes/test_signal.py` writes a store without it.
+  One channel group, `eeg_<rate>hz`, of modality `EEG`, at the source group's rate and with its `n_samples`, nothing resampled (`original_rate` and `target_rate` are the serving rate).
+  Each channel is `int16` scaled from its own cleaned range by biosigIO's rule, `scale = (max - min) / 65535` and `offset = min + 32768 * scale`, never the serving copy's scale, so no finite sample clips and the error is at most half a `scale`.
+  Each channel's label and `channel_type` are the source group's for that row (a row that states no type keeps none), and the unit is `uV`, the floor's working unit.
+  Level 0 is in 4-second chunks inside 300-second shards (fewer for a shorter recording), blosc with zstd at level 5 and byte shuffle; `n_view_levels` is 0 and `view` is an empty group.
+  The source store's `events` group is copied object by object, unchanged; a store with no `events` group gives the exporter's empty one.
+  The root states the exporter's attributes, with `recording_metadata` empty and `subject_info_excluded` true; the source root's `power_line_frequency` and electrode attributes, the positions of the kept channels only; and the source's `nemar` block with `derived` true, `contract_url` null and the member `derivation`.
+  The exporter's `created_utc` is left out: it is the clock of the run, and two runs on the same data write the same bytes without it.
+- **`nemar.derivation`.** `format` `nemar.derived-signal.v1`, `recipe`, `recipe_version`, `engine` (the record engine's `package@version`, the derivative key's `engine` line), `steps` (the record's steps that changed the samples, in order: the selection of the signal channels when it ran, the flat-line and bad-channel steps when they removed a channel, the drift filter, and the line-noise step when it kept a round), `record` (the recording's signalJourney record, relative to the file: its name, since it is beside it) and `source`, the store's row of the job's input digest (`path`, `group`, `content_sha256`, `locations`).
+  No runner fact is written anywhere in the file (nemar-cli's runner-fact lists, "Runner facts"): a store whose attributes held one is refused before it is packed.
+- **Packing.** The store is packed by NEMAR's one rule (`common/bzx.py`, a port of nemar-cli's `shared/contract/bzx-pack.ts`): every entry stored, ZIP64 everywhere, fixed fields, the rule's order and the canonical comment `{"biosig-zarr":{"format":"biosigio-zarr","format_version":2}}`.
+  `tests/recipes/test_bzx_pack.py` holds the packer to every vector of nemar-cli's `bzx-pack-vectors.json`, copied by digest ([contracts.md](contracts.md)).
+  The store is written into a scratch directory beside the file, its layout is computed from each object's size and CRC-32, and the file is written a header and a block at a time, so no whole file is held in memory; the scratch directory is removed with the store.
+- **The record.** A last step, `signal` (`nemar_process.common.signal.write_signal`), takes the bad-channel step's working copy (its input source and `dependsOn` name that step, or the last step before it that ran when it was skipped) and writes the file as a `file` output target of format `BZX`.
+  Its `extensions.nemar.outputs` entry has the role `signal`, with the file's `size` and `sha256`.
+  Its parameters state the writer and its version, the sample type and the quantization rule, the codec and the chunking, the view levels, the packing rule and the SHA-256 of the vectors that pin it, and the upload bound, so the plan hash changes with any of them.
+  Its `qualityMetrics` state the channels, the samples, the group, the file's bytes and the store's own `nemar.store-content.v1` digest (`contentSha256`), the digest a reader computes from the file, so a view or a child recipe can name the signal as it names a serving store.
+  It is not a step of `STEP_ORDER`, which the archive input and nemar-ica share, and it belongs to no checkpoint of the floor's map yet (nemar-cli's registry holds the map for the recipe version; the move that adds it is the version move that releases the signal).
+- **Skips.** A recording whose cleaned signal holds a non-finite sample (`signal_nonfinite`), or whose file would be longer than one upload's 5,000,000,000 bytes (`signal_too_large`, known from the layout before a byte of the file is written), has no file; the step is a skip with that reason, the table's `signal_size` is `n/a`, and the rest of the product is kept.
+- **The reads.** On this input the load also reads the store root's `zarr.json` and its `events` group (`ZarrSource.load(path, signal=True)`, `signal_objects`), in the same count of bytes and hosts as the rest of the store; a failure to read them is the store's read failure like any other.
+  nemar-ica on the same input reads neither and writes no signal.
+
+`tests/recipes/test_signal.py` runs the command on the Zarr stand-in with a store that carries a root `nemar` block, positions, the power-line frequency and events, and one with a flat channel and an untyped channel, and reads every file back three ways (Python's `zipfile`, the packer's own layout, and a Zarr store opened from the archive): every sample within half a `scale` of the working copy recomputed through the same source, the source's rate, `n_samples` and events byte for byte, the derivation's source row in the job's input digest, no runner fact, the content digest as eegprep-lean computes it, and a non-finite sample, a file over its bound and the archive input each writing no file.
 
 ## `nemar-ica` 1.0.0-b5: the decomposition
 

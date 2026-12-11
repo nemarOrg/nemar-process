@@ -218,6 +218,20 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "min_grad_norm": "float",
     },
     "eegprep.pop_iclabel": {"icversion": "str"},
+    # nemar-floor's last step on the Zarr input (``common/signal.py``, nemar-cli ADR 0176): the writer
+    # and its version, the sample type and quantization rule, the codec and chunking, the view levels,
+    # the packing rule's version and the upload bound.
+    "nemar_process.common.signal.write_signal": {
+        "writer": "str",
+        "writer_version": "str",
+        "dtype": "str",
+        "quantization": "str",
+        "codec": "any",
+        "chunking": {"chunk_s": "float", "shard_s": "float"},
+        "view_levels": "int",
+        "packing": {"rule": "str", "vectors_sha256": "str"},
+        "rules": {"max_size": "int"},
+    },
 }
 
 
@@ -280,6 +294,10 @@ class PlanStep:
     # A plugin's step names the plugin as its software (``plugins.Plugin.software``); None means the
     # function's own (``software_of``). It is not hashed: the plan hash covers the function path.
     software: dict[str, Any] | None = None
+    # The earlier step whose working copy this step takes, when it is not the step just before it
+    # (nemar-floor's ``signal`` takes the bad-channel step's); None means the step before. The record
+    # names it as the step's input and dependency (``records``). It is not hashed.
+    reads: str | None = None
 
 
 @dataclass
@@ -312,9 +330,14 @@ class Plan:
         quality: dict[str, Any] | None = None,
         software: dict[str, Any] | None = None,
         plugin: Mapping[str, str] | None = None,
+        reads: str | None = None,
     ) -> PlanStep:
         if self.has_step(step_id):
             raise ValueError("step {} is already in the plan".format(step_id))
+        if reads is not None and not self.has_step(reads):
+            raise ValueError(
+                "step {} reads {}, which is not an earlier step".format(step_id, reads)
+            )
         step = PlanStep(
             step_id=step_id,
             function=function,
@@ -323,6 +346,7 @@ class Plan:
             executed_at=utc_now(),
             quality=dict(quality or {}),
             software=None if software is None else dict(software),
+            reads=reads,
         )
         self.steps.append(step)
         self._events.append(("step", step_id))

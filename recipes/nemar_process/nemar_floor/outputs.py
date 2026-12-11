@@ -9,8 +9,10 @@ segments"), ``_samplemask.tsv`` (the same rows as sample indices of the samples 
 floor read, absent in the same case; ``segment_tables_written``), ``_filters.json``, ``_qc.json``
 and the signalJourney record, which holds the size and SHA-256 of the others. The record also names
 the grid of the samples that were read (``extensions.nemar.mask_grid``: how many, at what rate, and
-whether they are the archived recording's or NEMAR's serving copy). Everything is TSV and JSON:
-nothing that carries samples is written, so the raw samples are never altered in outputs.
+whether they are the archived recording's or NEMAR's serving copy). Everything written here is TSV
+and JSON; the one file that carries samples is the cleaned EEG the Zarr input adds
+(``_desc-nemarfloor_eeg.bzx``, ``zarr_recipe.signal_stage``, passed in as an extra product), and the
+raw source is never rewritten.
 
 The floor's own record is the canonical carrier of its decisions: the exact text of
 ``_channels.tsv``, ``_samplemask.tsv``, ``_filters.json`` and ``_qc.json`` is in it, as an
@@ -503,6 +505,9 @@ def table_row(recording: Recording, result: FloorResult, content_sha256: str) ->
         "n_bad_segments": None if samples is None else samples["nBadSegments"],
         "skipped_steps": skipped or None,
         "record_content_sha256": content_sha256,
+        # the bytes of the recording's signal file; set by the floor on the Zarr input when it wrote
+        # one (``zarr_recipe.run_recording``), null otherwise (``skipped_steps`` says why it did not)
+        "signal_size": None,
     }
 
 
@@ -513,7 +518,9 @@ class Product:
     ``write`` returns the optional fields the file's entry in the record carries (``shape``,
     ``dtype``, ``rowLabels``, ``columnLabels``, ``encoding``: see ``records.output_entry``), or None.
     ``location`` is set for a file a view names (``of_view_file``): the place it was named for, which
-    must be the place ``write_product`` gives it.
+    must be the place ``write_product`` gives it. ``role`` is the file's role in
+    ``extensions.nemar.outputs``, its suffix and extension unless given (the floor's signal file is
+    ``signal``).
     """
 
     suffix: str
@@ -522,6 +529,7 @@ class Product:
     description: str
     write: Callable[[Path], Mapping[str, Any] | None]
     location: str | None = None
+    role: str | None = None
 
     @classmethod
     def of_view_file(cls, file: views.ViewFile) -> Product:
@@ -695,7 +703,7 @@ def write_product(
     for job in jobs:
         location = place(job.suffix, job.extension)
         entry_fields = dict(job.write(directory / location) or {})
-        role = "{}.{}".format(job.suffix, job.extension)
+        role = job.role or "{}.{}".format(job.suffix, job.extension)
         target = records.FileTarget(job.step_id, location, job.extension.upper(), job.description)
         written.append((location, role, target, entry_fields))
 

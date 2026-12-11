@@ -42,6 +42,7 @@ import json
 import re
 import shutil
 import socket
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,8 @@ NOT_RUNNER_FACTS: dict[tuple[str | None, str], str] = {
     # an accepted disclosure (the lead's ruling on card NP2): a reproducibility statement, true only
     # for pAMICA on the CPU at one thread, so it reveals at most that the pin was one thread
     ("*", "bit_reproducible"): "a reproducibility statement, public by ruling",
+    # a signal file's store (nemar-cli ADR 0176): Zarr's own metadata at the root of each zarr.json
+    (None, "node_type"): "Zarr's metadata: whether the object is a group or an array",
 }
 # Who may be named as a host: the public Zarr serving hosts.
 PUBLIC_HOSTS = frozenset({"zarr.nemar.org", "zarr-test.nemar.org"})
@@ -186,12 +189,24 @@ def read_json(data: bytes) -> Any:
 
 
 def product_files(root: Path) -> dict[str, bytes]:
-    """Every file of a product tree, by its path relative to the root."""
-    return {
-        path.relative_to(root).as_posix(): path.read_bytes()
-        for path in sorted(root.rglob("*"))
-        if path.is_file()
-    }
+    """Every file of a product tree, by its path relative to the root.
+
+    A signal file (``.bzx``, the floor on the Zarr input; nemar-cli ADR 0176) is binary: what it can
+    say of a runner or a host is in the attributes of its store, so it is listed as each ``zarr.json``
+    it holds, at ``<file>!/<entry>``, and its chunks, which hold samples and no text, are left out."""
+    files = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        location = path.relative_to(root).as_posix()
+        if path.suffix == ".bzx":
+            with zipfile.ZipFile(path) as archive:
+                for name in archive.namelist():
+                    if name == "zarr.json" or name.endswith("/zarr.json"):
+                        files["{}!/{}".format(location, name)] = archive.read(name)
+        else:
+            files[location] = path.read_bytes()
+    return files
 
 
 def listed_facts(location: str, data: bytes) -> list[str]:
@@ -675,6 +690,8 @@ def test_the_floor_on_the_serving_copy_names_no_machine_but_the_public_hosts(zar
 
     files = product_files(zarr_floor)
     assert any(name.endswith("_inputstores.json") for name in files)
+    # the signal files' store attributes are held to the same rule
+    assert any(name.endswith("_eeg.bzx!/zarr.json") for name in files)
     assert problems(files, "nemarfloor") == {}
     # every host the product names: the values under a member whose name says host
     # (``hosts_contacted``, ``store_hosts``) and the host of every URL in any text it holds
