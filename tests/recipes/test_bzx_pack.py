@@ -260,7 +260,9 @@ def test_writing_streams_each_object_and_holds_no_whole_file(tmp_path, monkeypat
 
 
 # nemar-cli's packer reads a root zarr.json with its I-JSON reader (``readIJson``): each text below is
-# one it refuses, so the port refuses it too, with the same word.
+# one it refuses, so the port refuses it too. A refusal always matches nemar-cli's; the word is
+# guaranteed to be nemar-cli's only for a text with a single fault, as each text here has
+# (``bzx.read_i_json``).
 ROOT_WITH = '{{"zarr_format": 3, "node_type": "group", "attributes": {{"format": "biosigio-zarr", "format_version": 2, "x": {}}}}}'
 
 
@@ -318,3 +320,77 @@ def test_a_format_name_with_a_noncharacter_or_lone_surrogate_is_refused(name, re
         bzx.comment_text(name, 2)
     assert refused.value.refusal == "root_format"
     assert reason in str(refused.value)
+
+
+def test_a_text_nested_far_past_the_bound_is_too_deep_and_never_recursed_into():
+    for text in ("[" * 100_000 + "]" * 100_000, '{"a":' * 100_000 + "1" + "}" * 100_000):
+        with pytest.raises(bzx.IJsonError) as refused:
+            bzx.read_i_json(text)
+        assert refused.value.reason == "too_deep"
+    with pytest.raises(bzx.BzxError) as packed:
+        bzx.comment(ROOT_WITH.format("[" * 100_000 + "]" * 100_000).encode("utf-8"))
+    assert "(too_deep)" in str(packed.value)
+
+
+def test_brackets_inside_strings_are_not_nesting():
+    # an escaped quote does not end the string: the brackets after it are still inside it
+    text = "[{" * 200 + '"' + "[" * 200
+    assert bzx.read_i_json(json.dumps([text])) == [text]
+
+
+# nemar-cli's view-digest refusal vectors (neuroschema's ``nemar.view-digest.v1``, vendored by nemar-cli in
+# ``shared/contract/neuroschema/views/vectors/view-digest.v1.json`` and copied here by digest under the
+# progress pin; ``tests/contract/test_bzx_pack_drift.py`` holds the copy to nemar-cli's file at the bzx
+# pin too). Every refusal there is a text nemar-cli's ``readIJson`` refuses, with one fault each, except
+# ``not_an_object``: a declaration's own rule, which the reader accepts and the packer refuses as a root
+# with no attributes object. The word each vector's one fault earns:
+VIEW_DIGEST = json.loads(
+    (CONTRACT / "neuroschema-views" / "view-digest.v1.json").read_text(encoding="utf-8")
+)
+REFUSAL_WORDS = {
+    "lone_surrogate": "lone_surrogate",
+    "lone_surrogate_in_key": "lone_surrogate",
+    "not_finite": "not_finite",
+    "integer_beyond_binary64": "not_finite",
+    "duplicate_member_name": "duplicate_member",
+    "nan_literal": "not_json",
+    "noncharacter": "noncharacter",
+    "noncharacter_in_key": "noncharacter",
+    "noncharacter_astral": "noncharacter",
+    "noncharacter_raw": "noncharacter",
+    "escaped_duplicate_member_name": "duplicate_member",
+    "escaped_duplicate_nested": "duplicate_member",
+    "nested_65": "too_deep",
+}
+NOT_READER_REFUSALS = {"not_an_object"}
+
+
+def test_every_view_digest_refusal_is_classified():
+    names = {vector["name"] for vector in VIEW_DIGEST["refusals"]}
+    assert names == set(REFUSAL_WORDS) | NOT_READER_REFUSALS
+
+
+@pytest.mark.parametrize(
+    "vector",
+    [v for v in VIEW_DIGEST["refusals"] if v["name"] in REFUSAL_WORDS],
+    ids=lambda v: v["name"],
+)
+def test_every_view_digest_refusal_is_refused_with_its_word(vector):
+    with pytest.raises(bzx.IJsonError) as refused:
+        bzx.read_i_json(vector["json"])
+    assert refused.value.reason == REFUSAL_WORDS[vector["name"]]
+    assert refused.value.reason in bzx.I_JSON_REFUSALS
+
+
+def test_a_root_that_is_not_an_object_is_refused_by_the_packer():
+    (vector,) = [v for v in VIEW_DIGEST["refusals"] if v["name"] == "not_an_object"]
+    assert bzx.read_i_json(vector["json"]) == [1, 2]
+    with pytest.raises(bzx.BzxError) as refused:
+        bzx.comment(vector["json"].encode("utf-8"))
+    assert refused.value.refusal == "root_format"
+
+
+@pytest.mark.parametrize("case", VIEW_DIGEST["cases"], ids=lambda c: c["name"])
+def test_every_view_digest_case_is_read(case):
+    text = json.dumps(case["declaration"], ensure_ascii=False)
+    assert bzx.read_i_json(text) == case["declaration"]

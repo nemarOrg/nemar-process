@@ -339,13 +339,47 @@ def _checked(value: Any, depth: int) -> None:
             _checked(item, depth + 1)
 
 
+def nesting_problem(text: str) -> str | None:
+    """``too_deep`` when a text opens more than ``I_JSON_MAX_DEPTH`` arrays and objects inside one
+    another, counting ``[`` and ``{`` outside strings, else None. A loop with no stack, so a text nested
+    100,000 deep is refused with nemar-cli's word before any parser recurses into it."""
+    depth = 0
+    inside = False
+    escaped = False
+    for character in text:
+        if inside:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                inside = False
+        elif character == '"':
+            inside = True
+        elif character in "[{":
+            depth += 1
+            if depth > I_JSON_MAX_DEPTH:
+                return "too_deep"
+        elif character in "]}":
+            depth -= 1
+    return None
+
+
 def read_i_json(text: str) -> Any:
     """One JSON text read as nemar-cli's ``readIJson`` reads it: the JSON grammar with no byte order
     mark, no ``NaN`` or ``Infinity``, no number that is not finite as a binary64, no two members of one
     object with one name however they are escaped, no lone surrogate or noncharacter in a string or a
-    member name, and nothing nested more than ``I_JSON_MAX_DEPTH`` deep. ``IJsonError`` otherwise."""
+    member name, and nothing nested more than ``I_JSON_MAX_DEPTH`` deep (``nesting_problem``, before
+    the parser runs). ``IJsonError`` otherwise.
+
+    A text is refused here exactly when nemar-cli refuses it, but the word is guaranteed to be
+    nemar-cli's only for a text with a single fault: nemar-cli names the first fault its parser meets,
+    and this reader checks the nesting first, then what Python's parser meets, then the strings."""
     if text.startswith("\ufeff"):
         raise IJsonError("not_json")
+    problem = nesting_problem(text)
+    if problem is not None:
+        raise IJsonError(problem)
     try:
         value = json.loads(
             text,
@@ -356,7 +390,7 @@ def read_i_json(text: str) -> Any:
         )
     except IJsonError:
         raise
-    except (ValueError, RecursionError) as error:
+    except ValueError as error:
         raise IJsonError("not_json") from error
     _checked(value, 0)
     return value
