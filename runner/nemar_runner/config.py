@@ -166,6 +166,9 @@ class Tuning:
     retry_base_seconds: float = 1.0
     retry_cap_seconds: float = 60.0
     token_margin_seconds: float = 60.0
+    # how long a claim leaves out `free_disk_bytes` after a Worker refused a claim that carried it
+    # (`Api.claim`): an hour
+    free_disk_off_seconds: float = 3600.0
     launch_path: str = LAUNCH_PATH
     # Where the host's memory and load are read from: only a test points it at files it wrote.
     proc_root: str = "/proc"

@@ -10,6 +10,7 @@ import time
 import pytest
 from nemar_runner.agent import EXIT_REFUSED
 from nemar_runner.api import Api, ApiError, parse_timestamp
+from nemar_runner.config import Tuning
 from runner_support import SECRET, Rig, claim_job, make_launcher, retune, timestamp, wait_for
 from server import Response
 
@@ -154,6 +155,78 @@ def test_a_short_body_is_a_transient_error(rig):
     with pytest.raises(ApiError) as caught:
         api.claim(1, ["apptainer"], "amd64")
     assert caught.value.transient
+
+
+def old_worker(body):
+    """A Worker older than `free_disk_bytes` (after a rollback): its closed claim request refuses it."""
+    if "free_disk_bytes" in body:
+        return Response.json_body(400, {"error": "invalid_body"})
+    return {"jobs": [], "min_runner_version": "0.1.0"}
+
+
+def test_the_claim_states_the_disk_it_is_given(rig):
+    api = api_for(rig)
+    api.claim(1, ["apptainer"], "amd64", 123 * 1024**3)
+    api.claim(1, ["apptainer"], "amd64")
+    with_disk, without = rig.routes.bodies("claim")
+    assert with_disk["free_disk_bytes"] == 123 * 1024**3
+    assert "free_disk_bytes" not in without
+    assert rig.routes.problems == []  # the pinned schema's claim takes the field
+
+
+def test_a_refused_disk_is_retried_once_without_it_and_left_out_for_an_hour(rig):
+    api = api_for(rig)
+    rig.routes.claims.extend([old_worker] * 3)
+    jobs, _ = api.claim(1, ["apptainer"], "amd64", 5 * 1024**3)
+    assert jobs == []
+    refused, retried = rig.routes.bodies("claim")
+    assert refused["free_disk_bytes"] == 5 * 1024**3
+    assert "free_disk_bytes" not in retried
+    assert rig.stream.text().count("claim_free_disk_refused") == 1
+    assert "without_free_disk" in rig.stream.text()
+    api.claim(1, ["apptainer"], "amd64", 5 * 1024**3)  # within the hour: left out at once
+    assert rig.routes.count("claim") == 3
+    assert "free_disk_bytes" not in rig.routes.bodies("claim")[2]
+    assert Tuning().free_disk_off_seconds == 3600.0  # the hour
+
+
+def test_the_disk_is_stated_again_once_the_hour_is_over(rig):
+    api = api_for(rig, free_disk_off_seconds=0.2)
+    rig.routes.claims.extend([old_worker, old_worker])
+    api.claim(1, ["apptainer"], "amd64", 7)
+    time.sleep(0.3)
+    api.claim(1, ["apptainer"], "amd64", 7)
+    assert [("free_disk_bytes" in b) for b in rig.routes.bodies("claim")] == [True, False, True]
+
+
+def test_a_refusal_of_the_claim_without_the_disk_is_not_retried(rig):
+    api = api_for(rig)
+    rig.routes.claims.append(Response.json_body(400, {"error": "invalid_body"}))
+    with pytest.raises(ApiError) as caught:
+        api.claim(1, ["apptainer"], "amd64")
+    assert caught.value.word == "invalid_body"
+    assert rig.routes.count("claim") == 1
+
+
+def test_another_refusal_of_a_claim_with_the_disk_is_raised_as_before(rig):
+    api = api_for(rig)
+    rig.routes.claims.append(Response.json_body(400, {"error": "free_slots_invalid"}))
+    rig.routes.claims.append(Response.json_body(503, {"error": "runners_disabled"}))
+    for word in ("free_slots_invalid", "runners_disabled"):
+        with pytest.raises(ApiError) as caught:
+            api.claim(1, ["apptainer"], "amd64", 9)
+        assert caught.value.word == word
+    assert [("free_disk_bytes" in b) for b in rig.routes.bodies("claim")] == [True, True]
+    assert "claim_free_disk_refused" not in rig.stream.text()
+
+
+def test_a_refused_retry_is_raised_and_the_disk_stays_out(rig):
+    api = api_for(rig)
+    rig.routes.claims.extend([Response.json_body(400, {"error": "invalid_body"})] * 2)
+    with pytest.raises(ApiError) as caught:
+        api.claim(1, ["apptainer"], "amd64", 9)
+    assert caught.value.word == "invalid_body"
+    assert [("free_disk_bytes" in b) for b in rig.routes.bodies("claim")] == [True, False]
 
 
 def test_an_answer_that_is_not_the_contracts_is_refused_without_its_content(rig):
