@@ -1780,8 +1780,10 @@ def merged_runner_facts(
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """The inputs' runner files, merged: every input's jobs, in the order of their run ids (then their
     canonical text), so that the order of the inputs does not matter, and the facts of every input's
-    recordings (no two inputs hold a recording: ``merge_rows`` refuses that). An input without one, or
-    with one that is not of this recipe version, is ``InputUnusable``, by its number."""
+    recordings, each input's runner file read only for the recordings its own table holds as
+    succeeded, so that no input's file can state facts for another input's recording. An input with no
+    directory, without a runner file, or with one that is not of this recipe version, is
+    ``InputUnusable``, by its number."""
     jobs: list[dict[str, Any]] = []
     by_recording: dict[str, dict[str, Any]] = {}
     for number, item in enumerate(inputs, start=1):
@@ -1798,7 +1800,10 @@ def merged_runner_facts(
                 "input {}'s runner file cannot be read ({})".format(number, type(error).__name__)
             ) from error
         jobs.extend(found["jobs"])
-        by_recording.update(found["recordings"])
+        own = {row["path"] for row in item.rows if row["status"] == "succeeded"}
+        by_recording.update(
+            {path: facts for path, facts in found["recordings"].items() if path in own}
+        )
     jobs.sort(key=lambda job: (str(job.get("run_id")), determinism.canonical_json(job)))
     return jobs, by_recording
 

@@ -1614,9 +1614,15 @@ def test_a_merge_of_product_directories_states_no_device_count_and_keeps_every_r
     # an input's runner file that names a recording its table does not hold (a row that did not
     # succeed is in no runner file's recordings): the merge states only the merged table's succeeded
     # recordings
+    # and one that names a recording the other input holds as succeeded, with other facts: each
+    # input's runner file is read for its own succeeded recordings only, so neither stands
+    (theirs,) = [row["path"] for row in table_of(tmp_path / "out-a")]
     stray = tmp_path / "out-b" / "desc-nemarica_runner.json"
     document = json.loads(stray.read_text(encoding="utf-8"))
     document["recordings"]["sub-99/eeg/sub-99_task-rest_eeg.set"] = {"extensions": {}}
+    document["recordings"][theirs] = {
+        "extensions": {"nemar": {"ica": {"parallel_width": 99, "threads": 99}}}
+    }
     stray.write_text(json.dumps(document), encoding="utf-8")
     merged = tmp_path / "merged"
     args = ("--in", tmp_path / "out-a", "--in", tmp_path / "out-b", "--out", merged)
