@@ -663,6 +663,9 @@ Storage then refuses a body of another digest with a 400 `BadDigest`, which fail
 A header name that is not an HTTP token, a value that is not visible ASCII (at most 1,024 characters, inner spaces and tabs allowed), a header named twice, one that would replace a header the launcher sets itself (`Content-Length`, `Content-Type`, `User-Agent`, `Host`), or a hop-by-hop or framing header (`Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Expect`, any `Proxy-` header) makes the answer `bad_response` before any PUT.
 Whether R2 enforces a signed checksum is not verified (see [unverified.md](unverified.md)).
 
+**The release order.** The runner release that carries launcher 0.2.0 (runner 0.1.4, launcher 0.2.0) also states the runner's disk at every claim (`free_disk_bytes`, [runner.md](runner.md#the-runners-disk)), which a Worker accepts only from nemarOrg/nemar-cli#3052 (card SIG1c) on, because the claim request is closed.
+So nemar-cli's SIG1c reaches production (the owner's hand deploy) before the owner tags the runner release; the runner's fallback for a refused field covers a rollback only.
+
 ### Where a pipeline product goes
 
 The launcher never chooses where a file goes, so a pipeline product that goes straight into NEMAR's public derivative store needs no launcher change.

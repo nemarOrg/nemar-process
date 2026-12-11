@@ -98,7 +98,7 @@
       }
     },
     "RunnerClaimRequest": {
-      "description": "Claim: how many jobs the runner has room for, and what it can run them with.",
+      "description": "Claim: how many jobs the runner has room for, and what it can run them with. free_disk_bytes, optional, is the runner's disk for products, its capacity and not what is free after the jobs it already holds: the Worker counts those, and a claim that states it is handed a job only while that job's byte bound and the bounds of every job the runner holds fit in it; a claim without it is handed jobs as before. Send it only to a Worker that reads it: the request is closed.",
       "type": "object",
       "additionalProperties": false,
       "required": ["protocol", "free_slots", "runtimes", "arch", "runner_version"],
@@ -107,7 +107,8 @@
         "free_slots": { "type": "integer", "minimum": 1, "maximum": 32 },
         "runtimes": { "$ref": "#/$defs/Runtimes" },
         "arch": { "$ref": "#/$defs/Arch" },
-        "runner_version": { "$ref": "#/$defs/Version" }
+        "runner_version": { "$ref": "#/$defs/Version" },
+        "free_disk_bytes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
       }
     },
     "RunnerHeartbeatRequest": {
