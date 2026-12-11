@@ -66,6 +66,10 @@ jobs:
       # the same checkout serves its drift test, which is required here too.
       NEMAR_REQUIRE_RUNNER_DRIFT: "1"
       NEMAR_CLI_RUNNER_DIR: ${{ github.workspace }}/.nemar-cli-progress
+      # The runner-fact lists the recipes vendor (card NP2) are compared with nemar-cli's at their own pin,
+      # by bun; a missing checkout fails, never skips.
+      NEMAR_REQUIRE_RUNNER_FACTS_DRIFT: "1"
+      NEMAR_CLI_RUNNER_FACTS_DIR: ${{ github.workspace }}/.nemar-cli-runner-facts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -109,6 +113,21 @@ jobs:
             /shared/
             /backend/src/routes/callbacks/compute-job-callbacks.ts
             /backend/src/services/compute-records.ts
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Read the nemar-cli pin of the runner-fact lists
+        id: runner-facts-pin
+        run: echo "ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-runner-facts-pin.json"))["ref"])')" >> "$GITHUB_OUTPUT"
+
+      - name: Check out nemar-cli at that commit (the runner-fact lists are compared with its own)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nemarOrg/nemar-cli
+          ref: ${{ steps.runner-facts-pin.outputs.ref }}
+          path: .nemar-cli-runner-facts
+          sparse-checkout: |
+            /shared/contract/derivative-public-view.ts
           sparse-checkout-cone-mode: false
           fetch-depth: 1
 

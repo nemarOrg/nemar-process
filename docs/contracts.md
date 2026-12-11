@@ -18,6 +18,7 @@ Abbreviations: continuous integration (CI), JavaScript Object Notation (JSON), S
 | The live progress object `nemar.progress.v1` (ADR 0134): a JSON Schema (draft 2020-12, every object closed), and the counting vectors (input rows, the outcomes and counts nemar-cli's rules give for them, and each recipe version's checkpoint map) | `shared/contract/compute-progress.schema.json`, `shared/contract/compute-progress-vectors.json` | `launcher/schema/compute-progress.v1.json`, byte for byte; `tests/contract/compute-progress-vectors.json`, byte for byte |
 | What a quality plugin is checked against (ADR 0134 decision 6, ADR 0137): the plugin manifest schema `nemar.plugin-manifest.v1` and its vectors, the vendored neuroschema bundle and its view registry, and the naming vectors of nemar-cli's port of `common/naming.py` | `shared/contract/plugin-manifest.schema.json`, `shared/contract/plugin-manifest-vectors.json`, `shared/contract/neuroschema/dataset.bundle.json`, `shared/contract/neuroschema/views/registry.json`, `shared/contract/compute-naming-vectors.json` | `recipes/nemar_process/common/contract/plugin-manifest.v1.json`, `tests/contract/plugin-manifest-vectors.json`, `recipes/nemar_process/common/contract/neuroschema.bundle.json`, `recipes/nemar_process/common/contract/views-registry.json`, `tests/contract/compute-naming-vectors.json`, byte for byte |
 | The standalone entry's documents (ADR 0134 decision 8): the local launch specification `nemar.local-launch.v1`, the recipe progress file `nemar.recipe-progress.v1` and the results report `nemar.results-report.v1` | `shared/contract/compute-local-launch.schema.json`, `shared/contract/compute-recipe-progress.schema.json`, `shared/contract/compute-results-report.schema.json` | `launcher/schema/compute-local-launch.v1.json`, `launcher/schema/compute-recipe-progress.v1.json`, `launcher/schema/compute-results-report.v1.json`, byte for byte |
+| The runner-fact lists (card D6 of nemar-cli's derivative-store-direct plan): the private file a product's runner facts go to, and the JSON members and table columns that state a runner fact | `shared/contract/derivative-public-view.ts` (`PRIVATE_FILES`, `RUNNER_FACT_KEYS`, `RUNNER_FACT_PARENTED`, `RUNNER_FACT_COLUMNS`) | `recipes/nemar_process/common/contract/runner-facts.json`, what bun prints for the four lists |
 
 Never edit the schema copy here.
 Change it in nemar-cli, then bump the pin.
@@ -172,6 +173,31 @@ A change to the progress path (`ProgressPath`) moves three readers here: the lau
 
 Use `${REF}` with braces: in zsh, `"$REF:shared"` reads `:s` as a history modifier.
 A recipe whose version or checkpoint map changes needs nemar-cli's registry and vectors to change with it, and this pin to move: the Worker refuses a report whose checkpoints differ from the recipe version's (`checkpoints_differ`).
+
+## The runner-fact lists
+
+From the signals release on (nemar-cli ADR 0176), the recipes write every runner fact of a job (a GPU's name, a memory cap or limit, a width chosen from the runner's memory, a reading of the GPU's memory, any thread count or pin) to one private file per job, `desc-<label>_runner.json`, and no other product file holds one or names that file's digest ([recipes.md](recipes.md#runner-facts)).
+Which member names state a runner fact is nemar-cli's to say: its `shared/contract/derivative-public-view.ts` holds the lists, and the public store checks a product of a version it lists in `SEPARATED_RECIPES` with them.
+The source is TypeScript, so the copy, `recipes/nemar_process/common/contract/runner-facts.json`, is what bun prints for the four lists (`JSON.stringify` with two-space indentation and a final newline); `common/runner_facts.py` reads it to take the facts out of each block before anything hashes it, and `tests/recipes/test_runner_facts.py` reads it to walk the products.
+It has its own pin, `tests/contract/nemar-cli-runner-facts-pin.json`: the nemar-cli commit (`8243dc00`, the merge commit of nemarOrg/nemar-cli#3041 on `dev`) and the copy's size and SHA-256.
+`tests/contract/test_runner_facts_drift.py` holds the copy to the pinned bytes without a checkout, and, with a checkout (`NEMAR_CLI_RUNNER_FACTS_DIR`, else `NEMAR_CLI_DIR`, else a `nemar-cli` directory beside this checkout) and bun, to what bun prints for nemar-cli's module at the pinned commit; it skips with a message without them, and fails under `NEMAR_REQUIRE_RUNNER_FACTS_DRIFT=1` or `NEMAR_REQUIRE_DRIFT=1`.
+CI's `launcher` job checks out exactly the pinned commit (sparse, the one file) into `.nemar-cli-runner-facts` and requires the comparison.
+An advisory CI job, `nemar-cli-runner-facts-latest` (in `nemar-cli-drift.yml`), warns without failing when nemar-cli's `dev` has changed `shared/contract/derivative-public-view.ts` since the pinned commit (or when the comparison cannot be made).
+A runner fact the recipes write that the lists do not name fails `tests/recipes/test_runner_facts.py`: the lists change in nemar-cli first, then this pin moves.
+
+To bump the pin:
+
+```bash
+NEMAR_CLI=/path/to/nemar-cli          # a checkout that contains the new commit
+REF=<the new nemar-cli commit, 40 hex digits>
+TMP=$(mktemp -d)
+git -C "$NEMAR_CLI" show "${REF}:shared/contract/derivative-public-view.ts" > "$TMP/derivative-public-view.ts"
+(cd "$TMP" && bun --no-install -e 'import * as m from "./derivative-public-view.ts"; console.log(JSON.stringify({PRIVATE_FILES: m.PRIVATE_FILES, RUNNER_FACT_KEYS: m.RUNNER_FACT_KEYS, RUNNER_FACT_PARENTED: m.RUNNER_FACT_PARENTED, RUNNER_FACT_COLUMNS: m.RUNNER_FACT_COLUMNS}, null, 2))') > recipes/nemar_process/common/contract/runner-facts.json
+shasum -a 256 recipes/nemar_process/common/contract/runner-facts.json && wc -c < recipes/nemar_process/common/contract/runner-facts.json
+# edit tests/contract/nemar-cli-runner-facts-pin.json: ref, lists.sha256, lists.bytes
+NEMAR_CLI_RUNNER_FACTS_DIR="$NEMAR_CLI" NEMAR_REQUIRE_RUNNER_FACTS_DRIFT=1 uv run pytest tests/contract/test_runner_facts_drift.py
+uv run --frozen --group runtime --extra cpu pytest tests/recipes/test_runner_facts.py
+```
 
 ## Plugin views and their per-run parameters
 

@@ -51,7 +51,16 @@ import pytest
 import zarr_support as z
 from nemar_process import cli as command
 from nemar_process import sj
-from nemar_process.common import determinism, device, io, naming, records, zarr_hosts, zarr_input
+from nemar_process.common import (
+    determinism,
+    device,
+    io,
+    naming,
+    records,
+    runner_facts,
+    zarr_hosts,
+    zarr_input,
+)
 from nemar_process.common import plan as plans
 from nemar_process.common.errors import RecordingError
 from nemar_process.common.recipe import RecordingProduct, RunContext
@@ -228,7 +237,7 @@ def reference_content_sha256(served, path: str) -> str:
 def run_context(source) -> RunContext:
     options = RECIPE.option_values({"ica_max_iter": ITERATIONS})
     with determinism.pinned_threads(1):
-        engine = determinism.engine_info(1, RECIPE.engine_extra(options))
+        engine = determinism.engine_info(RECIPE.engine_extra(options))
     return dataclasses.replace(make_context(), engine=engine, options=options, source=source)
 
 
@@ -526,7 +535,13 @@ def test_the_amica15_call_carries_the_binarys_names_for_the_same_settings():
         "rejint": 3,
         "numrej": 3,
     }
-    assert plans.typed(steps.ICA_FUNCTION, call)["do_reject"] is False
+    # the binary's thread count is passed and is a runner fact: the plan states the call without it,
+    # and its table refuses it
+    recorded, facts = runner_facts.split(call)
+    assert facts == {"max_threads": 1}
+    assert plans.typed(steps.ICA_FUNCTION, recorded)["do_reject"] is False
+    with pytest.raises(KeyError, match="max_threads"):
+        plans.typed(steps.ICA_FUNCTION, call)
 
 
 @pytest.mark.parametrize("path", [STORE, STORE_MV])

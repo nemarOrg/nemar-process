@@ -162,8 +162,11 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
     },
     "nemar_process.qc.floor_metrics": {"spectrum_hz": "ints", "robust_amplitude": "str"},
     # nemar-ica's four steps after the floor's (docs/recipes.md). `pop_runica` takes the keywords of
-    # the engine that was asked for: pamica's (`n_models`, `n_mix`, `block_size`, `seed`, `device`,
-    # `threads`) or the binary's (`num_models`, `num_mix_comps`, `max_threads`, `amica_binary`).
+    # the engine that was asked for: pamica's (`n_models`, `n_mix`, `block_size`, `seed`, `device`)
+    # or the binary's (`num_models`, `num_mix_comps`, `amica_binary`). The thread count the call
+    # passes (pamica's `threads`, the binary's `max_threads`) is a runner fact: the job's runner file
+    # states it and the plan does not, so the plan hash does not cover it and a plan that states it
+    # is refused here (`common/runner_facts.py`).
     "eegprep.clean_asr": {
         "cutoff": "float",
         "window_len": "float",
@@ -187,11 +190,9 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "block_size": "int",
         "seed": "int",
         "device": "str",
-        "threads": "int",
         "pcakeep": "int",
         "num_models": "int",
         "num_mix_comps": "int",
-        "max_threads": "int",
         "amica_binary": "str",
         # what decided the decomposition's channels and is not an argument: the types of the input's
         # rows, as their digest (``decomposition_input.channel_types``); and the least frames per squared

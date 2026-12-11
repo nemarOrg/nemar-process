@@ -787,7 +787,7 @@ def cut_fixture():
 def run_context():
     options = RECIPE.option_values({"ica_max_iter": 5})
     with determinism.pinned_threads(1):
-        engine = determinism.engine_info(1, RECIPE.engine_extra(options))
+        engine = determinism.engine_info(RECIPE.engine_extra(options))
     return dataclasses.replace(make_context(), engine=engine, options=options)
 
 
@@ -1898,7 +1898,10 @@ def test_the_record_names_iclabels_onnx_network_its_digest_and_its_threads(archi
         "version": "default",
         "network": "iclabel.onnx",
         "weights_sha256": hashlib.sha256(installed.read_bytes()).hexdigest(),
-        "onnxruntime_threads": {"intra_op": "default", "inter_op": "default"},
+    }
+    # the session's threads are a runner fact: the runner facts state them at the same path
+    assert product.runner["extensions"]["nemar"]["ica"]["iclabel"] == {
+        "onnxruntime_threads": {"intra_op": "default", "inter_op": "default"}
     }
     (step,) = [s for s in product.record["processingSteps"] if s["stepId"] == "iclabel"]
     quality = step["qualityMetrics"]

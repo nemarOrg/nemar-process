@@ -205,8 +205,9 @@ def test_the_floors_files_are_written_under_the_label_for_each_processed_store_o
         for suffix in PRODUCT_SUFFIXES:
             assert product(out, path, suffix).is_file(), (path, suffix)
     written = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
-    # the table, the record, the QC summary, the dataset's decisions file and its input stores
-    assert len(written) == len(PROCESSED) * len(PRODUCT_SUFFIXES) + 5
+    # the table, the record, the QC summary, the dataset's decisions file, its input stores and the
+    # job's runner file
+    assert len(written) == len(PROCESSED) * len(PRODUCT_SUFFIXES) + 6
     assert all("desc-nemarfloor" in name for name in written)
     assert all(
         name.endswith((".tsv", ".json")) for name in written

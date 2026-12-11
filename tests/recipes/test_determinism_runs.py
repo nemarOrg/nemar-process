@@ -98,8 +98,9 @@ def names(directory: Path, endings=("",)):
 def test_two_separate_processes_write_the_same_files(two_runs):
     first, second = two_runs
     assert names(first) == names(second)
-    # the table, two records, the summary, the dataset's decisions file and five state files
-    assert len(names(first)) == 10
+    # the table, two records, the summary, the dataset's decisions file, the runner file and five
+    # state files
+    assert len(names(first)) == 11
 
 
 def test_every_tsv_and_state_file_is_byte_identical(two_runs):
@@ -131,8 +132,9 @@ def test_the_excluded_keys_are_the_only_ones_that_may_differ(two_runs):
 
 def test_the_recorded_thread_count_is_one_and_every_pool_found_reports_one(two_runs):
     first, _ = two_runs
-    name = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarfloor_signalJourney.json"
-    engine = json.loads((first / name).read_text(encoding="utf-8"))["extensions"]["nemar"]["engine"]
+    # the thread pin, the pools and the thread variables are runner facts: the runner file holds them
+    (job,) = json.loads((first / "desc-nemarfloor_runner.json").read_text(encoding="utf-8"))["jobs"]
+    engine = job["extensions"]["nemar"]["engine"]
     assert engine["threads"] == 1
     assert engine["environment"]["OMP_NUM_THREADS"] == "1"
     assert engine["environment"]["OPENBLAS_NUM_THREADS"] == "1"
@@ -149,6 +151,15 @@ def test_a_different_thread_environment_changes_nothing_because_the_run_pins_its
         assert (first / name).read_bytes() == (other_threads_run / name).read_bytes(), name
     for name in names(first, ("_signalJourney.json",)):
         assert without_clock(first / name) == without_clock(other_threads_run / name), name
+    # the runner file states the same pin, pools and variables: the run set them, whatever it found
+    runner = "desc-nemarfloor_runner.json"
+    jobs = [
+        json.loads((run / runner).read_text(encoding="utf-8"))["jobs"]
+        for run in (first, other_threads_run)
+    ]
+    for job in jobs:
+        job[0].pop("run_id")
+    assert jobs[0] == jobs[1]
 
 
 def test_the_dataquality_document_is_the_same_bytes_in_every_run_but_for_the_record_digest(

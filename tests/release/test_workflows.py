@@ -1480,6 +1480,7 @@ def test_the_nemar_cli_advisories_are_a_workflow_of_their_own_that_never_fails()
         "nemar-cli-observation-latest",
         "nemar-cli-tapis-latest",
         "nemar-cli-progress-latest",
+        "nemar-cli-runner-facts-latest",
     }
     for name, job in document["jobs"].items():
         assert job["continue-on-error"] is True, name

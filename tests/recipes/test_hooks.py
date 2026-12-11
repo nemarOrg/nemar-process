@@ -99,6 +99,13 @@ def nemar_of(out):
     return json.loads(path.read_text(encoding="utf-8"))["extensions"]["nemar"]
 
 
+def runner_engine_of(out):
+    """The thread facts the job's runner file states at the engine stamp's path (no record does)."""
+    path = out / "desc-nemarfloor_runner.json"
+    (job,) = json.loads(path.read_text(encoding="utf-8"))["jobs"]
+    return job["extensions"]["nemar"]["engine"]
+
+
 # ---- the floor sets none of them -----------------------------------------------------------------------
 
 
@@ -120,8 +127,9 @@ def test_a_floor_run_states_the_engine_and_seeds_it_always_did(tmp_path, cli):
     assert code == 0
     nemar = nemar_of(out)
     assert nemar["seeds"] == determinism.SEEDS
-    assert nemar["engine"]["threads"] == 1
     assert set(nemar["engine"]) == set(determinism.engine_info())
+    assert "threads" not in nemar["engine"]  # a runner fact: the runner file states it
+    assert runner_engine_of(out)["threads"] == 1
 
 
 # ---- options ----------------------------------------------------------------------------------------------
@@ -302,13 +310,17 @@ def test_nemar_icas_attestation_reaches_each_recording_bound_to_the_runs_commit(
 # ---- threads, seeds and engine fields ------------------------------------------------------------------------
 
 
-def test_a_recipe_sets_the_threads_it_runs_with_and_the_record_says_so(
+def test_a_recipe_sets_the_threads_it_runs_with_and_the_runner_file_says_so(
     tmp_path, cli, monkeypatch, clock
 ):
     register(monkeypatch, threads=3, run_recording=timed(clock, 1))
     code, _, _, out = run_toy(cli, tmp_path, dataset_of(tmp_path / "d", 1))
     assert code == 0
-    engine = nemar_of(out)["engine"]
+    stamp = nemar_of(out)["engine"]
+    assert "threads" not in stamp
+    assert "threadpools" not in stamp
+    assert set(stamp["environment"]) == {"PYTHONHASHSEED"}
+    engine = runner_engine_of(out)
     assert engine["threads"] == 3
     assert engine["environment"]["OMP_NUM_THREADS"] == "3"
     assert all(pool["num_threads"] <= 3 for pool in engine["threadpools"])
@@ -325,7 +337,7 @@ def test_the_threads_may_depend_on_an_option(tmp_path, cli, monkeypatch, clock):
         cli, tmp_path, dataset_of(tmp_path / "d", 1), "--ica-engine", "amica15"
     )
     assert code == 0
-    assert nemar_of(out)["engine"]["threads"] == 4
+    assert runner_engine_of(out)["threads"] == 4
 
 
 def test_the_threads_are_put_back_when_the_run_ends(tmp_path, cli, monkeypatch, clock):
@@ -359,17 +371,20 @@ def test_a_seed_may_not_replace_one_the_engine_fixes():
 
 def test_engine_fields_join_the_stamp_and_may_not_replace_one_of_its_own():
     with determinism.pinned_threads():
-        stamp = determinism.engine_info(1, {"icaEngine": "pamica", "device": "cpu"})
+        stamp = determinism.engine_info({"icaEngine": "pamica", "device": "cpu"})
         assert stamp["icaEngine"] == "pamica"
         assert stamp["device"] == "cpu"
         assert stamp["package"] == "eegprep"
-        with pytest.raises(ValueError, match="threads"):
-            determinism.engine_info(1, {"threads": 99})
+        with pytest.raises(ValueError, match="package"):
+            determinism.engine_info({"package": "other"})
+        # a thread count is a runner fact: never a field of the stamp
+        with pytest.raises(ValueError, match="threads holds a runner fact"):
+            determinism.engine_info({"threads": 99})
 
 
 def test_engine_fields_that_are_not_plain_json_are_refused():
     with determinism.pinned_threads(), pytest.raises(ValueError, match="icaEngine"):
-        determinism.engine_info(1, {"icaEngine": float("nan")})
+        determinism.engine_info({"icaEngine": float("nan")})
 
 
 # ---- hooks that are refused, and what a recording may change ------------------------------------------------------
