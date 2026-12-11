@@ -57,6 +57,7 @@ PRODUCT_SUFFIXES = (
     "filters.json",
     "qc.json",
     "signalJourney.json",
+    "eeg.bzx",  # the cleaned EEG, written on this input only (nemar-cli ADR 0176)
 )
 BOTH_HOSTS = sorted([z.ZARR_HOST, z.DATA_HOST])
 DELTA = [".nemar/availability-report.json", ".nemar/metadata.json"]
@@ -209,9 +210,9 @@ def test_the_floors_files_are_written_under_the_label_for_each_processed_store_o
     # job's runner file
     assert len(written) == len(PROCESSED) * len(PRODUCT_SUFFIXES) + 6
     assert all("desc-nemarfloor" in name for name in written)
-    assert all(
-        name.endswith((".tsv", ".json")) for name in written
-    )  # no samples, no cache directory
+    # samples only in each recording's one signal file (nemar-cli ADR 0176), no cache directory
+    assert all(name.endswith((".tsv", ".json", "_desc-nemarfloor_eeg.bzx")) for name in written)
+    assert len([name for name in written if name.endswith(".bzx")]) == len(PROCESSED)
     assert not [p for p in out.rglob("*") if p.is_dir() and p.name.startswith(".")]
 
 
