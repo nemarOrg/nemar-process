@@ -47,6 +47,11 @@
         "copy": "tests/contract/bzx-pack-fixtures/version-float.json",
         "sha256": "c9b0942015f9a8f4930a387619c81ec8829538b64dbdca354869d1f98ddecf3e"
       }
-    ]
+    ],
+    "view_digest": {
+      "source": "shared/contract/neuroschema/views/vectors/view-digest.v1.json",
+      "copy": "tests/contract/neuroschema-views/view-digest.v1.json",
+      "sha256": "ddc048c896b098302300eabaedfd289f596df2df3a03a3e40450cbc87ac07b70"
+    }
   }
 }

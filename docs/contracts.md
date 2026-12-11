@@ -211,6 +211,7 @@ The packer states the vectors' digest (`bzx.VECTORS_SHA256`), and the `signal` s
   Without a checkout it skips with a message that says the check did not run; under `NEMAR_REQUIRE_BZX_DRIFT=1` or `NEMAR_REQUIRE_DRIFT=1` the skip is a failure.
   CI's `launcher` job checks out exactly the pinned commit (sparse, the vectors and the fixtures) into `.nemar-cli-bzx` and requires the comparison.
 - `tests/recipes/test_bzx_pack.py` packs every fixture from memory and streamed from a directory, in more than one order, and every header record, and requires the vectors' bytes; Python's `zipfile` reads every packed file back.
+- The packer reads a store's root `zarr.json` as nemar-cli's `readIJson` does (`bzx.read_i_json`): the same refusal for every text, and the same word for a text with a single fault. `tests/recipes/test_bzx_pack.py` replays nemar-cli's view-digest refusal vectors against it (`shared/contract/neuroschema/views/vectors/view-digest.v1.json`, the copy the progress pin already holds in `tests/contract/neuroschema-views/`), pinned by digest under `bzx_pack.view_digest` too and compared with nemar-cli's file at the bzx pin; CI's `.nemar-cli-bzx` checkout holds that file.
 
 Never change a vector or a fixture here: a vector that the packer does not reproduce is a finding for the rule's maintainer in nemar-cli, and a change to the rule is an amendment of ADR 0176 first.
 A moved rule is a `nemar-floor` version move, because the signal files' bytes move with it.

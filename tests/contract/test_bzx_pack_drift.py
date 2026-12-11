@@ -124,6 +124,20 @@ def test_the_copies_match_nemar_cli_at_the_pinned_ref():
         assert (ROOT / fixture["copy"]).read_bytes() == source, fixture["source"]
 
 
+def test_the_view_digest_vectors_the_reader_replays_are_the_pinned_bytes():
+    """The I-JSON refusals ``tests/recipes/test_bzx_pack.py`` replays against the packer's reader are
+    the copy the progress pin already holds (``tests/contract/neuroschema-views/``), pinned here too."""
+    entry = PIN["view_digest"]
+    data = (ROOT / entry["copy"]).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+
+
+def test_the_view_digest_vectors_match_nemar_cli_at_the_pinned_ref():
+    entry = PIN["view_digest"]
+    theirs = git("show", "{}:{}".format(PIN["ref"], entry["source"]))
+    assert (ROOT / entry["copy"]).read_bytes() == theirs
+
+
 def test_the_pin_lists_every_fixture_nemar_cli_has_at_the_pinned_ref():
     listed = git("ls-tree", "--name-only", PIN["ref"], FIXTURES_DIRECTORY + "/").decode("utf-8")
     assert sorted(listed.split()) == sorted(fixture["source"] for fixture in FIXTURES)

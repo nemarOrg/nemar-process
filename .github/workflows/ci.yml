@@ -148,6 +148,7 @@ jobs:
           sparse-checkout: |
             /shared/contract/bzx-pack-vectors.json
             /shared/contract/bzx-pack-fixtures/
+            /shared/contract/neuroschema/views/vectors/view-digest.v1.json
           sparse-checkout-cone-mode: false
           fetch-depth: 1
 
