@@ -660,10 +660,10 @@ No per-object checksum header (`x-amz-checksum-sha256`) is sent on a PUT: it has
 ### Where a pipeline product goes
 
 The launcher never chooses where a file goes, so a pipeline product that goes straight into NEMAR's public derivative store needs no launcher change.
-For a pipeline job that the Worker decides is direct (the owner's switch is on and nemar-cli's public-view contract lists the recipe version), the addresses of the job's `product/` files point into NEMAR's public S3 bucket under `{dataset}/nemar-derivatives/{folder}/`, the address of the job's runner file `desc-<label>_runner.json` points into a private records bucket, and the launcher's four files keep their results addresses.
-The launcher PUTs each file to the `https` address it is given, as for any job, and reads only `path` and `url` of each upload: the answer is open (`outputs_response`), so the `product_location` and per-upload `headers` the Worker adds are ignored.
+For a pipeline job that the Worker decides is direct (among its conditions, the owner's switch is on, nemar-cli's public-view contract lists the recipe version, and the dataset is eligible), the addresses of the job's `product/` files point into NEMAR's public S3 bucket under `{dataset}/nemar-derivatives/{folder}/`, the address of any product file whose name ends in `_runner.json` (the job's runner file, `desc-<label>_runner.json`) points into a private records bucket, and the launcher's four files keep their results addresses.
+The launcher PUTs each file to the `https` address it is given, as for any job, and reads only `path` and `url` of each upload: the answer is open (`outputs_response`), so the `headers` the Worker adds to each upload are ignored.
 This launcher's outputs request states no `launcher_version`, so every `headers` is empty, no address signs a checksum, and a job whose product has a file over 1 GiB is not direct.
-The path check above stays (`output_path_ok`: a results key of at most 1,024 bytes); the Worker also refuses, before it claims any bytes, a product path whose key in the store would pass 1,024 bytes, and the launcher records that refusal as `outputs_refused`.
+The path check above stays (`output_path_ok`), but a direct job's product keys are checked more strictly: before it claims any bytes, the Worker refuses the whole outputs request (`invalid_spec`, which the launcher records as `outputs_refused`) when a product path holds `..`, `#` or `?` anywhere, a `%` sequence that does not decode, or would make a key in the store of more than 1,024 bytes.
 
 ## Failure codes, exit numbers and details
 
