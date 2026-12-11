@@ -280,7 +280,8 @@ The figure is the free bytes of the volume that holds `root`, plus what each liv
 Those parts are the job's product, its `out/` directory, and the files its launch staged, which no runner job has today (NEMAR never hands a claim that states its disk a job whose launch stages any); a job's `scratch/` and `home/` are never added back, because the Worker never counts them.
 The Worker subtracts each held job's whole `disk_bytes`, so what the job has written of it is added back and never counted twice.
 A product is read without changing anything, by the blocks its files take; what cannot be read is not counted, so the figure can only be low.
-Each held job's reading is kept for five minutes before it is read again; a product only grows while its job runs, so an older reading is lower and the figure stays on the safe side.
+Each held job's reading is kept for five minutes before it is read again. This assumes the launcher only adds to a job's `out/` while the job runs, so an older reading is lower and the figure stays on the safe side.
+A job's directory is deleted before its lease is let go, so `out/` is checked with `lstat` at every claim: one that is gone, or is not a directory (a link included), counts nothing and its reading is dropped.
 A finished job's directory needs no term: it is deleted before the job reports, so none is left at the next claim.
 A reading that fails is a `claim_error`, and no claim is sent.
 
