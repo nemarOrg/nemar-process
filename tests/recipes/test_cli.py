@@ -888,6 +888,7 @@ def test_a_run_that_is_given_a_sigterm_keeps_what_it_finished(multi, tmp_path):
                 "--floor-parallel",
                 "1",
             ],
+            # An environment built from nothing, by project rule.
             env={"PYTHONPATH": str(Path(command.__file__).parent.parent)},
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -977,6 +978,7 @@ def test_a_sigterm_in_a_recording_finalizer_still_ends_the_run(
             "--out",
             str(out),
         ],
+        # An environment built from nothing, by project rule.
         env={"PYTHONPATH": str(Path(command.__file__).parent.parent)},
         capture_output=True,
         text=True,
