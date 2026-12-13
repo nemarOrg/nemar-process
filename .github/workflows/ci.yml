@@ -406,6 +406,9 @@ jobs:
     env:
       # In CI the recipe tests may not be skipped or left uncollected for want of eegprep.
       NEMAR_REQUIRE_RUNTIME: "1"
+      # The released b5 floor replays only on Linux x86-64 (tests/fixtures/floor-b5-released); here
+      # that case may not be skipped.
+      NEMAR_REQUIRE_RELEASED_REPLAY: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3

@@ -20,6 +20,9 @@ import copy
 import dataclasses
 import hashlib
 import json
+import os
+import platform
+import sys
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -720,6 +723,19 @@ RELEASED_B5_DECISIONS = (
 # The plan hash of the fixture's floor at 1.0.0-b5, as the released b5 golden files pinned it
 # (tests/recipes/golden/nemar-floor-1.0.0-b5/decisions.json before the move to b6).
 RELEASED_B5_PLAN_HASH = "sha256:1626deae4b81381531871f67edb9a76a77245e17968cdfe6f8ec988c0011455f"
+# The released file is platform-bound (its README): the replay holds the drift kernel's SHA-256 and the
+# Zapline-plus factors byte for byte, and released code run on macOS (arm64) writes different ones, so
+# the released case replays only on Linux x86-64, where production runs the recipes. In CI
+# ``NEMAR_REQUIRE_RELEASED_REPLAY=1`` (the recipes job) turns that skip into a failure.
+RELEASED_REPLAY_PLATFORM = sys.platform == "linux" and platform.machine() in ("x86_64", "AMD64")
+REQUIRE_RELEASED_REPLAY = os.environ.get("NEMAR_REQUIRE_RELEASED_REPLAY") == "1"
+NO_RELEASED_REPLAY_REASON = (
+    "the released b5 floor (tests/fixtures/floor-b5-released) was printed on Linux x86-64 and its "
+    "replay holds the drift kernel and the Zapline-plus factors byte for byte, which differ on {} {}: "
+    "the released case runs on Linux x86-64 and is required in CI".format(
+        sys.platform, platform.machine()
+    )
+)
 
 
 def synthetic_b5_parent(root: Path) -> tuple[Path, str | None, str]:
@@ -766,6 +782,10 @@ def b5_parent_run(request, tmp_path_factory):
     made here by this code under the b5 label, and the one released code wrote (``RELEASED_B5_DECISIONS``), so
     a change of the decisions format cannot pass on a synthetic parent alone. (the product, the parent's plan
     hash)."""
+    if request.param == "released" and not RELEASED_REPLAY_PLATFORM:
+        if REQUIRE_RELEASED_REPLAY:
+            pytest.fail("NEMAR_REQUIRE_RELEASED_REPLAY=1 but " + NO_RELEASED_REPLAY_REASON)
+        pytest.skip(NO_RELEASED_REPLAY_REASON)
     root = tmp_path_factory.mktemp("b5-parent-" + request.param)
     make = synthetic_b5_parent if request.param == "synthetic" else released_b5_parent
     path, source_commit, plan_hash = make(root)

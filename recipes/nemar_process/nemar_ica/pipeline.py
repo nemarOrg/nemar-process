@@ -795,8 +795,9 @@ def process(
     else:
         result = floor_source.replayed(loaded, floor_document)
     plan = result.plan
-    # the hash of the floor's part of this plan (its steps to qc), named as the floor's recipe at the
-    # version of the floor it came from: a nemar-floor product's own plan hash for the same recording
+    # the hash of the floor's decision prefix of this plan (its steps to qc), named as the floor's recipe
+    # at the version of the floor it came from: the plan hash of a nemar-floor product written as files
+    # for the same recording; a Zarr floor product's plan hash differs from it by the `signal` step
     floor_version = (
         steps.FLOOR_VERSION if floor_document is None else floor_document["recipe"]["version"]
     )
