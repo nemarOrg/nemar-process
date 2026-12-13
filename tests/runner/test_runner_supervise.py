@@ -13,10 +13,13 @@ from runner_support import (
     alive,
     claim_job,
     claimed,
+    held_stand_in,
     job_dir,
     make_launcher,
     retune,
+    sigterm_held,
     wait_for,
+    written_pid,
 )
 
 
@@ -41,10 +44,6 @@ def stamp(line):
     return datetime.datetime.fromisoformat(line["ts"].replace("Z", "+00:00")).timestamp()
 
 
-def pid_file_body(path, tail):
-    return "open({!r}, 'w').write(str(os.getpid()))\n".format(str(path)) + tail
-
-
 # ---- the deadline --------------------------------------------------------------------------------------
 
 
@@ -52,23 +51,24 @@ def test_a_job_past_its_end_time_gets_sigterm_then_sigkill_when_it_ignores_it(tm
     pid_path = tmp_path / "pid"
     rig = build(
         tmp_path,
-        pid_file_body(pid_path, "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(600)\n"),
+        held_stand_in(pid_path, then="signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"),
     )
     try:
+        rig.tuning = retune(rig.tuning, kill_grace_seconds=5.0)
         agent = rig.agent()
         started = time.time()
         # claimed 59 s ago for a one minute job: the end time is a second away, the grace is zero
         runner = runner_for(rig, claim_job(1, minutes=1), agent, claimed_at=started - 59.0)
-        state = runner.run()
+        with sigterm_held():
+            state = runner.run()
         agent.release()
         assert state == "finished"
-        pid = int(pid_path.read_text())
-        assert not alive(pid)
         [done] = rig.routes.bodies("complete")
+        assert not alive(written_pid(pid_path, done["exit_number"]))
         assert done["exit_number"] == 137  # SIGKILL, after the term was ignored for the kill grace
         term, kill = rig.events("terminating")[0], rig.events("killing")[0]
         assert stamp(kill) - stamp(term) >= rig.tuning.kill_grace_seconds - 0.05
-        assert time.time() - started < 8
+        assert time.time() - started < rig.tuning.kill_grace_seconds + 7
         reasons = [line["reason"] for line in rig.events("terminating")]
         assert reasons == ["deadline"]
         assert rig.events("killing")[0]["reason"] == "deadline"
@@ -110,27 +110,23 @@ def test_a_job_inside_its_time_is_not_touched(tmp_path):
 
 def test_a_cancel_from_the_heartbeat_terminates_the_group_and_the_job_is_completed(tmp_path):
     pid_path = tmp_path / "pid"
-    body = (
-        "import subprocess\n"
-        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
-        "open({!r}, 'w').write(str(child.pid))\n"
-        "time.sleep(600)\n"
-    ).format(str(pid_path))
-    rig = build(tmp_path, body)
+    rig = build(tmp_path, held_stand_in(pid_path, child=True))
     try:
+        rig.tuning = retune(rig.tuning, kill_grace_seconds=10.0)
         rig.routes.on_heartbeat = lambda body_, n: (
             {"lease_expires_at": "2030-01-01T00:00:00Z", "cancel": n >= 3}
         )
         agent = rig.agent()
         runner = runner_for(rig, claim_job(1), agent)
-        state = runner.run()
+        with sigterm_held():
+            state = runner.run()
         agent.release()
         assert state == "finished"
-        assert rig.events("terminating")[0]["reason"] == "cancelled"
         [done] = rig.routes.bodies("complete")
+        pid = written_pid(pid_path, done["exit_number"])
+        assert rig.events("terminating")[0]["reason"] == "cancelled"
         assert done["exit_number"] == 143
-        wait_for(lambda: pid_path.exists(), 5, "the grandchild pid")
-        assert not alive(int(pid_path.read_text()))
+        wait_for(lambda: not alive(pid), 5, "the grandchild to be gone")
         assert not (job_dir(rig, 1)).exists()
         assert done["scratch_discarded"] is True
     finally:
@@ -139,21 +135,23 @@ def test_a_cancel_from_the_heartbeat_terminates_the_group_and_the_job_is_complet
 
 def test_a_lost_lease_stops_the_job_and_nothing_is_completed(tmp_path):
     pid_path = tmp_path / "pid"
-    rig = build(tmp_path, pid_file_body(pid_path, "time.sleep(600)\n"))
+    rig = build(tmp_path, held_stand_in(pid_path))
     try:
         from server import Response
 
+        rig.tuning = retune(rig.tuning, kill_grace_seconds=10.0)
         rig.routes.on_heartbeat = lambda body_, n: (
             Response.json_body(409, {"error": "lease_lost"}) if n >= 2 else None
         )
         agent = rig.agent()
         runner = runner_for(rig, claim_job(1), agent)
-        state = runner.run()
+        with sigterm_held():
+            state = runner.run()
         agent.release()
         assert state is None
         assert rig.events("terminating")[0]["reason"] == "lease_lost"
         assert rig.routes.count("complete") == 0
-        assert not alive(int(pid_path.read_text()))
+        assert not alive(written_pid(pid_path))
         assert not (job_dir(rig, 1)).exists()
         assert rig.events("scratch_discarded")
     finally:
