@@ -44,7 +44,7 @@ from nemar_process.nemar_ica import floor_source, outputs, pipeline, steps
 from nemar_process.nemar_ica import recipe as ica_recipe
 from nemar_process.nemar_ica.options import Settings
 from recipe_support import DATASET, DATASET_ID, DATASET_VERSION, ROOT, SOURCE_COMMIT, make_context
-from test_nemar_ica import TINY, cut_fixture, run_context
+from test_nemar_ica import TINY, cut_fixture, dataset_record_of, run_context, table_of
 from views_support import make_host
 
 FLOOR_IMAGE = "sha256:" + "f" * 64
@@ -727,6 +727,12 @@ RELEASED_B5_PLAN_HASH = "sha256:1626deae4b81381531871f67edb9a76a77245e17968cdfe6
 # Zapline-plus factors byte for byte, and released code run on macOS (arm64) writes different ones, so
 # the released case replays only on Linux x86-64, where production runs the recipes. In CI
 # ``NEMAR_REQUIRE_RELEASED_REPLAY=1`` (the recipes job) turns that skip into a failure.
+# Released code made it under eegprep 172b4d48 (sccn/eegprep#1061's merge); this run's eegprep is #1139's, which
+# ``floor_source.FLOOR_ENGINE_EQUIVALENTS`` declares equivalent, and the released case is that entry's proof.
+RELEASED_B5_ENGINE = {
+    "package": "eegprep",
+    "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
+}
 RELEASED_REPLAY_PLATFORM = sys.platform == "linux" and platform.machine() in ("x86_64", "AMD64")
 REQUIRE_RELEASED_REPLAY = os.environ.get("NEMAR_REQUIRE_RELEASED_REPLAY") == "1"
 NO_RELEASED_REPLAY_REASON = (
@@ -738,9 +744,10 @@ NO_RELEASED_REPLAY_REASON = (
 )
 
 
-def synthetic_b5_parent(root: Path) -> tuple[Path, str | None, str]:
+def synthetic_b5_parent(root: Path) -> tuple[Path, str | None, str, dict]:
     """The floor's product made by this code under the b5 label (as ``stored_b5_floor``, on the whole
-    recording), its decisions file, the source commit it names and its recording's plan hash."""
+    recording), its decisions file, the source commit it names, its recording's plan hash and its engine
+    (this run's)."""
     (recording,) = io.discover(DATASET)
     context = make_context()
     b5 = dataclasses.replace(floor_outputs.INFO, version="1.0.0-b5")
@@ -763,16 +770,17 @@ def synthetic_b5_parent(root: Path) -> tuple[Path, str | None, str]:
         image_digest=FLOOR_IMAGE,
     )
     path = floor_file(found, root / "desc-nemarfloor_decisions.json")
-    return path, SOURCE_COMMIT, found["recordings"][0]["plan_hash"]
+    return path, SOURCE_COMMIT, found["recordings"][0]["plan_hash"], found["engine"]
 
 
-def released_b5_parent(root: Path) -> tuple[Path, str | None, str]:
+def released_b5_parent(root: Path) -> tuple[Path, str | None, str, dict]:
     """The released b5 decisions file as it is (it names no source commit: its run was given none)."""
     found = json.loads(RELEASED_B5_DECISIONS.read_text(encoding="utf-8"))
     return (
         RELEASED_B5_DECISIONS,
         found["dataset"]["source_commit"],
         found["recordings"][0]["plan_hash"],
+        found["engine"],
     )
 
 
@@ -781,14 +789,14 @@ def b5_parent_run(request, tmp_path_factory):
     """nemar-ica 1.0.0-b6, the command, on the whole fixture recording, given a floor stored at 1.0.0-b5: one
     made here by this code under the b5 label, and the one released code wrote (``RELEASED_B5_DECISIONS``), so
     a change of the decisions format cannot pass on a synthetic parent alone. (the product, the parent's plan
-    hash)."""
+    hash, the parent's engine)."""
     if request.param == "released" and not RELEASED_REPLAY_PLATFORM:
         if REQUIRE_RELEASED_REPLAY:
             pytest.fail("NEMAR_REQUIRE_RELEASED_REPLAY=1 but " + NO_RELEASED_REPLAY_REASON)
         pytest.skip(NO_RELEASED_REPLAY_REASON)
     root = tmp_path_factory.mktemp("b5-parent-" + request.param)
     make = synthetic_b5_parent if request.param == "synthetic" else released_b5_parent
-    path, source_commit, plan_hash = make(root)
+    path, source_commit, plan_hash, engine = make(root)
     out = root / "product"
     arguments = [
         "run",
@@ -815,14 +823,34 @@ def b5_parent_run(request, tmp_path_factory):
     with redirect_stdout(StringIO()), redirect_stderr(err):
         code = command.main(arguments)
     assert code == 0, err.getvalue()[-2000:]
-    return out, plan_hash
+    return out, plan_hash, engine
 
 
 def test_both_b5_parents_have_the_released_b5_plan_hash(b5_parent_run):
     """The synthetic parent is the released b5's floor, not a look-alike: its recording's plan hash is the one
     the released b5 golden files pinned, and the released file's is the same."""
-    _, plan_hash = b5_parent_run
+    _, plan_hash, _ = b5_parent_run
     assert plan_hash == RELEASED_B5_PLAN_HASH
+
+
+def test_a_b5_floor_parent_replays_every_recording_and_both_engines_are_recorded(b5_parent_run):
+    """Every recording of the parent replays (none is ``floor_refused``, ``replay_mismatch`` included), and
+    the dataset record states the parent's engine (``floor.engine``) beside the run's (``engine``): the
+    released parent's is eegprep 172b4d48, declared equivalent to this run's (``FLOOR_ENGINE_EQUIVALENTS``),
+    not the same, and the synthetic parent's is this run's own."""
+    product, _, parent_engine = b5_parent_run
+    rows = table_of(product)
+    assert rows
+    assert [(row["status"], row["code"]) for row in rows] == [("succeeded", files.MISSING)] * len(
+        rows
+    )
+    nemar = dataset_record_of(product)
+    run_engine = {"package": "eegprep", "version": versions.distribution_version("eegprep")}
+    assert {key: nemar["engine"][key] for key in run_engine} == run_engine
+    assert nemar["floor"]["engine"] == parent_engine
+    assert parent_engine in (run_engine, RELEASED_B5_ENGINE)
+    assert run_engine != RELEASED_B5_ENGINE
+    assert floor_source.engine_admitted(parent_engine, run_engine)
 
 
 def test_a_b6_run_on_a_b5_floor_parent_keeps_every_runner_fact_in_its_runner_file(b5_parent_run):
@@ -831,7 +859,7 @@ def test_a_b6_run_on_a_b5_floor_parent_keeps_every_runner_fact_in_its_runner_fil
     b5 parent's own records, which hold its thread facts, are not part of the product."""
     import test_runner_facts as facts
 
-    product, plan_hash = b5_parent_run
+    product, plan_hash, _ = b5_parent_run
     files = facts.product_files(product)
     record = json.loads(
         next(
