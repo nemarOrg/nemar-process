@@ -1148,11 +1148,12 @@ A refusal ends the run with exit 2 and one line, `run_refused: <word>`, on stand
 |---|---|
 | `floor_decisions_unusable` | the file is missing, unreadable, not its canonical bytes, or does not hold to itself (a document whose content was changed after it was read included); with a directory, the recordings table beside it is not the one the file names |
 | `floor_version_refused` | its recipe is not `nemar-floor` at a version nemar-ica replays (`steps.FLOOR_VERSIONS_ACCEPTED`, exactly `1.0.0-b5` and `1.0.0-b6`, which decide alike: a floor stored at `1.0.0-b3` or `1.0.0-b4` decided differently and is not replayed) |
-| `floor_engine_differs` | its engine is not the run's (`eegprep` and its version text with the commit) |
+| `floor_engine_differs` | its engine (`eegprep` and its version text with the commit) is neither the run's nor one `floor_source.FLOOR_ENGINE_EQUIVALENTS` declares equivalent to the run's (exact strings; today `eegprep@0.5.0+172b4d48...` under `eegprep@0.5.0+4e983083...`), [ADR 0002](decisions/0002-floor-from-an-equivalent-eegprep-engine.md) |
 | `floor_dataset_differs` | its dataset id, version or source commit is not the run's (`--dataset-id`, `--dataset-version`, `--source-commit`, compared exactly, null included) |
 | `floor_input_differs` | the floor read another input (`bids` or `zarr`) than the run reads |
 
 Each recording then takes its own document from the file (by its path, the floor's row's) and the floor is replayed on it (`nemar_floor/replay.py`, above): the same step functions as the floor's own run, given the floor's decisions.
+A floor from a declared-equivalent engine is replayed the same way, under the run's engine: the equivalence lifts the run's refusal only, and the replay stays the guard of every recording ([ADR 0002](decisions/0002-floor-from-an-equivalent-eegprep-engine.md)).
 A recording the floor failed or skipped ends as the floor's row says, with the floor's status, code, step and detail, and writes nothing.
 Any other refusal ends the recording `failed` with the code `floor_refused` at the step `floor_decisions`, and nothing of it is written:
 
@@ -1177,6 +1178,7 @@ The record states where its floor came from, in `extensions.nemar.ica.floor` (no
 
 `plan_hash` is the floor's plan hash for the recording, the record's `floor_plan_hash` either way; `input_digest` is the SHA-256 of the canonical JSON of the inputs the floor read (the record's `inputs`), the same either way; `image_digest` is the image the stored floor ran in (its file's `image_digest`), or the run's own when the floor ran in the job.
 The dataset record adds `floor`: for a stored floor its `source`, `recipe`, the file's `file_sha256` and `file_size`, `dataset`, `engine`, `image_digest`, `input`, `recordings_table` and `n_recordings`; for a floor run in the job its `source` and `recipe`.
+A stored floor's `engine` is the floor's own, beside the run's in the record's `engine`, so a floor from a declared-equivalent engine reads as one.
 
 ### The attested commit of the serving index
 
