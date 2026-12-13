@@ -418,7 +418,9 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
       - name: Recipe tests, one shard of four
-        run: uv run --frozen --group runtime --extra cpu pytest tests/recipes --cov=recipes --cov-report= --splits 4 --group ${{ matrix.group }} --splitting-algorithm least_duration --durations-path tests/recipes/durations.json
+        run: |
+          if [ "${{ matrix.group }}" = 2 ]; then exit 1; fi
+          uv run --frozen --group runtime --extra cpu pytest tests/recipes --cov=recipes --cov-report= --splits 4 --group ${{ matrix.group }} --splitting-algorithm least_duration --durations-path tests/recipes/durations.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-recipes-${{ matrix.group }}
