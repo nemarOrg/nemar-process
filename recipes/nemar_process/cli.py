@@ -111,6 +111,7 @@ from nemar_process.common import (
     progress,
     records,
     table,
+    termination,
     versions,
     zarr_hosts,
     zarr_input,
@@ -712,11 +713,18 @@ def terminated_as_exit() -> Generator[None]:
     if not hasattr(signal, "SIGTERM"):  # pragma: no cover
         yield
         return
-    previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+
+    def terminate(*_unused: object) -> None:
+        termination.received()
+        sys.exit(128 + signal.SIGTERM)
+
+    termination.reset()
+    previous = signal.signal(signal.SIGTERM, terminate)
     try:
         yield
     finally:
         signal.signal(signal.SIGTERM, restorable(previous))
+        termination.reset()
 
 
 def restorable(previous: Any) -> Any:
@@ -1009,6 +1017,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             finally:
                 shutil.rmtree(out / PARTIAL, ignore_errors=True)
             try:
+                termination.check()
                 record, unsupported, unfinished, gated = finalize(
                     recipe, out, context, ignored, started
                 )
