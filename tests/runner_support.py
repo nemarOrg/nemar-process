@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -27,7 +28,8 @@ import textwrap
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -522,6 +524,66 @@ def make_launcher(directory: Path, body: str) -> Path:
     source = BODIES.get(body, body)
     (package / "__main__.py").write_text(PRELUDE + textwrap.dedent(source), encoding="utf-8")
     return directory
+
+
+@contextmanager
+def sigterm_held() -> Generator[None, None, None]:
+    """Block SIGTERM in the spawning thread so the stand-in inherits the mask.
+
+    Waiting after the run cannot recover a pid file if SIGTERM killed its writer.
+    """
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+def held_stand_in(
+    pid_path: Path, *, child: bool = False, then: str = "", tail: str = "time.sleep(600)\n"
+) -> str:
+    """Publish the pid before accepting SIGTERM. A wait cannot restore a killed writer."""
+    body = (
+        "if signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, []):\n    sys.exit(1)\n"
+    )
+    if child:
+        body += (
+            "import subprocess\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'],\n"
+            "    preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM]))\n"
+            "pid = child.pid\n"
+        )
+    else:
+        body += "pid = os.getpid()\n"
+    return (
+        body
+        + f"pid_path = {str(pid_path)!r}\n"
+        + "temporary = pid_path + '.tmp'\n"
+        + "with open(temporary, 'w') as handle:\n"
+        + "    handle.write(str(pid))\n"
+        + "os.replace(temporary, pid_path)\n"
+        + then
+        + "signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])\n"
+        + tail
+    )
+
+
+def written_pid(pid_path: Path, exit_number: int | None = None) -> int:
+    """Read the published pid without polling, since an exited stand-in cannot write it."""
+    try:
+        return int(pid_path.read_text())
+    except FileNotFoundError as exc:
+        message = f"the stand-in never wrote {pid_path.name}"
+        if exit_number is not None:
+            reason = {
+                1: "the stand-in started without SIGTERM blocked",
+                137: "SIGKILL came before the write (the kill grace is too short for this runner)",
+                143: "SIGTERM got past the block",
+            }.get(exit_number)
+            message += f" (exit {exit_number})"
+            if reason:
+                message += f". {reason}"
+        raise AssertionError(message) from exc
 
 
 def wait_for(predicate: Callable[[], Any], timeout: float = 20.0, what: str = "a condition") -> Any:
