@@ -331,8 +331,8 @@
         }
       },
       "profile": "archive",
-      "recipe_version": "1.0.0-b5",
-      "record_sha256": "2ac022c2967fcf4b2ab72e991780a026f3c91aa14f6e520ff4c8c85d542f08ea"
+      "recipe_version": "1.0.0-b6",
+      "record_sha256": "f69fe4f553a119aae5535a8f8a4c50af0903878c0c2685b452c283bad01fb2ae"
     }
   }
 }

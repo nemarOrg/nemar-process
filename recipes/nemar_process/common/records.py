@@ -114,6 +114,11 @@ def _in_memory(step: plans.PlanStep) -> str:
     return "EEG working copy after {}".format(step.step_id)
 
 
+def plan_step(plan: plans.Plan, step_id: str) -> plans.PlanStep:
+    """The executed step ``step_id`` of ``plan``."""
+    return next(step for step in plan.steps if step.step_id == step_id)
+
+
 def _processing_steps(
     plan: plans.Plan,
     recording: Recording,
@@ -136,11 +141,13 @@ def _processing_steps(
                 }
             ]
         else:
+            # the step just before, or the earlier step whose working copy this one takes
+            read = previous if step.reads is None else plan_step(plan, step.reads)
             sources = [
                 {
                     "sourceType": "previousStepOutput",
-                    "stepId": previous.step_id,
-                    "outputId": _in_memory(previous),
+                    "stepId": read.step_id,
+                    "outputId": _in_memory(read),
                 }
             ]
         targets: list[dict[str, Any]] = [
@@ -183,7 +190,7 @@ def _processing_steps(
             "qualityMetrics": step.quality,
         }
         if previous is not None:
-            entry["dependsOn"] = [previous.step_id]
+            entry["dependsOn"] = [previous.step_id if step.reads is None else step.reads]
         steps.append(entry)
         previous = step
     return steps
@@ -284,7 +291,9 @@ def add_extras(nemar: dict[str, Any], extra: Mapping[str, Any] | None) -> None:
 
 # The run facts of ``extensions.nemar.ica`` that depend on how many recordings the job decomposed at
 # once (docs/recipes.md, "Recordings at once"): the width the recording started under, and the
-# allocator limit of its fit, which is the job's cap at width one and the fit's share of it above.
+# allocator limit of its fit. Records written before the runner file (``runner_facts``) held them;
+# ``content_sha256`` leaves them out only so that those records keep their digests. A record written
+# now holds neither: both are runner facts.
 WIDTH_FACTS = ("parallel_width", "gpu_allocator_limit_mb")
 
 
@@ -292,11 +301,11 @@ def content_sha256(record: Mapping[str, Any]) -> str:
     """The SHA-256 of a record's content with the clock, the run id and the width facts left out.
 
     A record holds the time it was written and the id of the run (``executionDate``, every
-    ``executionDateTime``, ``extensions.nemar.run_id``, and the report's start and finish), and a
-    ``nemar-ica`` record the facts that depend on how many recordings its job decomposed at once
-    (``WIDTH_FACTS`` under ``extensions.nemar.ica``). Those are the only things that differ between
-    two runs of the same recipe on the same data and the same device, one at a time or several at
-    once. Hashing what is left gives a record an identity that such runs share, so the recordings
+    ``executionDateTime``, ``extensions.nemar.run_id``, and the report's start and finish). Those are
+    the only things that differ between two runs of the same recipe on the same data and the same
+    device, one at a time or several at once. ``WIDTH_FACTS`` under ``extensions.nemar.ica`` are left
+    out too, only so that a ``nemar-ica`` record written before the runner file, which held them,
+    keeps its digest; a record written now holds neither. Hashing what is left gives a record an identity that such runs share, so the recordings
     table, which carries it, is byte-identical between them. It is not the hash of the file's bytes:
     the launcher's manifest holds that.
     """

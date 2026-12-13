@@ -55,17 +55,21 @@ def test_the_pin_sets_the_thread_variables_and_puts_them_back(monkeypatch):
 def test_engine_info_says_what_ran():
     with determinism.pinned_threads():
         info = determinism.engine_info()
+        threads = determinism.thread_facts()
     assert info["package"] == "eegprep"
     assert info["version"] == versions.distribution_version("eegprep")
     assert info["version"] == PINNED_EEGPREP_TEXT  # the commit eegprep was installed from
     assert info["numpy"] == importlib.metadata.version("numpy")
     assert info["scipy"] == importlib.metadata.version("scipy")
     assert info["python"].count(".") == 2
-    assert info["threads"] == 1
     assert info["commonLayer"] == COMMON_VERSION
-    assert isinstance(info["threadpools"], list)
-    assert set(info["environment"]) == {"PYTHONHASHSEED", *determinism.THREAD_ENVIRONMENT}
-    assert info["environment"]["OMP_NUM_THREADS"] == "1"
+    assert set(info["environment"]) == {"PYTHONHASHSEED"}
+    # the thread pin, the pools and the thread variables are runner facts, never the stamp's
+    assert not {"threads", "threadpools"} & set(info)
+    assert threads["threads"] == 1
+    assert isinstance(threads["threadpools"], list)
+    assert set(threads["environment"]) == set(determinism.THREAD_ENVIRONMENT)
+    assert threads["environment"]["OMP_NUM_THREADS"] == "1"
 
 
 def test_the_common_layer_has_a_version():

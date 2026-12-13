@@ -1,0 +1,26 @@
+{
+  "format": "nemar.bzx-pack-fixture.v1",
+  "description": "Empty-data entries: two chunk objects of zero bytes, one between two others and one the last entry before the central directory.",
+  "entries": [
+    {
+      "path": "zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {\n    \"format\": \"biosigio-zarr\",\n    \"format_version\": 2,\n    \"biosigio_version\": \"0.1.0\",\n    \"channel_groups\": [\n      \"eeg_250hz\"\n    ]\n  }\n}\n"
+    },
+    {
+      "path": "x/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"array\",\n  \"shape\": [\n    3,\n    4\n  ],\n  \"data_type\": \"int16\",\n  \"chunk_grid\": {\n    \"name\": \"regular\",\n    \"configuration\": {\n      \"chunk_shape\": [\n        1,\n        4\n      ]\n    }\n  },\n  \"chunk_key_encoding\": {\n    \"name\": \"default\",\n    \"configuration\": {\n      \"separator\": \"/\"\n    }\n  },\n  \"fill_value\": 0,\n  \"codecs\": [\n    {\n      \"name\": \"bytes\",\n      \"configuration\": {\n        \"endian\": \"little\"\n      }\n    }\n  ],\n  \"attributes\": {},\n  \"dimension_names\": [\n    \"channel\",\n    \"time\"\n  ]\n}\n"
+    },
+    {
+      "path": "x/c/2/0",
+      "base64": ""
+    },
+    {
+      "path": "x/c/1/0",
+      "base64": "Gbong6OrLrs="
+    },
+    {
+      "path": "x/c/0/0",
+      "base64": ""
+    }
+  ]
+}

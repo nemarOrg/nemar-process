@@ -50,7 +50,7 @@ THREADS = Option(
     "--ica-threads",
     positive_int,
     1,
-    "threads for the whole run, recorded; one is the reproducible setting",
+    "threads for the whole run, recorded in the job's runner file; one is the reproducible setting",
 )
 MAX_ITER = Option(
     "ica_max_iter",

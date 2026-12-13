@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from nemar_process.common import determinism, device, io, qc, views
+from nemar_process.common import determinism, device, io, qc, runner_facts, views
 from nemar_process.common.determinism import rounded
 from nemar_process.common.errors import (
     ICA_DEGENERATE,
@@ -123,6 +123,9 @@ class Decomposition:
     sufficiency: dict[str, Any] = field(default_factory=dict)
     # what the record warns of (``line_noise_warning``); empty when nothing
     warnings: list[dict[str, Any]] = field(default_factory=list)
+    # the runner facts of the call the fit ran with (its thread count: ``threads``, or the binary's
+    # ``max_threads``), which the call passed and the plan does not state (``runner_facts.split``)
+    call_facts: dict[str, Any] = field(default_factory=dict)
 
 
 def eligibility(plan: Plan, n_good: int, frames: int) -> tuple[int, dict[str, Any]]:
@@ -792,8 +795,9 @@ def process(
     else:
         result = floor_source.replayed(loaded, floor_document)
     plan = result.plan
-    # the hash of the floor's part of this plan (its steps to qc), named as the floor's recipe at the
-    # version of the floor it came from: a nemar-floor product's own plan hash for the same recording
+    # the hash of the floor's decision prefix of this plan (its steps to qc), named as the floor's recipe
+    # at the version of the floor it came from: the plan hash of a nemar-floor product written as files
+    # for the same recording; a Zarr floor product's plan hash differs from it by the `signal` step
     floor_version = (
         steps.FLOOR_VERSION if floor_document is None else floor_document["recipe"]["version"]
     )
@@ -869,6 +873,9 @@ def process(
         if path is not None:
             resolution = tally.before_fit(path, resolution)
         eeg, fit, resolution, call = decompose(eeg, settings, resolution, rank, path)
+        # the call's thread count is passed to the fit and is a runner fact: the plan states the
+        # call without it, so the plan hash does not cover it, and the runner file holds it
+        recorded, call_facts = runner_facts.split(call)
         # every later step (the checks, the variance, the browser matrix, the plugins, ICLabel) and
         # every stored matrix sees the components at EEGLAB's default scale
         eeg = scale_components(eeg)
@@ -878,7 +885,7 @@ def process(
             "ica",
             steps.ICA_FUNCTION,
             {
-                **call,
+                **recorded,
                 "component_scale": component_scale(),
                 "rules": {
                     "channel_types_sha256": given["channel_types_sha256"],
@@ -942,4 +949,5 @@ def process(
         ),
         sufficiency=sufficiency,
         warnings=[w for w in (line_noise_warning(result),) if w is not None],
+        call_facts=call_facts or {},
     )

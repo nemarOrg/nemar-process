@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 RECIPE_ID = "nemar-ica"
-RECIPE_VERSION = "1.0.0-b5"
+RECIPE_VERSION = "1.0.0-b6"
 
 # The floor nemar-ica starts from: ``nemar-floor`` with the floor's own values, either run in the job (at
 # ``FLOOR_VERSION``, the floor's current version) or replayed from a stored floor's decisions
@@ -28,14 +28,17 @@ RECIPE_VERSION = "1.0.0-b5"
 # floor's part of the plan hashed under the floor's name and the version of the floor it came from (the
 # stored floor's, or ``FLOOR_VERSION`` in the job), which is that floor's own plan hash.
 FLOOR_RECIPE_ID = "nemar-floor"
-FLOOR_VERSION = "1.0.0-b5"
+FLOOR_VERSION = "1.0.0-b6"
 # The stored floor versions nemar-ica replays, written out (an exact set, never a pattern): versions whose
 # steps, decisions, plan and decisions file are the same. 1.0.0-b5 changed the floor's line-noise step,
 # its flatline step, its window step's call and what its files state, so nothing of 1.0.0-b3 or
-# 1.0.0-b4 is replayed: a stored floor of either is refused (``floor_version_refused``). A floor version
-# that changes a decision is added here only if nemar-ica's version moves with it;
-# ``tests/recipes/test_nemar_ica.py`` holds the set to contain ``FLOOR_VERSION``.
-FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b5"})
+# 1.0.0-b4 is replayed: a stored floor of either is refused (``floor_version_refused``). 1.0.0-b6 moved
+# the runner facts into the job's runner file and added the Zarr input's ``signal`` step after the
+# floor's last decision (nemar-cli ADR 0176), and decided nothing differently, so the floor products
+# stored at 1.0.0-b5 stay usable. A floor version that changes a decision is added here only if
+# nemar-ica's version moves with it; ``tests/recipes/test_nemar_ica.py`` holds the set to contain
+# ``FLOOR_VERSION``.
+FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b5", "1.0.0-b6"})
 
 STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 

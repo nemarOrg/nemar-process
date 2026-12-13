@@ -1,0 +1,50 @@
+{
+  "format": "nemar.bzx-pack-fixture.v1",
+  "description": "Nested groups whose zarr.json paths sort one way by depth and another by bytes (a/b/c/zarr.json is first by bytes and last by depth), and chunk keys that sort by bytes and not by number (c/0/10 before c/0/2).",
+  "entries": [
+    {
+      "path": "b/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {}\n}\n"
+    },
+    {
+      "path": "a/b/c/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"array\",\n  \"shape\": [\n    1,\n    12\n  ],\n  \"data_type\": \"int16\",\n  \"chunk_grid\": {\n    \"name\": \"regular\",\n    \"configuration\": {\n      \"chunk_shape\": [\n        1,\n        4\n      ]\n    }\n  },\n  \"chunk_key_encoding\": {\n    \"name\": \"default\",\n    \"configuration\": {\n      \"separator\": \"/\"\n    }\n  },\n  \"fill_value\": 0,\n  \"codecs\": [\n    {\n      \"name\": \"bytes\",\n      \"configuration\": {\n        \"endian\": \"little\"\n      }\n    }\n  ],\n  \"attributes\": {},\n  \"dimension_names\": [\n    \"channel\",\n    \"time\"\n  ]\n}\n"
+    },
+    {
+      "path": "a/b/c/c/0/2",
+      "base64": "4xEOUbPQlnw="
+    },
+    {
+      "path": "a/b/c/c/0/10",
+      "base64": "r50iZVTkwJ0="
+    },
+    {
+      "path": "a/b/c/c/0/1",
+      "base64": "cqysaY2y3sI="
+    },
+    {
+      "path": "a/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {}\n}\n"
+    },
+    {
+      "path": "a/b/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {}\n}\n"
+    },
+    {
+      "path": "b/x/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"array\",\n  \"shape\": [\n    4\n  ],\n  \"data_type\": \"int16\",\n  \"chunk_grid\": {\n    \"name\": \"regular\",\n    \"configuration\": {\n      \"chunk_shape\": [\n        4\n      ]\n    }\n  },\n  \"chunk_key_encoding\": {\n    \"name\": \"default\",\n    \"configuration\": {\n      \"separator\": \"/\"\n    }\n  },\n  \"fill_value\": 0,\n  \"codecs\": [\n    {\n      \"name\": \"bytes\",\n      \"configuration\": {\n        \"endian\": \"little\"\n      }\n    }\n  ],\n  \"attributes\": {},\n  \"dimension_names\": [\n    \"time\"\n  ]\n}\n"
+    },
+    {
+      "path": "b/x/c/0",
+      "base64": "MfVoWRYsZWg="
+    },
+    {
+      "path": "zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {\n    \"format\": \"biosigio-zarr\",\n    \"format_version\": 2,\n    \"biosigio_version\": \"0.1.0\",\n    \"channel_groups\": [\n      \"eeg_250hz\"\n    ]\n  }\n}\n"
+    },
+    {
+      "path": "view/zarr.json",
+      "text": "{\n  \"zarr_format\": 3,\n  \"node_type\": \"group\",\n  \"attributes\": {}\n}\n"
+    }
+  ]
+}

@@ -136,3 +136,44 @@ jobs:
           else
             echo "the progress contract files are unchanged since the pin"
           fi
+
+  nemar-cli-runner-facts-latest:
+    # Advisory: says, without failing, when nemar-cli's `dev` has changed the module the runner-fact lists
+    # are copied from (shared/contract/derivative-public-view.ts) since the commit the pin
+    # `tests/contract/nemar-cli-runner-facts-pin.json` names, so the copy is moved deliberately
+    # (docs/contracts.md, "The runner-fact lists").
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read the pin
+        id: pin
+        run: echo "ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-runner-facts-pin.json"))["ref"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nemarOrg/nemar-cli
+          ref: ${{ steps.pin.outputs.ref }}
+          path: .nemar-cli-pinned
+          sparse-checkout: |
+            /shared/contract/derivative-public-view.ts
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nemarOrg/nemar-cli
+          ref: dev
+          path: .nemar-cli-dev
+          sparse-checkout: |
+            /shared/contract/derivative-public-view.ts
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+      - run: |
+          pinned=.nemar-cli-pinned/shared/contract/derivative-public-view.ts
+          theirs=.nemar-cli-dev/shared/contract/derivative-public-view.ts
+          if [ ! -f "$pinned" ] || [ ! -f "$theirs" ]; then
+            echo "::warning title=runner-fact lists not compared::nemar-cli's dev or the pinned commit has no shared/contract/derivative-public-view.ts."
+          elif cmp -s "$pinned" "$theirs"; then
+            echo "shared/contract/derivative-public-view.ts on nemar-cli dev equals the pinned commit"
+          else
+            echo "::warning title=runner-fact module differs from nemar-cli dev::derivative-public-view.ts changed since the pin; copy the lists again and bump tests/contract/nemar-cli-runner-facts-pin.json (docs/contracts.md) once the change is reviewed."
+          fi
