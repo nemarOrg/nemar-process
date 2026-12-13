@@ -542,7 +542,14 @@ def sigterm_held() -> Generator[None, None, None]:
 def held_stand_in(
     pid_path: Path, *, child: bool = False, then: str = "", tail: str = "time.sleep(600)\n"
 ) -> str:
-    """Publish the pid before accepting SIGTERM. A wait cannot restore a killed writer."""
+    """Publish the pid before accepting SIGTERM. A wait cannot restore a killed writer.
+
+    The runner must be run inside `sigterm_held()`, so the stand-in inherits a blocked
+    SIGTERM; if it starts unblocked, the stand-in exits 1 before doing anything else.
+    `then` runs after the pid is written and while SIGTERM is still blocked: the
+    deadline test relies on this, because setting SIGTERM to SIG_IGN there discards a
+    SIGTERM that is already pending, so the unblock that follows cannot deliver it.
+    """
     body = (
         "if signal.SIGTERM not in signal.pthread_sigmask(signal.SIG_BLOCK, []):\n    sys.exit(1)\n"
     )
