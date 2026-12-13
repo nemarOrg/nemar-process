@@ -49,6 +49,7 @@ nemar-recipe version
 - `run` refuses an `--out` that already holds product files (exit 5), writes one recording at a time into a private directory under `--out`, and moves its files into place only when every file and the record exist.
   A failed recording leaves no partial file.
   A SIGTERM ends the run through a normal exit (143), so what was finished stays and the private directory goes.
+  If a callback discards the handler's exit, the run raises it again before the next recipe step or before writing the dataset record.
   The signal can arrive anywhere in the move of one recording's files, between a rename and the line that notes it too, so each file is noted before it is renamed and each directory before it is made.
   The move then removes the files it had placed and the directories it had made, the last file included, so a recording is whole or absent.
   Every file is written under a temporary name beside its target and renamed over it, so a reader never sees half of the dataset record, and an interrupted write leaves the old file and no temporary one.
