@@ -303,6 +303,9 @@ class RecordingProduct:
     record: dict[str, Any]
     record_path: str
     row: dict[str, Any]  # table cells by column name
+    # the recording's runner facts, which no file of its product holds and the job's runner file
+    # does (``common/runner_facts.py``); empty for a recipe that states none
+    runner: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -433,12 +436,13 @@ class Recipe:
     so the floor sets none of them. ``options`` are the flags the recipe adds to ``run``; every hook
     that takes ``options`` gets their values (defaults filled in), as ``RunContext.options`` does.
 
-    * ``threads``: how many threads every pool is pinned to, recorded in the engine stamp; a number,
-      or a function of the options (one engine may need more than another).
+    * ``threads``: how many threads every pool is pinned to, a runner fact that the job's runner file
+      states (``common/runner_facts.py``) and no record does; a number, or a function of the options
+      (one engine may need more than another).
     * ``seeds``: ``(name, value)`` pairs of the recipe's own (a tuple, so the recipe stays hashable), added to the engine's (``determinism.SEEDS``) in every
       record; a name the engine already has is refused.
-    * ``engine_extra``: fields added to the engine stamp (versions, device, the engine chosen); a
-      field the stamp already has is refused.
+    * ``engine_extra``: fields added to the engine stamp (versions, the engine chosen); a field the
+      stamp already has, or one that holds a runner fact, is refused.
     * ``preflight``: raises ``EngineUnavailable`` when the engine cannot run here. The command calls
       it once, before it creates anything, and ends the run with exit 8 if it raises.
     * ``input``: what this value of the recipe reads. ``"bids"`` is a dataset directory
@@ -453,7 +457,8 @@ class Recipe:
       recordings' files and the table (``DatasetDocument``); none by default. A variant declares the
       same names.
     * ``dataset_extras``: keys added to ``extensions.nemar`` of the dataset record, read after the
-      last recording (what a recipe that reads a remote source says about it).
+      last recording (what a recipe that reads a remote source says about it). The runner facts they
+      hold are taken out and go to the job's runner file (``cli.finalize``).
     * ``data_gate``: from the typed rows of the recordings table and the product directory (its
       records written), after the last recording, the
       recipe's account of the recordings its data gate ruled out, which the dataset record states as

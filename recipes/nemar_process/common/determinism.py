@@ -3,7 +3,10 @@
 * ``pinned_threads`` pins every BLAS and OpenMP pool to one thread around the whole run. The
   variables are set first, so a library that loads later (SciPy's BLAS, an OpenMP runtime) starts
   with one thread, and ``threadpoolctl`` then limits the pools that are already loaded.
-* ``engine_info`` is the engine stamp every record carries, with the pool inventory as found.
+* ``engine_info`` is the engine stamp every record carries: versions and the seed variable, never a
+  thread count. ``thread_facts`` is the thread pin, the pool inventory as found and the thread
+  variables seen: runner facts, which the job's runner file holds (``runner_facts.py``), never a
+  record.
 * ``SEEDS`` names the seeds the engine draws from that no recipe passes (eegprep's RANSAC seed is
   ``clean_channels``'s ``seed`` default); a test compares it with that default.
 * ``canonical_json`` is the text a plan is hashed from; ``rounded`` is the one rounding rule.
@@ -26,7 +29,7 @@ from typing import Any
 
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from nemar_process.common import COMMON_VERSION, build, versions
+from nemar_process.common import COMMON_VERSION, build, runner_facts, versions
 
 # Seeds the engine draws from that no recipe passes: RANSAC's is ``clean_channels``'s ``seed`` default
 # (sccn/eegprep#605), which the floor leaves as it is. Recorded in every record (extensions.nemar.seeds)
@@ -39,7 +42,8 @@ THREAD_ENVIRONMENT = (
     "MKL_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",
 )
-RECORDED_ENVIRONMENT = ("PYTHONHASHSEED", *THREAD_ENVIRONMENT)
+# The variables the engine stamp records; the thread variables are runner facts (``thread_facts``).
+RECORDED_ENVIRONMENT = ("PYTHONHASHSEED",)
 # Engine distributions an ICA recipe runs on; each is recorded when it is installed, so such a recipe
 # needs no change of its own to record them. onnxruntime runs ICLabel's network (sccn/eegprep#386), so
 # the classification's probabilities depend on its version.
@@ -103,13 +107,15 @@ def installed_versions(names: Iterable[str]) -> dict[str, str]:
     return found
 
 
-def engine_info(limit: int = 1, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """The engine stamp: versions, the thread pin, the pools found and the variables seen.
+def engine_info(extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The engine stamp: versions and the variables seen, and no thread count or pin.
 
     ``extra`` are the recipe's fields (``Recipe.engine_extra``): plain JSON values under names the
-    stamp does not already use. ``torch`` and ``pamica`` are recorded when they are installed.
-    ``version`` is eegprep's with the commit it was installed from (``versions.distribution_version``:
-    ``0.5.0+<commit>`` for a git install, the bare version for an index install).
+    stamp does not already use, none of them holding a runner fact (``runner_facts.is_fact``: a thread
+    count, a GPU's name, a memory cap), which only the runner file holds. ``torch`` and ``pamica`` are
+    recorded when they are installed. ``version`` is eegprep's with the commit it was installed from
+    (``versions.distribution_version``: ``0.5.0+<commit>`` for a git install, the bare version for an
+    index install).
 
     The build file, and the flavor file beside it, are read here too, and not recorded here (a
     record's ``process`` block and image tag state them): the stamp is made before anything is
@@ -126,8 +132,6 @@ def engine_info(limit: int = 1, extra: Mapping[str, Any] | None = None) -> dict[
         "python": platform.python_version(),
         "numpy": numpy.__version__,
         "scipy": metadata.version("scipy"),
-        "threads": limit,
-        "threadpools": thread_pools(),
         "environment": {name: os.environ.get(name) for name in RECORDED_ENVIRONMENT},
         "commonLayer": COMMON_VERSION,
         **installed_versions(OPTIONAL_ENGINES),
@@ -135,12 +139,25 @@ def engine_info(limit: int = 1, extra: Mapping[str, Any] | None = None) -> dict[
     for name, value in (extra or {}).items():
         if name in stamp:
             raise ValueError("{} is a field the engine stamp already has".format(name))
+        if runner_facts.holds_fact({name: value}):
+            raise ValueError("the engine field {} holds a runner fact".format(name))
         try:
             canonical_json(value)
         except (TypeError, ValueError) as error:
             raise ValueError("the engine field {} is not plain JSON".format(name)) from error
         stamp[name] = value
     return stamp
+
+
+def thread_facts(limit: int = 1) -> dict[str, Any]:
+    """The run's thread facts, which the job's runner file holds under ``engine``: the pin every pool
+    was limited to (``threads``), the pools ``threadpoolctl`` finds (``threadpools``) and the thread
+    variables seen (``environment``). Read inside ``pinned_threads``, they state the pin."""
+    return {
+        "threads": limit,
+        "threadpools": thread_pools(),
+        "environment": {name: os.environ.get(name) for name in THREAD_ENVIRONMENT},
+    }
 
 
 def utc_now() -> str:

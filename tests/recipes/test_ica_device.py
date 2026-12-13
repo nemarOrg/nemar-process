@@ -363,9 +363,32 @@ def test_the_cap_and_the_allocator_limit_each_reach_their_own_field(fresh_tally)
     ):
         tally._RUN.gpu = start
         assert (tally.gpu_memory_cap_mb(), tally.gpu_allocator_limit_mb()) == (cap, limit)
-        block = outputs.facts(fit, "archive")
-        assert (block["gpu_memory_cap_mb"], block["gpu_allocator_limit_mb"]) == (cap, limit)
+        block, runner = outputs.facts_and_runner(fit, "archive")
+        # runner facts: the job's runner file states them, the record and _ica.json never do
+        stated = runner["extensions"]["nemar"]["ica"]
+        assert (stated["gpu_memory_cap_mb"], stated["gpu_allocator_limit_mb"]) == (cap, limit)
+        assert not {"gpu_memory_cap_mb", "gpu_allocator_limit_mb", "gpu_name"} & set(block)
         assert block["device"] == "cpu"
+
+
+@pytest.mark.parametrize(
+    ("stated", "public", "private"),
+    [("cuda:1", "cuda", "cuda:1"), ("cuda", "cuda", None), ("cpu", "cpu", None)],
+)
+def test_pamicas_device_is_its_kind_in_the_record_and_its_index_in_the_runner_facts(
+    fresh_tally, stated, public, private
+):
+    """pAMICA states the torch device it ran on, ``cuda:1`` on a GPU: the record and ``_ica.json``
+    state its kind, and the GPU's index is a runner fact, at the same path in the runner facts."""
+    settings = Settings.from_options(RECIPE.option_values({"ica_max_iter": 5}))
+    with determinism.pinned_threads(), command.quiet():
+        fit = pipeline.process(cut_loaded(), settings, device.resolve("cpu"))
+    fit = dataclasses.replace(fit, fit={**fit.fit, "device": stated})
+    block, runner = outputs.facts_and_runner(fit, "archive")
+    assert block["pamica"]["device"] == public
+    assert runner["extensions"]["nemar"]["ica"]["pamica"].get("device") == private
+    assert device.device_kind("cuda:12") == ("cuda", "cuda:12")
+    assert device.device_kind("mps") == ("mps", None)  # not a device this rule names: as it is
 
 
 def test_the_refit_on_the_cpu_passes_every_setting_the_fit_on_the_gpu_passed():
@@ -469,13 +492,22 @@ def test_a_runners_cpu_decision_is_stated_in_every_record_and_the_stamp_is_the_c
             block["device_reason"],
             block["fallback"],
         ) == ("auto", "cpu", "gpu_reserved", True)
-        assert block["gpu_memory_cap_mb"] is None  # no cap applies on the CPU
-        assert block["gpu_name"] is None
         assert block["bit_reproducible"] is True
-    # the width facts are the record's alone: _ica.json is the same bytes at every width
-    assert record["extensions"]["nemar"]["ica"]["gpu_allocator_limit_mb"] is None
-    assert record["extensions"]["nemar"]["ica"]["parallel_width"] == 1
-    assert not {"gpu_allocator_limit_mb", "parallel_width"} & set(ica_file)
+        # the GPU's name, the cap, the limit and the width are runner facts, in neither
+        assert not {
+            "gpu_memory_cap_mb",
+            "gpu_allocator_limit_mb",
+            "gpu_name",
+            "parallel_width",
+            "threads",
+        } & set(block)
+    runner = json.loads((reserved / "desc-nemarica_runner.json").read_text(encoding="utf-8"))
+    (stated,) = runner["recordings"].values()
+    stated = stated["extensions"]["nemar"]["ica"]
+    assert stated["gpu_memory_cap_mb"] is None  # no cap applies on the CPU
+    assert stated["gpu_name"] is None
+    assert stated["gpu_allocator_limit_mb"] is None
+    assert stated["parallel_width"] == 1
     (row,) = table_of(reserved)
     assert (row["status"], row["device"], row["device_reason"], row["fallback"]) == (
         "succeeded",

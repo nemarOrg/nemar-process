@@ -23,7 +23,7 @@ from nemar_process.common.determinism import SEEDS
 from nemar_process.common.params import signature_defaults
 
 RECIPE_ID = "nemar-floor"
-RECIPE_VERSION = "1.0.0-b5"
+RECIPE_VERSION = "1.0.0-b6"
 
 # The order of the steps (docs/recipes.md). Flatline runs on the unfiltered copy, before the drift
 # filter: after it, a flat stretch is no longer constant to within 20 machine epsilons, and none
@@ -58,8 +58,15 @@ CHECKPOINTS = (
             "bad_windows",
         ),
     ),
-    ("quality", ("qc",)),
+    ("quality", ("qc", "signal")),
 )
+
+# Steps of the record on the Zarr input only, after STEP_ORDER's: ``signal`` writes the recording's
+# cleaned EEG (``common/signal.py``, nemar-cli ADR 0176), from 1.0.0-b6 on. They are in CHECKPOINTS,
+# at `quality`, and not in STEP_ORDER, which the floor on a dataset directory and nemar-ica share and
+# which write no signal; ``zarr_recipe.dataset_steps`` is STEP_ORDER's steps and then these. A literal,
+# like STEP_ORDER: nemar-cli's registry declares the same ids (``RECIPE_ZARR_STEPS``).
+ZARR_STEPS = ("signal",)
 
 # Step ids that are not steps of the record but name where a recording can end: a measurement or a check
 # made early, under its own id so a recording it refuses is counted where it stopped (ADR 0134). They are

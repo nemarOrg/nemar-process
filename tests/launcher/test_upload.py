@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import re
+from pathlib import Path
 
 import pytest
-from callbacks import PRESIGN_SIGNATURE
+from callbacks import CHECKSUM_HEADER, PRESIGN_SIGNATURE, checksum_value
 from harness import JOB_ID, TOKEN, wire_encode
 from jsonschema import Draft202012Validator
-from nemar_launch import net, upload
+from nemar_launch import __version__, net, upload
 from nemar_launch import spec as spec_mod
 
 WRITE = (
@@ -343,3 +345,208 @@ def test_an_outputs_answer_over_its_bound_fails_the_upload_as_too_large(rig):
     assert (
         len(requests_to(rig, "/outputs")) == 2
     )  # not retried: the outputs request, then the launcher's own
+
+
+# ---- the launcher's version and the headers an address signs (card NP3) -------------------------
+
+
+def checksum_puts(rig):
+    """Each PUT's key with the checksum header it carried (None for none), in the order sent."""
+    return [
+        (key, sent.get(CHECKSUM_HEADER))
+        for key, each in rig.callbacks.put_headers.items()
+        for sent in each
+    ]
+
+
+def test_every_outputs_request_states_the_launchers_own_version(rig):
+    rig.callbacks.outputs_refusal = (
+        413,
+        "results_too_large",
+    )  # the full request, then the launcher's
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 16
+    bodies = rig.callbacks.outputs_requests
+    assert len(bodies) == 2
+    for body in bodies:
+        assert body["launcher_version"] == __version__
+        assert Draft202012Validator(spec_mod.schema_def("outputs_request")).is_valid(body)
+
+
+def test_an_answer_that_names_the_checksum_makes_each_put_carry_it(rig):
+    rig.callbacks.checksum_from_version = __version__
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 0, launch.log
+    assert uploaded_outputs(rig) == {
+        "outputs/a/b/c.txt": b"hello",
+        "outputs/d.txt": b"world",
+        "outputs/empty": b"",
+    }
+    sent = dict(checksum_puts(rig))
+    for key, data in uploaded_outputs(rig).items():
+        assert sent[key] == checksum_value(hashlib.sha256(data).hexdigest())
+    for key in LAUNCHER_KEYS:  # their items named no header, so none is sent
+        assert sent[key] is None
+    assert rig.callbacks.events[-1] == "complete"
+
+
+def test_an_answer_that_names_no_header_sends_none(rig):
+    # The stand-in offers a checksum only from a version above this launcher's, as the Worker does
+    # until CHECKSUM_RUNNER_VERSION is set: the launcher never computes one it was not handed.
+    rig.callbacks.checksum_from_version = "999.0.0"
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 0, launch.log
+    puts = checksum_puts(rig)
+    assert len(puts) == 7
+    assert all(value is None for _key, value in puts)
+    assert len(uploaded_outputs(rig)) == 3
+
+
+def test_an_empty_headers_member_sends_none(rig):
+    rig.callbacks.headers_override["outputs/d.txt"] = {}
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 0, launch.log
+    assert rig.callbacks.put_headers["outputs/d.txt"][0].get(CHECKSUM_HEADER) is None
+
+
+def test_a_renewed_plan_carries_the_headers_of_its_own_answer(rig):
+    # The first answer signs one value for d.txt and its address expires (403); the renewed answer
+    # signs another. Each address accepts only what it signed, so the PUT after the 403 must carry
+    # the second answer's value: a launcher that kept the first answer's headers is refused again.
+    stale = checksum_value(hashlib.sha256(b"stale").hexdigest())
+    fresh = checksum_value(hashlib.sha256(b"world").hexdigest())
+    rig.callbacks.checksum_from_version = __version__
+    rig.callbacks.checksum_override_first["outputs/d.txt"] = hashlib.sha256(b"stale").hexdigest()
+    rig.callbacks.put_statuses["outputs/d.txt"] = [403]
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 0, launch.log
+    assert len(requests_to(rig, "/outputs")) == 2
+    sent = [each.get(CHECKSUM_HEADER) for each in rig.callbacks.put_headers["outputs/d.txt"]]
+    assert sent == [stale, fresh]
+    assert rig.callbacks.objects["outputs/d.txt"] == b"world"
+    assert rig.callbacks.events[-1] == "complete"
+
+
+def test_a_body_the_signed_checksum_refuses_is_a_failed_file_and_the_upload_fails(rig):
+    # The address signs a digest the body does not have: the store enforcing the header answers
+    # 400 BadDigest, which fails the file (a 4xx is not retried), so the upload fails as for any
+    # failed file, the launcher's own files are still sent and `complete` is never called.
+    rig.callbacks.checksum_from_version = __version__
+    rig.callbacks.checksum_override["outputs/d.txt"] = hashlib.sha256(b"other").hexdigest()
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 16
+    assert launch.result["failure_code"] == "result_upload_failed"
+    assert launch.result["detail"] == "upload_failed"
+    assert rig.callbacks.events.count("put-400:outputs/d.txt") == 1
+    assert "outputs/d.txt" not in rig.callbacks.objects
+    assert rig.callbacks.put_headers["outputs/d.txt"][0][CHECKSUM_HEADER] == checksum_value(
+        hashlib.sha256(b"other").hexdigest()
+    )
+    assert "complete" not in rig.callbacks.events
+    assert sorted(k for k in rig.callbacks.objects if k.startswith("launcher/")) == LAUNCHER_KEYS
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {CHECKSUM_HEADER: "abc\r\nX-Injected: 1"},  # would split the request
+        {CHECKSUM_HEADER: ""},
+        {CHECKSUM_HEADER: " padded"},
+        {"x amz": "value"},  # not a header name
+        {"Content-Length": "1"},  # would replace the launcher's own
+        {"content-type": "text/plain"},
+        {"Host": "elsewhere.example"},
+        # hop-by-hop and framing headers would change how the request is carried
+        {"Transfer-Encoding": "chunked"},
+        {"Connection": "close"},
+        {"Keep-Alive": "timeout=5"},
+        {"TE": "trailers"},
+        {"Trailer": "x-amz-checksum-sha256"},
+        {"Upgrade": "h2c"},
+        {"Expect": "100-continue"},
+        {"Proxy-Authorization": "Basic eA=="},
+        {"proxy-connection": "keep-alive"},
+        {CHECKSUM_HEADER: "a", CHECKSUM_HEADER.upper(): "b"},  # the same header twice
+    ],
+)
+def test_a_header_the_launcher_cannot_send_as_named_fails_the_answer(rig, headers):
+    rig.callbacks.headers_override["outputs/d.txt"] = headers
+    launch = rig.launch(rig.script_spec(WRITE))
+    assert launch.exit == 16
+    assert launch.result["failure_code"] == "result_upload_failed"
+    assert launch.result["detail"] == "bad_response"
+    assert uploaded_outputs(rig) == {}
+    assert not any(k.startswith("outputs/") for k in rig.callbacks.put_headers)
+    assert "complete" not in rig.callbacks.events
+
+
+def test_signed_headers_reads_an_item_as_named():
+    value = checksum_value("ab" * 32)
+    assert upload.signed_headers({"path": "outputs/x", "url": "u"}) == {}
+    assert upload.signed_headers({"headers": {}}) == {}
+    assert upload.signed_headers({"headers": {CHECKSUM_HEADER: value}}) == {CHECKSUM_HEADER: value}
+    assert upload.signed_headers({"headers": {CHECKSUM_HEADER: "a b"}}) == {CHECKSUM_HEADER: "a b"}
+    assert upload.signed_headers({"headers": {"User-Agent": "x"}}) is None
+    assert upload.signed_headers({"headers": {CHECKSUM_HEADER: "x" * 1025}}) is None
+    assert upload.signed_headers({"headers": {CHECKSUM_HEADER: "x" * 1024}}) is not None
+
+
+def test_the_launcher_states_at_least_the_version_the_docs_name_as_the_checksum_floor():
+    # nemar-cli's CHECKSUM_RUNNER_VERSION is compared with the launcher_version an outputs request
+    # states, which is nemar_launch.__version__. The docs name the first launcher that sends the
+    # header, the value the constant is set to; every later launcher states at least that.
+    docs = (Path(__file__).resolve().parents[2] / "docs" / "launcher.md").read_text(
+        encoding="utf-8"
+    )
+    floor = re.search(r"Launcher (\d+\.\d+\.\d+) is the first that states", docs)
+    assert floor is not None, "docs/launcher.md names no checksum floor"
+    stated = re.match(r"(\d+)\.(\d+)\.(\d+)", __version__)  # the numeric core; a suffix is ignored
+    assert stated is not None
+    core = tuple(int(part) for part in stated.groups())
+    assert core >= tuple(int(part) for part in floor.group(1).split("."))
+
+
+# ---- the stand-in refuses what S3 refuses (the oracle of the tests above) -----------------------
+
+
+def standin_plan(rig, sha256_hex):
+    """One outputs answer from the stand-in, offered a checksum, for one output ``f``."""
+    rig.callbacks.checksum_from_version = __version__
+    body = {
+        "launcher_version": __version__,
+        "outputs": [{"path": "f", "size": 5, "sha256": sha256_hex}],
+        "launcher": [{"name": n, "size": 0} for n in sorted(upload.LAUNCHER_FILES)],
+    }
+    _status, answer = net.post_json(outputs_url(rig), body, TOKEN)
+    (item,) = [u for u in answer["uploads"] if u["path"] == "outputs/f"]
+    return item
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["unsigned x-amz header", "signed header missing", "signed header changed", "unknown address"],
+)
+def test_the_standin_refuses_a_put_whose_headers_its_address_did_not_sign(rig, case):
+    item = standin_plan(rig, hashlib.sha256(b"hello").hexdigest())
+    url, headers = item["url"], dict(item["headers"])
+    if case == "unsigned x-amz header":
+        headers["x-amz-meta-extra"] = "1"
+    elif case == "signed header missing":
+        headers = {}
+    elif case == "signed header changed":
+        headers[CHECKSUM_HEADER] = checksum_value("00" * 32)
+    else:
+        url = url.replace("nonce=1", "nonce=9")
+    with pytest.raises(net.HttpFailure) as info:
+        net.put_bytes(url, b"hello", headers)
+    assert info.value.status == 403
+    assert "outputs/f" not in rig.callbacks.objects
+    net.put_bytes(item["url"], b"hello", item["headers"])  # what the address signed is accepted
+    assert rig.callbacks.objects["outputs/f"] == b"hello"
+
+
+def test_the_standin_refuses_a_body_of_another_digest_with_bad_digest(rig):
+    item = standin_plan(rig, hashlib.sha256(b"hello").hexdigest())
+    with pytest.raises(net.HttpFailure) as info:
+        net.put_bytes(item["url"], b"HELLO", item["headers"])
+    assert (info.value.status, info.value.retryable) == (400, False)

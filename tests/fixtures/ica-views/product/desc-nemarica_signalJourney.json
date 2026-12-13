@@ -1,5 +1,5 @@
 {
-  "description": "nemar-ica 1.0.0-b5: dataset-level record of the decompositions (aggregates and per-recording summary table).",
+  "description": "nemar-ica 1.0.0-b6: dataset-level record of the decompositions (aggregates and per-recording summary table).",
   "extensions": {
     "nemar": {
       "counts": {
@@ -28,7 +28,7 @@
         {
           "location": "desc-nemarica_datagate.json",
           "role": "datagate.json",
-          "sha256": "9f4cd81f0389635b9e0971590c4ca21965d32b530faa82c582180d5b24e0379a",
+          "sha256": "8a01560404d77a39d13f3e686ae4ab344f84edbf6b1a2ce9003949bab9afccd5",
           "size": 407
         }
       ],
@@ -36,12 +36,8 @@
         "cpu": 1
       },
       "engine": {
-        "commonLayer": "1.0.0-b2",
+        "commonLayer": "1.0.0-b3",
         "environment": {
-          "MKL_NUM_THREADS": "1",
-          "NUMEXPR_NUM_THREADS": "1",
-          "OMP_NUM_THREADS": "1",
-          "OPENBLAS_NUM_THREADS": "1",
           "PYTHONHASHSEED": null
         },
         "ica_engine": "pamica-torch",
@@ -51,14 +47,6 @@
         "pamica": "0.4.0",
         "python": "3.12.16",
         "scipy": "1.18.1",
-        "threadpools": [
-          {
-            "api": "openmp",
-            "num_threads": 1,
-            "version": null
-          }
-        ],
-        "threads": 1,
         "torch": "2.12.1",
         "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
@@ -67,7 +55,7 @@
       "floor": {
         "recipe": {
           "id": "nemar-floor",
-          "version": "1.0.0-b5"
+          "version": "1.0.0-b6"
         },
         "source": "in_job"
       },
@@ -77,15 +65,12 @@
         "engine": "pamica-torch",
         "max_iter": 5,
         "parallel": {
-          "allocator_limit_mb": null,
           "context_mib": 494,
           "k": 5,
           "r_bound": null,
           "r_mib": null,
-          "requested": "auto",
-          "width": 1
-        },
-        "threads": 1
+          "requested": "auto"
+        }
       },
       "ignored_datatypes": {},
       "image": {
@@ -93,18 +78,18 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:9031959fdddae1d0bddebad1f1fec33406e98320fddc4993ccc6531fa866a9f2": 1
+        "sha256:5e56374dafd12c2b2997277da8f530b4f15608fd4012237d8090988ce41df3ad": 1
       },
       "plan_hashes_truncated": 0,
       "process": {
         "build": "source",
         "commit": null,
-        "version": "0.1.10-dev4"
+        "version": "0.1.11-dev8"
       },
       "profile": "dataset",
       "recipe": {
         "id": "nemar-ica",
-        "version": "1.0.0-b5"
+        "version": "1.0.0-b6"
       },
       "recordings": [
         [
@@ -118,7 +103,7 @@
           21,
           282.0,
           200.0,
-          "sha256:9031959fdddae1d0bddebad1f1fec33406e98320fddc4993ccc6531fa866a9f2",
+          "sha256:5e56374dafd12c2b2997277da8f530b4f15608fd4012237d8090988ce41df3ad",
           "pamica-torch",
           20,
           56400,
@@ -137,7 +122,7 @@
           55.0,
           0.023719,
           null,
-          "4e43b1688f89fc8509f35537899e294f536c9b9657e845034e558b8c72476c65"
+          "55f28b89cd815db9ffe6a38b01ae31b9a176113a4ebd3e2b48f8e48fbb8244ae"
         ]
       ],
       "recordings_table": {
@@ -176,20 +161,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "8f73b16e74ecd83b7d96f6b14bb12bb0917aac11866b5e307e78d90548424d25",
+        "sha256": "0de9664d776d9863ab35608c6c955f0a36dadefbed8c86d7727e483e2999d8a5",
         "size": 719
       },
       "report": {
         "discovered_count": 1,
-        "engine_version": "nemar-ica@1.0.0-b5/eegprep==0.5.0+4e98308309cce706970d890834a763eadae7dca1/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "engine_version": "nemar-ica@1.0.0-b6/eegprep==0.5.0+4e98308309cce706970d890834a763eadae7dca1/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-07T16:50:29Z",
+        "finished_utc": "2026-12-13T08:03:37Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-07T16:50:25Z",
+        "started_utc": "2026-12-13T08:03:31Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -200,10 +185,10 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-07T16:50:29Z",
+    "executionDate": "2026-12-13T08:03:37Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
-    "version": "1.0.0-b5"
+    "version": "1.0.0-b6"
   },
   "processingSteps": [
     {
@@ -701,7 +686,7 @@
       "software": {
         "functionCall": "nemar_process.qc.floor_metrics",
         "name": "nemar_process",
-        "version": "1.0.0-b2"
+        "version": "1.0.0-b3"
       },
       "stepId": "qc"
     },

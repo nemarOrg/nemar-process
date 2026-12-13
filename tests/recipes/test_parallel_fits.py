@@ -380,12 +380,12 @@ def runs(tmp_path_factory):
 
 
 # The run facts the two widths' products differ by (design 8), besides the clock: the dataset record's
-# width plan and each recording's width, which only the records state; and the record digests of the
-# dataQuality document, which names each record by the SHA-256 of its bytes. The record's content
-# digest leaves the width facts out (records.WIDTH_FACTS), so the table, and every other file, is
-# the same bytes.
+# width plan (what was asked, and the bound read from the headers), the record digests of the
+# dataQuality document, which names each record by the SHA-256 of its bytes, and in the job's runner
+# file the width the job started at and each recording's (``parallel``, ``parallel_width``) and the
+# run's id. No record states a width (a runner fact), so every other file is the same bytes.
 CLOCK = ("executionDate", "executionDateTime", "started_utc", "finished_utc")
-RUN_FACTS = ("parallel", "parallel_width", "record_sha256")
+RUN_FACTS = ("parallel", "parallel_width", "record_sha256", "run_id")
 
 
 def masked(value):
@@ -399,9 +399,16 @@ def masked(value):
     return value
 
 
+def started_width(product: Path) -> int:
+    """The width a run started at, as its runner file states it (a runner fact, in no record)."""
+    (job,) = json.loads((product / "desc-nemarica_runner.json").read_text())["jobs"]
+    return job["extensions"]["nemar"]["ica_run"]["parallel"]["width"]
+
+
 def same_but_for_the_run_facts(wide: Path, one: Path) -> list[str]:
-    """Hold the two products to each other and return the files that differ: only records and the
-    dataQuality documents that name them, and those only in the clock and ``RUN_FACTS``."""
+    """Hold the two products to each other and return the files that differ: only records, the
+    dataQuality documents that name them and the runner file, and those only in the clock and
+    ``RUN_FACTS``."""
     files = sorted(p.relative_to(wide).as_posix() for p in wide.rglob("*") if p.is_file())
     assert files == sorted(p.relative_to(one).as_posix() for p in one.rglob("*") if p.is_file())
     differing = []
@@ -410,7 +417,9 @@ def same_but_for_the_run_facts(wide: Path, one: Path) -> list[str]:
         if a == b:
             continue
         differing.append(name)
-        assert name.endswith((LABEL + "_signalJourney.json", LABEL + "_dataquality.json")), name
+        assert name.endswith(
+            (LABEL + "_signalJourney.json", LABEL + "_dataquality.json", LABEL + "_runner.json")
+        ), name
         assert masked(json.loads(a)) == masked(json.loads(b)), name
     assert any(name.endswith("_recordings.tsv") for name in files)
     return differing
@@ -419,8 +428,10 @@ def same_but_for_the_run_facts(wide: Path, one: Path) -> list[str]:
 def test_width_three_and_width_one_write_the_same_product_but_for_the_run_facts(runs):
     wide, one = runs[3][0], runs[1][0]
     differing = same_but_for_the_run_facts(wide, one)
-    # the four records (three recordings' and the dataset's) and the dataset document that names them
-    assert len(differing) == 5, differing
+    # the four records (three recordings' and the dataset's, by their clock), the dataset document
+    # that names them and the runner file
+    assert len(differing) == 6, differing
+    assert "desc-nemarica_runner.json" in differing
     tables = [p / "desc-nemarica_recordings.tsv" for p in (wide, one)]
     assert tables[0].read_bytes() == tables[1].read_bytes()  # the table is the same bytes
     assert any(p.name.endswith("_ica.json") for p in wide.rglob("*_ica.json"))
@@ -429,9 +440,7 @@ def test_width_three_and_width_one_write_the_same_product_but_for_the_run_facts(
     ]
     assert nemar["ica_run"]["parallel"] == {
         "requested": 3,
-        "width": 3,
         "k": 5,
-        "allocator_limit_mb": None,
         "context_mib": 494,
         "r_bound": 7,
         "r_mib": parallel.r_mib(7, 21_000),
@@ -439,12 +448,17 @@ def test_width_three_and_width_one_write_the_same_product_but_for_the_run_facts(
     single = json.loads((one / "desc-nemarica_signalJourney.json").read_text())["extensions"][
         "nemar"
     ]
-    assert single["ica_run"]["parallel"]["width"] == 1
     assert nemar["devices"] == single["devices"] == {"cpu": 3}
     for product, width in ((wide, 3), (one, 1)):
+        # the widths are runner facts: the runner file states the job's and each recording's
+        assert started_width(product) == width
+        runner = json.loads((product / "desc-nemarica_runner.json").read_text())
+        assert len(runner["recordings"]) == 3  # each worker's recording, handed to the run
+        for facts in runner["recordings"].values():
+            assert facts["extensions"]["nemar"]["ica"]["parallel_width"] == width
         for path in product.glob("sub-*/eeg/*_desc-nemarica_signalJourney.json"):
             record = json.loads(path.read_text())["extensions"]["nemar"]
-            assert record["ica"]["parallel_width"] == width
+            assert "parallel_width" not in record["ica"]
 
 
 def test_the_table_is_in_discovery_order_when_the_first_recording_ends_last(runs):
@@ -603,7 +617,7 @@ class Pool:
             input="bids",
             dataset_dir=dataset(tmp_path / "data" / "xx000001"),
             identity=context.identity,
-            engine=determinism.engine_info(1, {}),
+            engine=determinism.engine_info({}),
             seeds=dict(context.seeds),
             options=options,
             out=tmp_path / "out",
@@ -737,8 +751,7 @@ def test_an_fx2_refusal_in_a_worker_is_the_refusal_at_width_one(tmp_path, fault,
         )
         assert done.returncode == 0, done.stderr[-3000:]  # one recording succeeded
         product = nemar_out / "product"
-        nemar = json.loads((product / "desc-nemarica_signalJourney.json").read_text())
-        assert nemar["extensions"]["nemar"]["ica_run"]["parallel"]["width"] == width
+        assert started_width(product) == width
         tables[width] = (product / "desc-nemarica_recordings.tsv").read_text(encoding="utf-8")
         stderr[width] = done.stderr
     lines = tables[2].splitlines()
@@ -850,7 +863,7 @@ def test_the_serving_copy_at_width_three_writes_the_product_of_width_one(zarr_ru
     assert [row["path"] for row in stores["stores_content"]] == sorted(STORES)
     assert nemar["counts"]["succeeded"] == 3
     assert nemar["counts"]["failed"] == 1
-    assert (nemar["ica_run"]["parallel"]["width"], single["ica_run"]["parallel"]["width"]) == (3, 1)
+    assert (started_width(wide), started_width(one)) == (3, 1)
     # the sizes came from the index: eight channels
     assert nemar["ica_run"]["parallel"]["r_bound"] == z.N_CHANNELS - 1
 

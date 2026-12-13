@@ -10,6 +10,9 @@
 # to the working tree, and a hook that changed a file fails the commit: stage the result and commit
 # again. ty needs the whole project, not single files, so it runs once per commit (only when a staged
 # file is Python) over the targets CI uses.
+# ty runs in an isolated environment of the default groups (`--isolated`), the one CI's `lint` job
+# syncs: a working environment that also holds the `runtime` group would let ty resolve the packages the
+# recipes import on purpose unresolved (pyproject.toml's ty overrides) and report what CI never sees.
 minimum_pre_commit_version: "4.0.0"
 repos:
   - repo: local
@@ -28,7 +31,7 @@ repos:
         require_serial: true
       - id: ty-check
         name: ty check
-        entry: uv run --frozen ty check
+        entry: uv run --frozen --isolated ty check
         language: system
         types_or: [python, pyi]
         pass_filenames: false
@@ -36,7 +39,7 @@ repos:
       # The launcher and the observer must stay on the Python 3.9 floor.
       - id: ty-check-floor
         name: ty check (python 3.9 floor)
-        entry: uv run --frozen ty check --python-version 3.9 launcher observer
+        entry: uv run --frozen --isolated ty check --python-version 3.9 launcher observer
         language: system
         types_or: [python, pyi]
         pass_filenames: false

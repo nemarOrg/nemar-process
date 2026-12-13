@@ -131,6 +131,24 @@ def test_the_zarr_reader_is_pinned_to_a_full_commit_and_zarr_to_its_exact_versio
     # the reader is a separate distribution of the same repository: eegprep's own commit is the engine's
 
 
+# What wfdb brings, which biosigIO 1.2.14 declares as a core dependency and the floor's signal writer never
+# imports: excluded from the resolution (`[tool.uv] exclude-dependencies`) until card BIO1.
+WFDB_TREE = {"wfdb", "physionet", "boto3", "botocore", "s3transfer", "aiohttp", "soundfile"}
+
+
+def test_biosigio_is_the_serving_converters_version_with_its_zarr_extra_and_no_wfdb():
+    requirements = {str(canonicalize_name(r.name)): r for r in runtime_requirements()}
+    assert str(requirements["biosigio"].specifier) == "==1.2.14"
+    assert requirements["biosigio"].extras == {"zarr"}
+    assert load_pyproject()["tool"]["uv"]["exclude-dependencies"] == ["wfdb"]
+    locked = {package["name"] for package in load_lock()["package"]}
+    assert "biosigio" in locked
+    assert not WFDB_TREE & locked, WFDB_TREE & locked
+    dateutil = next(p for p in load_lock()["package"] if p["name"] == "python-dateutil")
+    # botocore's cap would hold it under 3: the exclusion keeps the version the lock held before biosigIO
+    assert dateutil["version"].split(".")[0] != "2"
+
+
 def test_the_signaljourney_group_is_the_pypi_release_and_nothing_else():
     assert load_pyproject()["dependency-groups"]["signaljourney"] == ["signalJourney==0.2.0"]
 

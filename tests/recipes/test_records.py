@@ -211,8 +211,8 @@ def test_the_record_names_the_pipeline_and_the_run(record, nemar):
     assert nemar["skipped_steps"] == []
     engine = nemar["engine"]
     assert engine["package"] == "eegprep"
-    assert engine["threads"] == 1
-    assert "threadpools" in engine
+    # the thread pin and the pools are runner facts: the job's runner file states them, no record
+    assert not {"threads", "threadpools"} & set(engine)
     assert engine["commonLayer"] == PINNED_COMMON_VERSION
 
 

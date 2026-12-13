@@ -88,6 +88,8 @@ class Api:
         self._exchange_lock = threading.Lock()  # one exchange at a time, however many jobs ask
         self._token: str | None = None
         self._expires = 0.0
+        # until when (monotonic) a claim leaves out `free_disk_bytes`, after a Worker refused it
+        self._disk_off_until = float("-inf")
 
     # ---- transport ------------------------------------------------------------------------------
 
@@ -225,16 +227,42 @@ class Api:
             raise ApiError("bad_response") from error
 
     def claim(
-        self, free_slots: int, runtimes: list[str], arch: str
+        self,
+        free_slots: int,
+        runtimes: list[str],
+        arch: str,
+        free_disk_bytes: int | None = None,
     ) -> tuple[list[contract.ClaimedJob], str]:
-        body = {
+        """Claim up to ``free_slots`` jobs. ``free_disk_bytes``, the runner's disk for products
+        (`Agent.disk_capacity`), is sent unless a Worker refused it within the last
+        `free_disk_off_seconds`: a claim that carried it and is answered 400 `invalid_body` (a Worker
+        older than the field, after a rollback) is sent once more without it; only when that retry is
+        answered is it logged `claim_free_disk_refused` and the field left out for that long (in
+        memory: a restart sends it once more). A retry that fails is raised and changes nothing, and
+        any other refusal, and a refusal of the claim without it, is raised as before."""
+        body: dict[str, Any] = {
             "protocol": contract.PROTOCOL,
             "free_slots": free_slots,
             "runtimes": runtimes,
             "arch": arch,
             "runner_version": self.version,
         }
-        answer = self._authed("/compute/runners/claim", body, _CLAIM_MAX_BYTES)
+        sends_disk = free_disk_bytes is not None and time.monotonic() >= self._disk_off_until
+        if sends_disk:
+            body["free_disk_bytes"] = free_disk_bytes
+        try:
+            answer = self._authed("/compute/runners/claim", body, _CLAIM_MAX_BYTES)
+        except ApiError as error:
+            if not (sends_disk and error.status == 400 and error.word == "invalid_body"):
+                raise
+            del body["free_disk_bytes"]
+            answer = self._authed("/compute/runners/claim", body, _CLAIM_MAX_BYTES)
+            # The Worker took the claim without the field, so it is the field it refused.
+            seconds = self._tuning.free_disk_off_seconds
+            self._disk_off_until = time.monotonic() + seconds
+            self._log.warn(
+                "claim_free_disk_refused", retry="without_free_disk", off_seconds=int(seconds)
+            )
         claimed_at = time.time()
         try:
             return contract.read_claim_response(answer, free_slots, claimed_at)
