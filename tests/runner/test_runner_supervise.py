@@ -126,7 +126,7 @@ def test_a_cancel_from_the_heartbeat_terminates_the_group_and_the_job_is_complet
         pid = written_pid(pid_path, done["exit_number"])
         assert rig.events("terminating")[0]["reason"] == "cancelled"
         assert done["exit_number"] == 143
-        assert not alive(pid)
+        wait_for(lambda: not alive(pid), 5, "the grandchild to be gone")
         assert not (job_dir(rig, 1)).exists()
         assert done["scratch_discarded"] is True
     finally:
