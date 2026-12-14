@@ -746,7 +746,7 @@ RELEASED_B5_PLAN_HASH = "sha256:1626deae4b81381531871f67edb9a76a77245e17968cdfe6
 # The released file is platform-bound (its README): the replay holds the drift kernel's SHA-256 and the
 # Zapline-plus factors byte for byte, and released code run on macOS (arm64) writes different ones, so
 # the released case replays only on Linux x86-64, where production runs the recipes. In CI
-# ``NEMAR_REQUIRE_RELEASED_REPLAY=1`` (the recipes job) turns that skip into a failure.
+# ``NEMAR_REQUIRE_RELEASED_REPLAY=1`` (the recipe-shards job) turns that skip into a failure.
 # Released code made it under eegprep 172b4d48 (sccn/eegprep#1061's merge); this run's eegprep is #1139's, which
 # ``floor_source.FLOOR_ENGINE_EQUIVALENTS`` declares equivalent, and the released case is that entry's proof.
 RELEASED_REPLAY_PLATFORM = sys.platform == "linux" and platform.machine() in ("x86_64", "AMD64")

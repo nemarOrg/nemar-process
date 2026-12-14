@@ -150,7 +150,7 @@ Abbreviations used here: European Data Format (EDF), BioSemi Data Format (BDF), 
   Whether an unpinned run would give different answers was not measured; the recipe pins the count, and a run with the thread variables set to 4 in its environment wrote the same files.
 - **The launch end to end in the SIF.**
   There is no container runtime on the development machine.
-  The test ran with the stand-in runtime locally and in CI (`ci.yml`, job `recipes`).
+  The test ran with the stand-in runtime locally and in CI (`ci.yml`, job `recipes-e2e`).
   Its container half runs in the image workflow's pull-request job, and this document does not say that job passed.
   Comparing the container's state files with a direct run on the same host is the first time equality between the container and the host is asserted.
 - **Units.**

@@ -705,7 +705,7 @@ Nothing else in any file varies.
   It is not the hash of the file's bytes, because the file holds the clock and a byte hash would make the table differ between runs; the launcher's manifest holds each file's own SHA-256.
 
 Equality across hosts is claimed only as far as it was observed.
-The fixture's decisions (masks, channel statuses, segment rows, applied filters, the plan hash) were generated on macOS arm64 and reproduced by continuous integration on a hosted Linux x86-64 runner (`tests/recipes/test_golden_decisions.py`, in the `recipes` job).
+The fixture's decisions (masks, channel statuses, segment rows, applied filters, the plan hash) were generated on macOS arm64 and reproduced by continuous integration on a hosted Linux x86-64 runner (`tests/recipes/test_golden_decisions.py`, in the recipe shard matrix).
 Since Zapline-plus (1.0.0-b3) the line-noise step's eigendecompositions sit before RANSAC and the windows, so that reproduction is a fresh observation each time the job runs, and a difference there is a finding to record (O6), not a reason to loosen the comparison.
 Floats were not compared across hosts, and no other architecture was run.
 
