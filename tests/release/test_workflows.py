@@ -1357,8 +1357,14 @@ def test_recipes_checks_both_results_before_combining_coverage():
         'test "${{ needs.recipe-shards.result }}" = success\n'
         'test "${{ needs.recipes-e2e.result }}" = success\n'
     )
+    download = next(
+        s for s in job["steps"] if s.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert download["with"] == {"pattern": "coverage-recipes-*", "merge-multiple": True}
     report = step_named("ci.yml", "recipes", "Coverage of the recipes, the four shards combined")
+    assert job["steps"].index(download) < job["steps"].index(report)
     assert report["run"].splitlines() == [
+        """test "$(find . -maxdepth 1 -type f -name '.coverage.recipes-*' | wc -l)" -eq 4""",
         "uv run --frozen coverage combine",
         "uv run --frozen coverage report --fail-under=85",
     ]
@@ -1379,6 +1385,17 @@ def test_recipe_shards_split_one_suite_into_four_groups():
         "--group ${{ matrix.group }} --splitting-algorithm least_duration "
         "--durations-path tests/recipes/durations.json"
     )
+    upload = next(
+        s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert job["steps"].index(shard) < job["steps"].index(upload)
+    assert upload["with"] == {
+        "name": "coverage-recipes-${{ matrix.group }}",
+        "path": ".coverage.recipes-${{ matrix.group }}",
+        "include-hidden-files": True,
+        "if-no-files-found": "error",
+        "retention-days": 1,
+    }
 
 
 def test_recipe_shard_durations_map_node_ids_to_seconds():

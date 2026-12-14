@@ -36,6 +36,15 @@ Bumping the launcher's version from here would change the zip and break its reco
 | A push to any branch, or any pull request | `lint.yml` | `lint`, one job: ruff, ruff format, ty, ty on the Python 3.9 floor, and then actionlint over every workflow. A push gives a feature branch its checks before it has a pull request. A pull request, from this repository or from a fork and into any branch, runs it again, so a fork's pull request has it without a maintainer pushing its head commit anywhere; a pull request from this repository shows the check from two real runs, the push run of its head commit and its own, about 20 seconds each. A fork's run gets the read-only token GitHub gives a fork's pull request, and no secrets, which is all this job needs. Whether a fork's workflow run waits for a maintainer's approval is a repository setting (Actions settings), not a workflow matter. The workflow has no job `if`, because a skipped run of a required name counts as passing; the two actionlint steps have `if: ${{ !cancelled() }}`, so a failed ruff or ty step does not hide a workflow error. The tool pins of `lint.yml` are those of `ci.yml`, and a test compares them. |
 | A pull request that touches a pin or a copied contract, a push to `dev`, or a manual dispatch | `nemar-cli-drift.yml` | Three advisory jobs that say, without failing, when nemar-cli has moved past a pinned commit or a copied contract. No schedule: a scheduled run is the default branch's copy, which has none of this until a release. |
 
+Regenerate `tests/recipes/durations.json` from the repository root with coverage enabled:
+
+```bash
+uv run --frozen --group runtime --extra cpu pytest tests/recipes --cov=recipes --cov-report= --store-durations --durations-path tests/recipes/durations.json
+```
+
+Sharding assigns tests missing from the file the mean recorded duration and ignores node IDs for removed tests.
+The workflow deliberately has no refresh job.
+
 The strip commit is deliberately pushed without a message marker that tells GitHub to skip workflows.
 GitHub applies such a marker to every event of the commit, so it would also swallow the tag push that starts `sync-dev.yml`.
 The job-level author check is what stops the bot's push from starting `auto-tag.yml` again.
@@ -108,6 +117,7 @@ So the protection below is load-bearing, not tidiness: branch protection on `dev
   The three bot jobs declare `environment: release`; a repository secret would be readable by any workflow on any branch a writer pushes, and a pushed `v*` tag runs that tag's own copy of `sync-dev.yml`.
 - `main`: a pull request required, with the checks `lint` (from `lint.yml`), `static`, `launcher (python 3.9)`, `launcher (python 3.12)`, `recipes` (from `ci.yml`), `bump-validator` and `release-gate` required; **merge commits only** (no squash, no rebase); code owner review required.
 - `dev`: a pull request required, with the checks `lint` (from `lint.yml`), `static`, `launcher (python 3.9)`, `launcher (python 3.12)`, `recipes` (from `ci.yml`) and `bump-validator` required; the `release-bot` team may bypass for the bump commits. `docker backend (end to end)` runs but is not required; code owner review required.
+- The four checks `recipes shard 1` through `recipes shard 4` and the check `recipes end to end` run as optional checks on both branches. The required `recipes` check depends on all five succeeding.
 - A tag rule on `v*` that only the `release-bot` team may create, update or delete.
 - A tag rule on `nemar-runner-v*` that only the owners may create, update or delete (not set yet; an owner item on nemarOrg/nemar-process#9), and code owner review on `scripts/build_runner_bundle.py`, `deploy/runner/` and `runner/nemar_runner/install.py`: a workstation trusts a bundle that this workflow signed for such a tag, so who can push the tag and who can change what it builds are who can change what runs on a workstation.
   Whether releases are immutable, and the tag rulesets that go with them, are part of the owner items recorded on nemarOrg/nemar-process#9.

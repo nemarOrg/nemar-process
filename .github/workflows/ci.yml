@@ -465,5 +465,6 @@ jobs:
           merge-multiple: true
       - name: Coverage of the recipes, the four shards combined
         run: |
+          test "$(find . -maxdepth 1 -type f -name '.coverage.recipes-*' | wc -l)" -eq 4
           uv run --frozen coverage combine
           uv run --frozen coverage report --fail-under=85
