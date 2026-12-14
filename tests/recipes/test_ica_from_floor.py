@@ -44,10 +44,14 @@ from nemar_process.nemar_ica import floor_source, outputs, pipeline, steps
 from nemar_process.nemar_ica import recipe as ica_recipe
 from nemar_process.nemar_ica.options import Settings
 from recipe_support import DATASET, DATASET_ID, DATASET_VERSION, ROOT, SOURCE_COMMIT, make_context
-from test_nemar_ica import TINY, cut_fixture, run_context
+from test_nemar_ica import TINY, cut_fixture, dataset_record_of, record_of, run_context, table_of
 from views_support import make_host
 
 FLOOR_IMAGE = "sha256:" + "f" * 64
+RELEASED_B5_ENGINE = {
+    "package": "eegprep",
+    "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
+}
 TABLE = {"location": "desc-nemarfloor_recordings.tsv", "sha256": "0" * 64, "size": 0}
 LINEAGE = (
     "source",
@@ -209,7 +213,7 @@ def test_the_record_says_the_floor_was_replayed_from_the_stored_file(both, store
     path, found, floor_product, _ = stored_floor
     lineage = product.record["extensions"]["nemar"]["ica"]["floor"]
     document = found["recordings"][0]
-    assert tuple(lineage) == LINEAGE
+    assert tuple(lineage) == (*LINEAGE, "engine")
     assert lineage == {
         "source": "stored",
         "recipe": {"id": "nemar-floor", "version": floor_steps.RECIPE_VERSION},
@@ -218,6 +222,7 @@ def test_the_record_says_the_floor_was_replayed_from_the_stored_file(both, store
         "plan_hash": fit.floor_plan_hash,
         "input_digest": floor_source.input_digest(document["inputs"]),
         "image_digest": FLOOR_IMAGE,
+        "engine": found["engine"],
     }
     assert lineage["record_content_sha256"] == floor_product.row["record_content_sha256"]
     assert stored.sha256 == lineage["file_sha256"]
@@ -530,14 +535,29 @@ def test_a_recording_the_floor_read_otherwise_is_refused_input_mismatch(stored_f
     )
 
 
-def test_decisions_the_recording_contradicts_are_refused_replay_mismatch(stored_floor, tmp_path):
-    def one_more_bad_channel(found):
-        document = found["recordings"][0]
-        row = next(r for r in document["channels"] if r["status"] == "good")
-        row.update(status="bad", nemar_reason="ransac")
-        resigned(document)
+@pytest.mark.parametrize(
+    "equivalent_engine", [False, True], ids=["same-engine", "equivalent-engine"]
+)
+def test_decisions_the_recording_contradicts_are_refused_replay_mismatch(
+    stored_floor, tmp_path, equivalent_engine
+):
+    _, found, _, recording = stored_floor
+    found = copy.deepcopy(found)
+    if equivalent_engine:
+        found["engine"] = RELEASED_B5_ENGINE
+    document = found["recordings"][0]
+    row = next(r for r in document["channels"] if r["status"] == "good")
+    row.update(status="bad", nemar_reason="ransac")
+    resigned(document)
 
-    assert outcome(refusal(stored_floor, tmp_path, one_more_bad_channel)) == (
+    path = floor_file(found, tmp_path / "decisions.json")
+    stored = floor_source.admit(floor_source.read(str(path)), identity(), "bids")
+    context = run_context(**TINY)
+    with determinism.pinned_threads(), command.quiet(), pytest.raises(RecordingError) as caught:
+        outputs.produce(
+            recording, context, tmp_path / "out", cut_fixture(), profile="archive", stored=stored
+        )
+    assert outcome(caught.value) == (
         "failed",
         "floor_refused",
         "floor_decisions",
@@ -727,6 +747,8 @@ RELEASED_B5_PLAN_HASH = "sha256:1626deae4b81381531871f67edb9a76a77245e17968cdfe6
 # Zapline-plus factors byte for byte, and released code run on macOS (arm64) writes different ones, so
 # the released case replays only on Linux x86-64, where production runs the recipes. In CI
 # ``NEMAR_REQUIRE_RELEASED_REPLAY=1`` (the recipe-shards job) turns that skip into a failure.
+# Released code made it under eegprep 172b4d48 (sccn/eegprep#1061's merge); this run's eegprep is #1139's, which
+# ``floor_source.FLOOR_ENGINE_EQUIVALENTS`` declares equivalent, and the released case is that entry's proof.
 RELEASED_REPLAY_PLATFORM = sys.platform == "linux" and platform.machine() in ("x86_64", "AMD64")
 REQUIRE_RELEASED_REPLAY = os.environ.get("NEMAR_REQUIRE_RELEASED_REPLAY") == "1"
 NO_RELEASED_REPLAY_REASON = (
@@ -738,9 +760,10 @@ NO_RELEASED_REPLAY_REASON = (
 )
 
 
-def synthetic_b5_parent(root: Path) -> tuple[Path, str | None, str]:
+def synthetic_b5_parent(root: Path) -> tuple[Path, str | None, str, dict]:
     """The floor's product made by this code under the b5 label (as ``stored_b5_floor``, on the whole
-    recording), its decisions file, the source commit it names and its recording's plan hash."""
+    recording), its decisions file, the source commit it names, its recording's plan hash and its engine
+    (this run's)."""
     (recording,) = io.discover(DATASET)
     context = make_context()
     b5 = dataclasses.replace(floor_outputs.INFO, version="1.0.0-b5")
@@ -763,16 +786,17 @@ def synthetic_b5_parent(root: Path) -> tuple[Path, str | None, str]:
         image_digest=FLOOR_IMAGE,
     )
     path = floor_file(found, root / "desc-nemarfloor_decisions.json")
-    return path, SOURCE_COMMIT, found["recordings"][0]["plan_hash"]
+    return path, SOURCE_COMMIT, found["recordings"][0]["plan_hash"], found["engine"]
 
 
-def released_b5_parent(root: Path) -> tuple[Path, str | None, str]:
+def released_b5_parent(root: Path) -> tuple[Path, str | None, str, dict]:
     """The released b5 decisions file as it is (it names no source commit: its run was given none)."""
     found = json.loads(RELEASED_B5_DECISIONS.read_text(encoding="utf-8"))
     return (
         RELEASED_B5_DECISIONS,
         found["dataset"]["source_commit"],
         found["recordings"][0]["plan_hash"],
+        found["engine"],
     )
 
 
@@ -781,14 +805,14 @@ def b5_parent_run(request, tmp_path_factory):
     """nemar-ica 1.0.0-b6, the command, on the whole fixture recording, given a floor stored at 1.0.0-b5: one
     made here by this code under the b5 label, and the one released code wrote (``RELEASED_B5_DECISIONS``), so
     a change of the decisions format cannot pass on a synthetic parent alone. (the product, the parent's plan
-    hash)."""
+    hash, the parent's engine, the case)."""
     if request.param == "released" and not RELEASED_REPLAY_PLATFORM:
         if REQUIRE_RELEASED_REPLAY:
             pytest.fail("NEMAR_REQUIRE_RELEASED_REPLAY=1 but " + NO_RELEASED_REPLAY_REASON)
         pytest.skip(NO_RELEASED_REPLAY_REASON)
     root = tmp_path_factory.mktemp("b5-parent-" + request.param)
     make = synthetic_b5_parent if request.param == "synthetic" else released_b5_parent
-    path, source_commit, plan_hash = make(root)
+    path, source_commit, plan_hash, engine = make(root)
     out = root / "product"
     arguments = [
         "run",
@@ -815,14 +839,39 @@ def b5_parent_run(request, tmp_path_factory):
     with redirect_stdout(StringIO()), redirect_stderr(err):
         code = command.main(arguments)
     assert code == 0, err.getvalue()[-2000:]
-    return out, plan_hash
+    return out, plan_hash, engine, request.param
 
 
 def test_both_b5_parents_have_the_released_b5_plan_hash(b5_parent_run):
     """The synthetic parent is the released b5's floor, not a look-alike: its recording's plan hash is the one
     the released b5 golden files pinned, and the released file's is the same."""
-    _, plan_hash = b5_parent_run
+    _, plan_hash, _, _ = b5_parent_run
     assert plan_hash == RELEASED_B5_PLAN_HASH
+
+
+def test_a_b5_floor_parent_replays_every_recording_and_both_engines_are_recorded(b5_parent_run):
+    """Every recording of the parent replays (none is ``floor_refused``, ``replay_mismatch`` included), and
+    the dataset and recording records state both engines. The released parent's is eegprep
+    172b4d48, declared equivalent to this run's, and the synthetic parent's is this run's own."""
+    product, _, parent_engine, case = b5_parent_run
+    rows = table_of(product)
+    assert rows
+    assert [(row["status"], row["code"]) for row in rows] == [("succeeded", files.MISSING)] * len(
+        rows
+    )
+    nemar = dataset_record_of(product)
+    run_engine = {"package": "eegprep", "version": versions.distribution_version("eegprep")}
+    assert {key: nemar["engine"][key] for key in run_engine} == run_engine
+    assert nemar["floor"]["engine"] == parent_engine
+    if case == "released":
+        assert parent_engine == RELEASED_B5_ENGINE
+    else:
+        assert parent_engine == run_engine
+    assert run_engine != RELEASED_B5_ENGINE
+    assert floor_source.engine_admitted(parent_engine, run_engine)
+    recording = record_of(product)
+    assert {key: recording["engine"][key] for key in run_engine} == run_engine
+    assert recording["ica"]["floor"]["engine"] == parent_engine
 
 
 def test_a_b6_run_on_a_b5_floor_parent_keeps_every_runner_fact_in_its_runner_file(b5_parent_run):
@@ -831,7 +880,7 @@ def test_a_b6_run_on_a_b5_floor_parent_keeps_every_runner_fact_in_its_runner_fil
     b5 parent's own records, which hold its thread facts, are not part of the product."""
     import test_runner_facts as facts
 
-    product, plan_hash = b5_parent_run
+    product, plan_hash, _, _ = b5_parent_run
     files = facts.product_files(product)
     record = json.loads(
         next(

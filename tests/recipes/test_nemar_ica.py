@@ -427,8 +427,8 @@ def test_the_pamica_block_is_the_engines_own_record_key_for_key(tiny):
     block = block_of(product)
     etc = fit.eeg["etc"]["pamica"]
     # every key, under eegprep's name, but its thread count: a runner fact, which the runner facts
-    # state at the same path
-    engine_own = json.loads(json.dumps(etc))
+    # state at the same path; eegprep holds ll_history as a float64 array
+    engine_own = json.loads(json.dumps(etc, default=lambda value: np.asarray(value).tolist()))
     assert product.runner["extensions"]["nemar"]["ica"]["pamica"] == {
         "threads": engine_own.pop("threads")
     }

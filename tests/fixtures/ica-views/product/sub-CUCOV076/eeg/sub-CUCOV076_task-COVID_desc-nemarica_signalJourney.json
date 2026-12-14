@@ -20,7 +20,7 @@
         "python": "3.12.16",
         "scipy": "1.18.1",
         "torch": "2.12.1",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "floor_plan_hash": "sha256:1d157902f81ffabff86c47a34752d2faf44e5f9a3fb380707a856ec538108729",
       "ica": {
@@ -607,6 +607,13 @@
           "invsigmax": 100.0,
           "invsigmin": 1e-05,
           "iterations": 5,
+          "ll_history": [
+            -2.6465227328955403,
+            -2.586031086294052,
+            -2.5744104947976965,
+            -2.5708203665331437,
+            -2.5691952682645818
+          ],
           "lrate": 0.05,
           "max_iter": 5,
           "maxdecs": 3,
@@ -665,7 +672,7 @@
         "torch_cuda": null,
         "torch_version": "2.12.1",
         "versions": {
-          "eegprep": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
+          "eegprep": "0.5.0+4e98308309cce706970d890834a763eadae7dca1",
           "onnxruntime": "1.32.0",
           "pamica": "0.4.0",
           "torch": "2.12.1"
@@ -1166,8 +1173,8 @@
         {
           "location": "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_ica.json",
           "role": "ica.json",
-          "sha256": "81adc6f57dd53bf344356b81c62843bdcb282f4f0094bbe07a40bfc300f9a4b8",
-          "size": 10051
+          "sha256": "2d411abb6ac13a0f06d96ec69da3849a7df1fc19e1cf9297302e0f8e2afb00a5",
+          "size": 10211
         },
         {
           "columnLabels": [
@@ -1267,7 +1274,7 @@
       "process": {
         "build": "source",
         "commit": null,
-        "version": "0.1.11-dev5"
+        "version": "0.1.11-dev8"
       },
       "profile": "recording",
       "recipe": {
@@ -2034,7 +2041,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition: the quality floor, ASR with its state, the average reference, pAMICA's independent components and ICLabel (eegprep).",
-    "executionDate": "2026-12-11T10:54:20Z",
+    "executionDate": "2026-12-13T08:03:37Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b6"
@@ -2042,7 +2049,7 @@
   "processingSteps": [
     {
       "description": "Load recording",
-      "executionDateTime": "2026-12-11T10:54:16Z",
+      "executionDateTime": "2026-12-13T08:03:32Z",
       "inputSources": [
         {
           "entityLabels": {
@@ -2089,7 +2096,7 @@
         "functionCall": "eegprep.pop_load_frombids",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "load"
     },
@@ -2098,7 +2105,7 @@
         "load"
       ],
       "description": "Select the channels typed EEG",
-      "executionDateTime": "2026-12-11T10:54:16Z",
+      "executionDateTime": "2026-12-13T08:03:32Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after load",
@@ -2131,7 +2138,7 @@
         "functionCall": "eegprep.pop_select",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "signal_channels"
     },
@@ -2140,7 +2147,7 @@
         "signal_channels"
       ],
       "description": "Detect flat-line channels",
-      "executionDateTime": "2026-12-11T10:54:16Z",
+      "executionDateTime": "2026-12-13T08:03:32Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after signal_channels",
@@ -2174,7 +2181,7 @@
         "functionCall": "eegprep.clean_flatlines",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "flatline"
     },
@@ -2183,7 +2190,7 @@
         "flatline"
       ],
       "description": "Remove slow drifts",
-      "executionDateTime": "2026-12-11T10:54:16Z",
+      "executionDateTime": "2026-12-13T08:03:32Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after flatline",
@@ -2215,7 +2222,7 @@
         "functionCall": "eegprep.clean_drifts",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "drift"
     },
@@ -2224,7 +2231,7 @@
         "drift"
       ],
       "description": "Measure line noise",
-      "executionDateTime": "2026-12-11T10:54:16Z",
+      "executionDateTime": "2026-12-13T08:03:32Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after drift",
@@ -2294,7 +2301,7 @@
         "functionCall": "eegprep.functions.sigprocfunc.spectopo.compute_spectra",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "line_noise_measure"
     },
@@ -2303,7 +2310,7 @@
         "line_noise_measure"
       ],
       "description": "Remove line noise at the dataset's mains frequency with Zapline-plus, where a line stands there (spatial filters fitted per chunk, kept only in chunks with a detected peak)",
-      "executionDateTime": "2026-12-11T10:54:16Z",
+      "executionDateTime": "2026-12-13T08:03:33Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after line_noise_measure",
@@ -2462,7 +2469,7 @@
         "functionCall": "eegprep.zapline_plus",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "line_noise"
     },
@@ -2471,7 +2478,7 @@
         "line_noise"
       ],
       "description": "Detect bad channels",
-      "executionDateTime": "2026-12-11T10:54:17Z",
+      "executionDateTime": "2026-12-13T08:03:34Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after line_noise",
@@ -2529,7 +2536,7 @@
         "functionCall": "eegprep.clean_channels",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "bad_channels"
     },
@@ -2538,7 +2545,7 @@
         "bad_channels"
       ],
       "description": "Detect bad windows",
-      "executionDateTime": "2026-12-11T10:54:17Z",
+      "executionDateTime": "2026-12-13T08:03:34Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after bad_channels",
@@ -2622,7 +2629,7 @@
         "functionCall": "eegprep.clean_windows",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "bad_windows"
     },
@@ -2631,7 +2638,7 @@
         "bad_windows"
       ],
       "description": "Quality metrics",
-      "executionDateTime": "2026-12-11T10:54:17Z",
+      "executionDateTime": "2026-12-13T08:03:34Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after bad_windows",
@@ -2681,7 +2688,7 @@
         "qc"
       ],
       "description": "Repair bursts with artifact subspace reconstruction, keeping its calibration state, and measure the share of samples it repairs",
-      "executionDateTime": "2026-12-11T10:54:18Z",
+      "executionDateTime": "2026-12-13T08:03:35Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after qc",
@@ -2736,7 +2743,7 @@
         "functionCall": "eegprep.clean_asr",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "asr"
     },
@@ -2745,7 +2752,7 @@
         "asr"
       ],
       "description": "Re-reference to the average of the good channels",
-      "executionDateTime": "2026-12-11T10:54:18Z",
+      "executionDateTime": "2026-12-13T08:03:35Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after asr",
@@ -2772,7 +2779,7 @@
         "functionCall": "eegprep.pop_reref",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "reref"
     },
@@ -2781,7 +2788,7 @@
         "reref"
       ],
       "description": "Decompose the repaired, re-referenced data into independent components",
-      "executionDateTime": "2026-12-11T10:54:19Z",
+      "executionDateTime": "2026-12-13T08:03:36Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after reref",
@@ -2906,7 +2913,7 @@
         "functionCall": "eegprep.pop_runica",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "ica"
     },
@@ -2915,7 +2922,7 @@
         "ica"
       ],
       "description": "Classify the components with ICLabel",
-      "executionDateTime": "2026-12-11T10:54:19Z",
+      "executionDateTime": "2026-12-13T08:03:37Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after ica",
@@ -2973,7 +2980,7 @@
         "functionCall": "eegprep.pop_iclabel",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"
+        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
       },
       "stepId": "iclabel"
     },
@@ -2982,7 +2989,7 @@
         "iclabel"
       ],
       "description": "Quality plugin nemar-quality 0.2.0 (quality)",
-      "executionDateTime": "2026-12-11T10:54:20Z",
+      "executionDateTime": "2026-12-13T08:03:37Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after iclabel",
@@ -3048,7 +3055,7 @@
         "nemar-quality"
       ],
       "description": "Quality plugin nemar-spectrum 0.1.0 (quality)",
-      "executionDateTime": "2026-12-11T10:54:20Z",
+      "executionDateTime": "2026-12-13T08:03:37Z",
       "inputSources": [
         {
           "outputId": "EEG working copy after nemar-quality",
