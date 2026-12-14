@@ -10,3 +10,4 @@ This copy replays where production runs the recipes, on Linux, so the released c
 The plan hash is the same in both (`sha256:1626deae...455f`).
 
 `tests/recipes/test_ica_from_floor.py` replays it with `nemar-ica` `1.0.0-b6` (`--floor-decisions`), beside a parent made by this code under the b5 label, so a change of the decisions format cannot pass on a synthetic parent alone.
+This fixture was made with `eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7` and supplies the proof for its `FLOOR_ENGINE_EQUIVALENTS` entry under [A floor from a declared-equivalent eegprep engine is admitted; the per-recording replay stays the guard](../../../docs/decisions/0002-floor-from-an-equivalent-eegprep-engine.md), so remaking it under the new pin would remove that proof.

@@ -272,9 +272,9 @@ def lineage(
     image_digest: str | None,
 ) -> dict[str, Any]:
     """Where a recording's floor came from (``extensions.nemar.ica.floor``): ``source`` ``stored`` with
-    the stored file's SHA-256, the floor record's content digest, its plan hash, the digest of the
-    inputs it read and the image it ran in; or ``in_job``, the floor run here, with this run's plan
-    hash of the floor's part, inputs and image, and no file or record."""
+    the parent engine, the stored file's SHA-256, the floor record's content digest, its plan hash,
+    the digest of the inputs it read and the image it ran in; or ``in_job``, the floor run here,
+    with this run's plan hash of the floor's part, inputs and image, and no file or record."""
     recipe = {"id": steps.FLOOR_RECIPE_ID, "version": steps.FLOOR_VERSION}
     if stored is None or document is None:
         return {
@@ -295,6 +295,7 @@ def lineage(
         "plan_hash": document["plan_hash"],
         "input_digest": input_digest(document["inputs"]),
         "image_digest": found["image_digest"],
+        "engine": dict(found["engine"]),
     }
 
 

@@ -1177,8 +1177,9 @@ The record states where its floor came from, in `extensions.nemar.ica.floor` (no
 ```
 
 `plan_hash` is the floor's plan hash for the recording, the record's `floor_plan_hash` either way; `input_digest` is the SHA-256 of the canonical JSON of the inputs the floor read (the record's `inputs`), the same either way; `image_digest` is the image the stored floor ran in (its file's `image_digest`), or the run's own when the floor ran in the job.
+For `source: stored`, the recording's `floor` also includes the parent engine as `engine` with `package` and `version` from the decisions file.
 The dataset record adds `floor`: for a stored floor its `source`, `recipe`, the file's `file_sha256` and `file_size`, `dataset`, `engine`, `image_digest`, `input`, `recordings_table` and `n_recordings`; for a floor run in the job its `source` and `recipe`.
-A stored floor's `engine` is the floor's own, beside the run's in the record's `engine`, so a floor from a declared-equivalent engine reads as one.
+Both records state the stored floor's engine under `floor` and the run's under `extensions.nemar.engine`.
 
 ### The attested commit of the serving index
 

@@ -23,8 +23,8 @@ The owner was asked whether to re-make the floors, hold the pin, or tolerate the
    Every admitted recording is replayed under this run's engine from the floor's own decisions, as before, and any difference (a flat channel, the drift kernel's SHA-256, the Zapline-plus factors, the branch, a bad channel, the mask grid, a step, the plan hash or the line frequency) still ends that recording `failed` with `floor_refused` at `floor_decisions` and the detail `replay_mismatch`.
    The floor recipe, its plan hash and the replay do not change.
 3. **The record shows both engines.**
-   The dataset record already states the stored floor's engine in `extensions.nemar.floor.engine`, beside the run's in `extensions.nemar.engine`, so a reader sees that the parent came from an equivalent engine, not the same one.
-   No new field is written.
+   The dataset record states the stored floor's engine in `extensions.nemar.floor.engine`, and the recording record states it in `extensions.nemar.ica.floor.engine`.
+   Both records also carry the run's engine in `extensions.nemar.engine`, so a reader can identify a parent from a declared-equivalent engine.
 4. **The proof required for an entry.**
    An entry is added only with a floor that released code stored under the older engine, kept as a fixture, and replayed under the run's engine with no `replay_mismatch` by a test required in CI on Linux x86-64 (`NEMAR_REQUIRE_RELEASED_REPLAY=1` in the `recipes` job), which fails `floor_engine_differs` with the entry removed.
    The entry above is proven by `tests/fixtures/floor-b5-released` (made by image 0.1.10 under `172b4d48`) and the `released` cases of `tests/recipes/test_ica_from_floor.py`, and the unit rule by `tests/recipes/test_floor_engine_equivalence.py`.
