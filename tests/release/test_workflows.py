@@ -285,6 +285,10 @@ def test_a_push_to_dev_runs_the_image_test_on_the_self_hosted_runner_and_publish
     assert found is not None, document["jobs"]["test"]["runs-on"]
     assert evaluate(found["condition"], dev) is True
     assert evaluate(found["condition"], pull) is False
+    # an allowlist: an event other than a push or a dispatch keeps the hosted runner
+    for event in ("pull_request_target", "merge_group", "workflow_run", "schedule"):
+        assert evaluate(found["condition"], {"github.event_name": event}) is False, event
+    assert evaluate(found["condition"], {"github.event_name": "workflow_dispatch"}) is True
     # nothing that pushes, signs or releases: `publish` does not run, and `sign` and `release` need it
     assert not job_runs(document, "publish", dev)
     assert document["jobs"]["sign"]["needs"] == "publish"

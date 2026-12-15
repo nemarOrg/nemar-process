@@ -168,6 +168,7 @@ They moved there because the `cpu` leg's real pAMICA run took hours on a 4-core 
 `release` stays on `ubuntu-24.04`, and so does every job of the other workflows (`lint`, the recipe shards and the rest).
 
 The self-hosted runner runs these jobs for trusted refs only: a push to `dev`, a push of the `image-nemar-python-v*` tag, and a `workflow_dispatch` from `main`.
+The `runs-on` expression is an allowlist of the `push` and `workflow_dispatch` events: any other event runs on `ubuntu-24.04`, and `tests/images/test_workflow.py` fails if the workflow gains a trigger beyond `pull_request`, `push` and `workflow_dispatch`.
 A push to `dev` (for the same paths as a pull request) runs `test` only, at the full `nemar-ica` length, and publishes nothing: `publish` runs only for `main` or an image tag, and `sign` and `release` follow it.
 The release bot's `-devN` bump changes `pyproject.toml`, so every merge into `dev` runs `test` there once more; the workflow-level concurrency group keeps at most one run of `dev` waiting.
 Every pull request, from this repository or a fork, runs on GitHub-hosted runners.

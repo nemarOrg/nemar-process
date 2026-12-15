@@ -68,7 +68,9 @@ def test_every_action_is_pinned_to_a_commit_with_a_version_comment(path):
 
 def test_the_triggers_are_a_pull_request_a_push_to_dev_a_version_tag_and_a_manual_dispatch():
     on = triggers(workflow())
-    assert "pull_request" in on
+    # exactly these three: the self-hosted runner's allowlist is push and dispatch, so a new trigger
+    # (pull_request_target, merge_group, ...) must be a reviewed change of this test
+    assert set(on) == {"pull_request", "push", "workflow_dispatch"}
     assert on["push"]["tags"] == ["image-nemar-python-v*"]
     # dev is the only branch a push builds from (a push to main would publish), for the same paths
     assert on["push"]["branches"] == ["dev"]
@@ -1241,7 +1243,7 @@ def test_the_nemar_ica_module_reads_the_length_variable_the_workflow_sets():
 # ---- where the jobs run: the self-hosted runner for test, publish and sign, never for a pull request ---
 
 RUNS_ON = (
-    "${{ github.event_name != 'pull_request' && "
+    "${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && "
     'fromJSON(\'["self-hosted","nemar-process-gpu"]\') '
     "|| 'ubuntu-24.04' }}"
 )
@@ -1257,7 +1259,7 @@ def all_jobs():
 @pytest.mark.parametrize("job", ["test", "publish", "sign"])
 def test_the_image_jobs_run_on_the_self_hosted_runner_for_a_trusted_ref_only(job):
     document = workflow()["jobs"][job]
-    # every pull request, from this repository or a fork, keeps the hosted runner
+    # a push or a dispatch only; every pull request, from this repository or a fork, keeps the hosted runner
     assert document["runs-on"] == RUNS_ON
     # the runner queues its jobs without canceling one: no job-level group that could cancel a
     # pending release leg
