@@ -20,7 +20,16 @@ import docker_support
 import pytest
 import release_support
 from nemar_runner import install
-from release_support import BOT_EMAIL, WORKFLOWS, load, render, run_steps, triggers
+from release_support import (
+    BOT_EMAIL,
+    WORKFLOWS,
+    evaluate,
+    job_runs,
+    load,
+    render,
+    run_steps,
+    triggers,
+)
 from repo_paths import CI_WORKFLOW, IMAGE_WORKFLOW, ROOT
 from test_workflow_runs import World
 
@@ -254,9 +263,36 @@ def test_no_workflow_starts_on_every_tag(name):
 def test_the_image_workflows_tag_trigger_is_unchanged():
     on = triggers(load(IMAGE_WORKFLOW.name))
     assert on["push"]["tags"] == ["image-nemar-python-v*"]
-    assert "branches" not in on["push"]
+    assert on["push"]["branches"] == ["dev"]
     for tag in ("v1.2.3", "nemar-launch-v0.1.0"):
         assert not matches("image-nemar-python-v*", tag)
+
+
+# `runs-on` of the image legs: a condition, then the self-hosted label, else the hosted image.
+SELF_HOSTED_RUNS_ON = re.compile(
+    r"\$\{\{ (?P<condition>.+) && fromJSON\('\[\"self-hosted\",\"nemar-process-gpu\"\]'\) "
+    r"\|\| 'ubuntu-24\.04' \}\}"
+)
+
+
+def test_a_push_to_dev_runs_the_image_test_on_the_self_hosted_runner_and_publishes_nothing():
+    document = load(IMAGE_WORKFLOW.name)
+    dev = {"github.event_name": "push", "github.ref": "refs/heads/dev"}
+    pull = {"github.event_name": "pull_request", "github.ref": "refs/pull/7/merge"}
+    # `test` runs for a dev push, on the self-hosted label; a pull request keeps the hosted runner
+    assert job_runs(document, "test", dev)
+    found = SELF_HOSTED_RUNS_ON.fullmatch(document["jobs"]["test"]["runs-on"])
+    assert found is not None, document["jobs"]["test"]["runs-on"]
+    assert evaluate(found["condition"], dev) is True
+    assert evaluate(found["condition"], pull) is False
+    # nothing that pushes, signs or releases: `publish` does not run, and `sign` and `release` need it
+    assert not job_runs(document, "publish", dev)
+    assert document["jobs"]["sign"]["needs"] == "publish"
+    assert "publish" in document["jobs"]["release"]["needs"]
+    assert not job_runs(document, "release", dev)
+    # the image tag still reaches `publish`
+    tag = {"github.event_name": "push", "github.ref": "refs/tags/image-nemar-python-v1.2.3"}
+    assert job_runs(document, "publish", tag)
 
 
 def test_the_image_workflow_is_byte_identical_to_the_base_it_was_branched_from():
@@ -416,7 +452,13 @@ def test_the_image_workflow_cannot_be_called_by_another_workflow():
 def test_the_flavor_matrix_never_widens_who_can_publish_or_sign():
     workflow = load(IMAGE_WORKFLOW.name)
     # the trigger, the default permission, the three jobs' privileges and the release condition
-    assert triggers(workflow)["push"] == {"tags": ["image-nemar-python-v*"]}
+    # (a push to dev, for the pull request's paths, reaches `test` only: the test below)
+    on = triggers(workflow)
+    assert on["push"] == {
+        "branches": ["dev"],
+        "tags": ["image-nemar-python-v*"],
+        "paths": on["pull_request"]["paths"],
+    }
     assert workflow["permissions"] == {"contents": "read"}
     jobs = workflow["jobs"]
     assert jobs["publish"]["permissions"] == {"contents": "read", "packages": "write"}

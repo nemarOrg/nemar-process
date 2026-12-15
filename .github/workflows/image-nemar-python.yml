@@ -10,6 +10,7 @@ name: image-nemar-python
 #
 #   pull request              the `test` job only: build both flavors without pushing, smoke test.
 #                             No job that pushes, signs or releases runs on a pull request.
+#   push to dev               the `test` job only, for the same paths, on the self-hosted runner.
 #   tag image-nemar-python-v* the whole chain, but only for a commit that is reachable from main:
 #                             the first step of `publish` fails otherwise. The first publication
 #                             therefore happens from main, after this file has been merged.
@@ -21,7 +22,8 @@ name: image-nemar-python
 # reviewers can do, and they are the repository owner's (docs/images.md, "What is not verified").
 #
 # Where the jobs run. `test`, `publish` and `sign` run on the project's self-hosted GPU runner (label
-# `nemar-process-gpu`) for a trusted ref only: a push (the image tag) and a dispatch from main. Every
+# `nemar-process-gpu`) for a trusted ref only: a push (to dev, which runs `test` only, or of the image
+# tag) and a dispatch from main. Every
 # pull request, from this repository or a fork, runs them on `ubuntu-24.04` (the `runs-on`
 # expression): the repository is public, and a pull request's code would otherwise run on a
 # persistent host whose Docker daemon production shares. The runner sits at a lower priority than the
@@ -55,8 +57,29 @@ on:
       - ".python-version"
       - "pyproject.toml"
       - "uv.lock"
+  # A push to dev runs `test` only (`publish` needs main or an image tag) on the self-hosted runner,
+  # for the same paths as a pull request; GitHub evaluates no path filter for a tag push.
   push:
+    branches: [dev]
     tags: ["image-nemar-python-v*"]
+    paths:
+      - ".github/workflows/image-nemar-python.yml"
+      - "images/nemar-python/**"
+      - "recipes/**"
+      - "launcher/**"
+      - "tests/e2e/**"
+      - "tests/harness.py"
+      - "tests/standin/**"
+      - "tests/fixtures/eeg/**"
+      - "scripts/check_smoke_pins.py"
+      - "scripts/check_image_build.py"
+      - "scripts/check_tag_absent.py"
+      - "scripts/make_image_digests.py"
+      - "tests/fixtures/smoke/**"
+      - ".dockerignore"
+      - ".python-version"
+      - "pyproject.toml"
+      - "uv.lock"
   workflow_dispatch:
     inputs:
       version:

@@ -66,11 +66,13 @@ def test_every_action_is_pinned_to_a_commit_with_a_version_comment(path):
         assert SHA_PIN.match(line), "not pinned to a commit: " + line.strip()
 
 
-def test_the_triggers_are_a_pull_request_a_version_tag_and_a_manual_dispatch():
+def test_the_triggers_are_a_pull_request_a_push_to_dev_a_version_tag_and_a_manual_dispatch():
     on = triggers(workflow())
     assert "pull_request" in on
     assert on["push"]["tags"] == ["image-nemar-python-v*"]
-    assert "branches" not in on["push"]  # a push to a branch builds nothing here
+    # dev is the only branch a push builds from (a push to main would publish), for the same paths
+    assert on["push"]["branches"] == ["dev"]
+    assert on["push"]["paths"] == on["pull_request"]["paths"]
     assert on["workflow_dispatch"]["inputs"]["version"]["required"] is True
 
 
@@ -1510,6 +1512,7 @@ def test_the_docs_say_where_the_image_jobs_run():
         "the project's self-hosted GPU runner (label `nemar-process-gpu`)",
         "Every pull request, from this repository or a fork, runs on GitHub-hosted runners",
         "all outside collaborators",
+        "A push to `dev` (for the same paths as a pull request) runs `test` only",
         "--max-used-space 40GB",
     ):
         assert text in docs, text
