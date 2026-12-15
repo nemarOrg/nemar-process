@@ -20,6 +20,19 @@ name: image-nemar-python
 # ruleset on `image-nemar-python-v*`, branch protection on main, or an environment with required
 # reviewers can do, and they are the repository owner's (docs/images.md, "What is not verified").
 #
+# Where the jobs run. `test`, `publish` and `sign` run on the self-hosted runner labeled
+# `hallu-nemar-process`: the systemd user service `gh-runner-nemar-process.service` on Hallu, at nice
+# 10, below the production NEMAR runners on the same host (32 cores, an RTX 4090, Docker with the
+# `nvidia` runtime, Apptainer installed). The CPU leg's real pAMICA run took hours on a 4-core hosted
+# runner, and only there can the CUDA leg also run on a GPU. A pull request from a fork never runs on
+# it: the repository is public, and a fork's code would run on a persistent host that shares its
+# Docker daemon with production, so such a pull request keeps `ubuntu-24.04` (the `runs-on`
+# expression). One image job per flavor at a time runs there (a job-level concurrency group: the
+# runner takes one job at a time anyway, and a group per flavor keeps a second run's leg from
+# replacing a pending sibling leg of the first), and each job removes what it made at its end, never
+# with `docker system prune -a` (the production runners' images are on the same daemon). `release`
+# and every job of the other workflows stay on hosted runners (docs/images.md, "Where the jobs run").
+#
 # docs/images.md says how a consumer references and verifies what this publishes.
 
 on:
@@ -73,14 +86,20 @@ env:
 jobs:
   test:
     name: build and smoke test (${{ matrix.flavor }})
-    runs-on: ubuntu-24.04
+    # The self-hosted runner, except for a pull request from a fork (the header).
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","hallu-nemar-process"]') || 'ubuntu-24.04' }}
+    concurrency:
+      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('hallu-nemar-process-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
+      cancel-in-progress: false
     # The full-length nemar-ica run (a pull request into main, the tag, the dispatch) fits pAMICA at the
     # recipe's 4000 iterations: the last full run (2000 iterations) took 25.8 minutes, 15.7 of them in the
     # fits, so doubling pAMICA's share bounds the job near 42 minutes; 90 leaves room on a slow runner.
     timeout-minutes: 90
     # One leg per flavor; a flavor that fails does not stop the other from reporting. The CUDA flavor
     # has no GitHub Actions cache: its layers are several gigabytes and would push the CPU flavor's
-    # (and the repository's other caches) out of the 10 GB the repository gets.
+    # (and the repository's other caches) out of the 10 GB the repository gets. The CPU flavor's cache
+    # is used on a hosted runner only (a fork's pull request): the self-hosted runner builds with its
+    # Docker daemon's own BuildKit, whose cache stays on the host between jobs.
     strategy:
       fail-fast: false
       matrix:
@@ -97,14 +116,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Free disk space for the CUDA build
-        if: matrix.flavor == 'cuda'
+        if: matrix.flavor == 'cuda' && runner.environment == 'github-hosted'
         run: |
           set -euo pipefail
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
 
+      # A hosted runner builds in a BuildKit container (the GitHub Actions cache needs one); the
+      # self-hosted runner builds with its Docker daemon's own BuildKit (the `docker` driver), which
+      # creates no builder and keeps its cache on the host, bounded by the last step of this job.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        with:
+          driver: ${{ runner.environment == 'github-hosted' && 'docker-container' || 'docker' }}
 
       - name: Hash the lock
         id: lock
@@ -132,6 +157,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          builder: ${{ steps.buildx.outputs.name }}
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
           push: false
@@ -142,8 +168,8 @@ jobs:
             NEMAR_PROCESS_COMMIT=${{ github.sha }}
             NEMAR_PROCESS_BUILD=dev
             LOCK_SHA256=${{ steps.lock.outputs.sha256 }}
-          cache-from: ${{ matrix.cache_from }}
-          cache-to: ${{ matrix.cache_to }}
+          cache-from: ${{ runner.environment == 'github-hosted' && matrix.cache_from || '' }}
+          cache-to: ${{ runner.environment == 'github-hosted' && matrix.cache_to || '' }}
 
       - name: Smoke test the container image (cpu)
         if: matrix.flavor == 'cpu'
@@ -202,6 +228,74 @@ jobs:
               sys.exit("the record of a CUDA image with no GPU is not the CPU fallback it must be")
           PY
 
+      # On the self-hosted runner the GPU is there, so the CUDA flavor also runs as a job the runner
+      # put on it (`docker run --gpus all`; the steps above, with no GPU visible, run there too): the
+      # smoke document must say torch saw the GPU (`check_smoke_pins.py --gpu`), and one tiny pAMICA
+      # run of nemar-ica on the fixture with `--ica-device cuda` must say in its record that the GPU
+      # ran it, not the CPU fallback, and name the GPU in the job's runner file. A hosted runner has no
+      # GPU, so a fork's pull request skips this step.
+      - name: Smoke test the container image and nemar-ica on the GPU (cuda, self-hosted)
+        if: matrix.flavor == 'cuda' && runner.name == 'hallu-nemar-process'
+        run: |
+          set -euo pipefail
+          docker run --rm --gpus all nemar-python:ci python /opt/smoke.py > smoke-gpu.json
+          python3 scripts/check_smoke_pins.py --image --flavor cuda --gpu smoke-gpu.json
+          out="$RUNNER_TEMP/ica-gpu"
+          mkdir -p "$out"
+          chmod 0777 "$out"
+          docker run --rm --gpus all \
+            --volume "$PWD/tests/fixtures/eeg/dataset:/dataset:ro" \
+            --volume "$out:/out" \
+            nemar-python:ci nemar-recipe run nemar-ica \
+              --dataset-dir /dataset --out /out/product \
+              --dataset-id on007823 --dataset-version v1.0.0 --ica-device cuda --ica-max-iter 5
+          python3 - "$out/product" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          product = pathlib.Path(sys.argv[1])
+          (record,) = product.rglob("*_desc-nemarica_signalJourney.json")
+          nemar = json.loads(record.read_text(encoding="utf-8"))["extensions"]["nemar"]
+          expected = {
+              "engine": "pamica-torch",
+              "device_requested": "cuda",
+              "device": "cuda",
+              "device_reason": "requested",
+              "fallback": False,
+              "image_flavor": "cuda",
+              "torch_version": "2.12.1+cu129",
+          }
+          found = {key: nemar["ica"][key] for key in expected}
+          print("nemar-ica record:", found)
+          if found != expected or "device" in nemar["engine"]:
+              sys.exit("the record of a CUDA image run on the GPU does not say the GPU ran it")
+
+
+          def gpu_names(value):
+              if isinstance(value, dict):
+                  for key, item in value.items():
+                      if key == "gpu_name" and isinstance(item, str) and item:
+                          yield item
+                      else:
+                          yield from gpu_names(item)
+              elif isinstance(value, list):
+                  for item in value:
+                      yield from gpu_names(item)
+
+
+          names = sorted(
+              {
+                  name
+                  for runner_file in product.glob("*_runner.json")
+                  for name in gpu_names(json.loads(runner_file.read_text(encoding="utf-8")))
+              }
+          )
+          if not names:
+              sys.exit("the runner file names no GPU: the run on the GPU did not record one")
+          print("GPU smoke: nemar-ica ran on", ", ".join(names))
+          PY
+
       - name: Report the image size and the smoke readings
         env:
           FLAVOR: ${{ matrix.flavor }}
@@ -247,7 +341,8 @@ jobs:
           set -euo pipefail
           df -h
           base="$RUNNER_TEMP"
-          if [ -d /mnt ]; then
+          # a hosted runner's /mnt may be the larger disk; the self-hosted runner keeps RUNNER_TEMP
+          if [ "$RUNNER_ENVIRONMENT" = "github-hosted" ] && [ -d /mnt ]; then
             mnt_avail="$(df --output=avail /mnt | tail -n 1 | tr -d ' ')"
             temp_avail="$(df --output=avail "$RUNNER_TEMP" | tail -n 1 | tr -d ' ')"
             if [ "$mnt_avail" -gt "$temp_avail" ]; then
@@ -261,9 +356,20 @@ jobs:
           echo "tmpdir=${base}/apptainer-tmp" >> "$GITHUB_OUTPUT"
           echo "cachedir=${base}/apptainer-cache" >> "$GITHUB_OUTPUT"
 
+      # The self-hosted runner has Apptainer installed and no password-less sudo: there the step
+      # installs nothing and fails unless the installed version is the pinned one.
       - name: Install Apptainer
         run: |
           set -euo pipefail
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            installed="$(apptainer --version)"
+            if [ "$installed" != "apptainer version ${APPTAINER_VERSION}" ]; then
+              echo "::error::this runner has '${installed}', not apptainer version ${APPTAINER_VERSION}"
+              exit 1
+            fi
+            echo "${installed}, installed on the runner"
+            exit 0
+          fi
           cd "$RUNNER_TEMP"
           curl -fsSL -o apptainer.deb "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_amd64.deb"
           echo "${APPTAINER_DEB_SHA256}  apptainer.deb" | sha256sum -c -
@@ -347,11 +453,47 @@ jobs:
           NEMAR_ICA_E2E_LENGTH: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && 'short' || 'full' }}
         run: uv run --frozen --group runtime --extra cpu pytest tests/e2e -m apptainer -v
 
+      # The self-hosted runner keeps its disk and its Docker daemon between jobs, and the production
+      # runners' images live on the same daemon: the leg removes what it made, whatever happened
+      # before. The files nemar-ica's containers wrote are owned by the image's user, so the image
+      # removes them as root; then the SIF, the archive and Apptainer's directories, the image, and
+      # the build cache down to a bound. Never `docker system prune -a`. Each removal is tried even
+      # when one before it failed, and the step fails if any did.
+      - name: Remove what this leg made on the self-hosted runner
+        if: always() && runner.environment == 'self-hosted'
+        env:
+          APPTAINER_TMPDIR: ${{ steps.apptainer-dirs.outputs.tmpdir }}
+          APPTAINER_CACHEDIR: ${{ steps.apptainer-dirs.outputs.cachedir }}
+        run: |
+          set -uo pipefail
+          status=0
+          for dir in "$RUNNER_TEMP/ica-cuda" "$RUNNER_TEMP/ica-gpu"; do
+            [ -d "$dir" ] || continue
+            docker run --rm --network none --user 0:0 --entrypoint rm --volume "$dir:/scratch" nemar-python:ci -rf /scratch/product || status=1
+            rm -rf "$dir" || status=1
+          done
+          rm -rf nemar-python.sif nemar-python.tar || status=1
+          for dir in "${APPTAINER_TMPDIR:-}" "${APPTAINER_CACHEDIR:-}"; do
+            if [ -n "$dir" ]; then rm -rf "$dir" || status=1; fi
+          done
+          if docker image inspect nemar-python:ci > /dev/null 2>&1; then
+            docker image rm nemar-python:ci || status=1
+          fi
+          docker builder prune --builder default -f --keep-storage 40GB || status=1
+          df -h /
+          docker system df || status=1
+          exit "$status"
+
   publish:
     name: push the ${{ matrix.flavor }} image to GHCR
     needs: test
     if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/image-nemar-python-v') || github.ref == 'refs/heads/main')
-    runs-on: ubuntu-24.04
+    # The self-hosted runner (the header); the expression is the test job's, and this job never runs
+    # on a pull request.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","hallu-nemar-process"]') || 'ubuntu-24.04' }}
+    concurrency:
+      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('hallu-nemar-process-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
+      cancel-in-progress: false
     timeout-minutes: 60
     permissions:
       contents: read
@@ -427,14 +569,30 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Free disk space for the CUDA build
-        if: matrix.flavor == 'cuda'
+        if: matrix.flavor == 'cuda' && runner.environment == 'github-hosted'
         run: |
           set -euo pipefail
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
 
+      # The Docker client's configuration (the registry login, the builder) is this job's own on the
+      # self-hosted runner, whose user the production runners share: nothing here changes theirs.
+      - name: Keep the Docker configuration in this job (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docker-config"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
+
+      # A BuildKit container on every runner, so the pushed digest is the manifest's (the `docker`
+      # driver of the self-hosted test leg would report another one). It is not made the default
+      # builder (`use: false`), and setup-buildx-action removes it, with its cache, at the job's end:
+      # the job loads nothing into the daemon, so it has nothing else to remove.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        with:
+          use: false
 
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
@@ -466,6 +624,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          builder: ${{ steps.buildx.outputs.name }}
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64
           push: true
@@ -477,12 +636,16 @@ jobs:
             NEMAR_PROCESS_COMMIT=${{ github.sha }}
             NEMAR_PROCESS_BUILD=release
             LOCK_SHA256=${{ steps.lock.outputs.sha256 }}
-          cache-from: ${{ matrix.cache_from }}
+          cache-from: ${{ runner.environment == 'github-hosted' && matrix.cache_from || '' }}
 
   sign:
     name: sign the ${{ matrix.flavor }} image and its SIF
     needs: publish
-    runs-on: ubuntu-24.04
+    # The self-hosted runner (the header), as `publish`.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","hallu-nemar-process"]') || 'ubuntu-24.04' }}
+    concurrency:
+      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('hallu-nemar-process-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
+      cancel-in-progress: false
     timeout-minutes: 60
     # One leg per flavor, each with the digest its own publish leg pushed. A leg that fails does not
     # stop the other.
@@ -511,8 +674,18 @@ jobs:
             exit 1
           fi
 
+      # The registry logins of Docker (and so cosign and oras) and of Apptainer are this job's own on
+      # the self-hosted runner, whose user the production runners share: nothing here changes theirs.
+      - name: Keep the Docker and Apptainer configuration in this job (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docker-config" "$RUNNER_TEMP/apptainer-config"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
+          echo "APPTAINER_CONFIGDIR=$RUNNER_TEMP/apptainer-config" >> "$GITHUB_ENV"
+
       - name: Free disk space for the CUDA image
-        if: matrix.flavor == 'cuda'
+        if: matrix.flavor == 'cuda' && runner.environment == 'github-hosted'
         run: |
           set -euo pipefail
           df -h /
@@ -579,9 +752,20 @@ jobs:
       # From here each leg turns its own signed digest into a SIF and publishes it, in one order and
       # with the same steps: nothing differs by flavor but what the matrix gives (FLAVOR and the
       # digest). Every step runs after the image digest is signed and verified above.
+      # The self-hosted runner has Apptainer installed and no password-less sudo: there the step
+      # installs nothing and fails unless the installed version is the pinned one.
       - name: Install Apptainer
         run: |
           set -euo pipefail
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            installed="$(apptainer --version)"
+            if [ "$installed" != "apptainer version ${APPTAINER_VERSION}" ]; then
+              echo "::error::this runner has '${installed}', not apptainer version ${APPTAINER_VERSION}"
+              exit 1
+            fi
+            echo "${installed}, installed on the runner"
+            exit 0
+          fi
           cd "$RUNNER_TEMP"
           curl -fsSL -o apptainer.deb "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_amd64.deb"
           echo "${APPTAINER_DEB_SHA256}  apptainer.deb" | sha256sum -c -
@@ -737,6 +921,23 @@ jobs:
           name: nemar-python-digests-${{ matrix.flavor }}
           path: nemar-python-${{ env.VERSION }}-${{ matrix.flavor }}-digests.json
           if-no-files-found: error
+
+      # As the test leg's last step: the pulled image, the SIF, Apptainer's cache and its login go, and
+      # the build cache is bounded; never `docker system prune -a`. The Docker configuration stays for
+      # login-action's logout after the job and goes with RUNNER_TEMP, which the runner empties.
+      - name: Remove what this leg made on the self-hosted runner
+        if: always() && runner.environment == 'self-hosted'
+        run: |
+          set -uo pipefail
+          status=0
+          rm -rf nemar-python.sif "$RUNNER_TEMP/apptainer-cache" "$RUNNER_TEMP/apptainer-config" || status=1
+          if [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] && docker image inspect "ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}" > /dev/null 2>&1; then
+            docker image rm "ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}" || status=1
+          fi
+          docker builder prune --builder default -f --keep-storage 40GB || status=1
+          df -h /
+          docker system df || status=1
+          exit "$status"
 
   release:
     name: attach the digest record to the release
