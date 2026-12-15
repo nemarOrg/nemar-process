@@ -1497,3 +1497,15 @@ def test_the_gpu_record_check_passes_only_when_the_gpu_ran_and_is_named(
     )
     assert (done.returncode == 0) is passes, done.stdout + done.stderr
     assert says in done.stdout + done.stderr
+
+
+def test_the_docs_say_where_the_image_jobs_run():
+    docs = (ROOT / "docs" / "images.md").read_text(encoding="utf-8")
+    for text in (
+        "## Where the jobs run",
+        "`hallu-nemar-process`",
+        "`gh-runner-nemar-process.service`",
+        "from a fork",
+        "--keep-storage 40GB",
+    ):
+        assert text in docs, text
