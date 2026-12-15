@@ -1334,13 +1334,14 @@ def test_the_self_hosted_legs_remove_what_they_made_last_and_whatever_happened(j
     step = cleanup(job)
     assert step["if"] == "always() && " + SELF_HOSTED
     run = step["run"]
-    assert "docker builder prune --builder default -f --keep-storage 40GB" in run
+    assert "docker builder prune --builder default -f --max-used-space 40GB" in run
     # the production runners' images are on the same daemon: nothing wider than this job's own
     for other in workflow()["jobs"].values():
         assert "system prune" not in step_commands(other)
     assert " -a" not in run
     assert "--all" not in run
     assert "rm -rf nemar-python.sif" in run
+    assert "--keep-storage" not in run  # deprecated: buildx reads it as --max-used-space
     assert 'exit "$status"' in run
     if job == "test":
         assert "docker image rm nemar-python:ci" in run
@@ -1506,6 +1507,18 @@ def test_the_docs_say_where_the_image_jobs_run():
         "`hallu-nemar-process`",
         "`gh-runner-nemar-process.service`",
         "from a fork",
-        "--keep-storage 40GB",
+        "--max-used-space 40GB",
     ):
         assert text in docs, text
+
+
+def test_the_self_hosted_runner_gives_uv_a_cache_of_the_jobs_own_before_uv_runs():
+    steps = workflow()["jobs"]["test"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    config = names.index("Keep uv's cache in this job (self-hosted)")
+    assert steps[config]["if"] == SELF_HOSTED
+    assert 'echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"' in steps[config]["run"]
+    for index, step in enumerate(steps):
+        if "setup-uv" in step.get("uses", "") or "uv run" in step.get("run", ""):
+            assert index > config, step.get("name", step.get("uses"))
+    assert '"$RUNNER_TEMP/uv-cache"' in cleanup("test")["run"]

@@ -427,6 +427,15 @@ jobs:
               ;;
           esac
 
+      # uv's cache is this job's own on the self-hosted runner: the runner user's cache is shared with
+      # every other uv process on the host, whose lock on a git source can outlast uv's 300 seconds.
+      - name: Keep uv's cache in this job (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/uv-cache"
+          echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"
+
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         if: matrix.flavor == 'cpu'
         with:
@@ -456,8 +465,9 @@ jobs:
       # The self-hosted runner keeps its disk and its Docker daemon between jobs, and the production
       # runners' images live on the same daemon: the leg removes what it made, whatever happened
       # before. The files nemar-ica's containers wrote are owned by the image's user, so the image
-      # removes them as root; then the SIF, the archive and Apptainer's directories, the image, and
-      # the build cache down to a bound. Never `docker system prune -a`. Each removal is tried even
+      # removes them as root; then the SIF, the archive, uv's and Apptainer's directories, the image,
+      # and the build cache down to a bound (`--max-used-space`, what the deprecated `--keep-storage`
+      # now means). Never `docker system prune -a`. Each removal is tried even
       # when one before it failed, and the step fails if any did.
       - name: Remove what this leg made on the self-hosted runner
         if: always() && runner.environment == 'self-hosted'
@@ -472,14 +482,14 @@ jobs:
             docker run --rm --network none --user 0:0 --entrypoint rm --volume "$dir:/scratch" nemar-python:ci -rf /scratch/product || status=1
             rm -rf "$dir" || status=1
           done
-          rm -rf nemar-python.sif nemar-python.tar || status=1
+          rm -rf nemar-python.sif nemar-python.tar "$RUNNER_TEMP/uv-cache" || status=1
           for dir in "${APPTAINER_TMPDIR:-}" "${APPTAINER_CACHEDIR:-}"; do
             if [ -n "$dir" ]; then rm -rf "$dir" || status=1; fi
           done
           if docker image inspect nemar-python:ci > /dev/null 2>&1; then
             docker image rm nemar-python:ci || status=1
           fi
-          docker builder prune --builder default -f --keep-storage 40GB || status=1
+          docker builder prune --builder default -f --max-used-space 40GB || status=1
           df -h /
           docker system df || status=1
           exit "$status"
@@ -934,7 +944,7 @@ jobs:
           if [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] && docker image inspect "ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}" > /dev/null 2>&1; then
             docker image rm "ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}" || status=1
           fi
-          docker builder prune --builder default -f --keep-storage 40GB || status=1
+          docker builder prune --builder default -f --max-used-space 40GB || status=1
           df -h /
           docker system df || status=1
           exit "$status"
