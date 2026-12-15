@@ -485,6 +485,57 @@ def test_a_document_of_a_job_kept_off_the_gpu_must_say_so_and_show_no_gpu():
     assert pins.check(document, PYPROJECT, LOCK) == []
 
 
+def test_a_document_of_a_run_on_the_gpu_must_show_the_gpu_and_no_no_gpu():
+    document = expected_document("cuda")
+    document["torch"]["cuda_available"] = True
+    assert problems_of(document, "cuda", gpu=True) == []
+    # torch saw no GPU: the self-hosted runner's GPU was not visible to the container
+    document["torch"]["cuda_available"] = False
+    assert any("saw no GPU" in p for p in problems_of(document, "cuda", gpu=True))
+    # a value that is not exactly true is not a GPU either
+    document["torch"]["cuda_available"] = None
+    assert any("saw no GPU" in p for p in problems_of(document, "cuda", gpu=True))
+    # the document of a run kept off the GPU is not one on it, whatever torch says
+    document = expected_document("cuda", no_gpu=True)
+    document["torch"]["cuda_available"] = True
+    assert any("was run with --no-gpu" in p for p in problems_of(document, "cuda", gpu=True))
+    del document["no_gpu"]
+    assert any("was run with --no-gpu" in p for p in problems_of(document, "cuda", gpu=True))
+    # a CPU image cannot pass it: its torch never sees a GPU
+    assert any("saw no GPU" in p for p in problems_of(expected_document("cpu"), "cpu", gpu=True))
+    # the two demands exclude each other
+    with pytest.raises(ValueError):
+        problems_of(expected_document("cuda"), "cuda", gpu=True, no_gpu=True)
+
+
+def test_the_command_line_checks_a_run_on_the_gpu_and_refuses_both_demands(tmp_path):
+    document = expected_document("cuda")
+    document["torch"]["cuda_available"] = True
+    path = tmp_path / "smoke.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    script = str(ROOT / "scripts" / "check_smoke_pins.py")
+
+    def run(*arguments):
+        return subprocess.run(
+            [sys.executable, script, str(path), "--image", "--flavor", "cuda", *arguments],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=ROOT,
+        )
+
+    assert run("--gpu").returncode == 0
+    both = run("--gpu", "--no-gpu")
+    assert both.returncode == 2
+    assert "exclude each other" in both.stderr
+    assert run("--no-gpu").returncode == 1  # torch saw the GPU
+    document["torch"]["cuda_available"] = False
+    path.write_text(json.dumps(document), encoding="utf-8")
+    hidden = run("--gpu")
+    assert hidden.returncode == 1
+    assert "saw no GPU" in hidden.stderr
+
+
 def test_the_command_line_needs_the_flavor_with_image_and_checks_it(tmp_path):
     path = tmp_path / "smoke.json"
     path.write_text(json.dumps(expected_document("cuda", no_gpu=True)), encoding="utf-8")
