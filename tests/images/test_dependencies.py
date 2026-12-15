@@ -23,6 +23,7 @@ from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.tags import compatible_tags, cpython_tags, mac_platforms
 from packaging.utils import canonicalize_name, parse_wheel_filename
+from recipe_support import PINNED_EEGPREP_VERSION
 from repo_paths import LOCK, PYPROJECT, ROOT
 
 EXACT_PINS = {"mne": "1.13.2", "pamica": "0.4.0", "onnxruntime": "1.32.0"}
@@ -96,8 +97,8 @@ def test_eegprep_takes_the_six_extras_and_never_the_matlab_one():
 
 
 def test_eegprep_is_one_full_commit_of_develop_and_not_a_branch_a_tag_or_a_release():
-    """No release holds pAMICA's `pop_runica` and the ASR state, and `develop` still says 0.5.0 like
-    the release that has neither, so records name the commit too (`common/versions.py`)."""
+    """No release holds pAMICA's `pop_runica` and the ASR state, and `develop` says a version no
+    release is (`PINNED_EEGPREP_VERSION`), so records name the commit too (`common/versions.py`)."""
     eegprep = next(r for r in runtime_requirements() if canonicalize_name(r.name) == "eegprep")
     assert eegprep.url is not None
     match = re.fullmatch(r"git\+https://github\.com/sccn/eegprep@([0-9a-f]{40})", eegprep.url)
@@ -105,7 +106,7 @@ def test_eegprep_is_one_full_commit_of_develop_and_not_a_branch_a_tag_or_a_relea
     assert not eegprep.specifier  # no version pin beside it: the commit is the pin
     locked = next(p for p in load_lock()["package"] if p["name"] == "eegprep")
     assert locked["source"]["git"].endswith("#" + match.group(1))
-    assert locked["version"] == "0.5.0"
+    assert locked["version"] == PINNED_EEGPREP_VERSION
 
 
 def test_numpy_and_scipy_are_declared_and_left_to_the_lock():
@@ -129,6 +130,24 @@ def test_the_zarr_reader_is_pinned_to_a_full_commit_and_zarr_to_its_exact_versio
     locked = next(p for p in load_lock()["package"] if p["name"] == "eegprep-lean")
     assert locked["source"]["git"].endswith("#" + match.group(1))
     # the reader is a separate distribution of the same repository: eegprep's own commit is the engine's
+
+
+# What wfdb brings, which biosigIO 1.2.14 declares as a core dependency and the floor's signal writer never
+# imports: excluded from the resolution (`[tool.uv] exclude-dependencies`) until card BIO1.
+WFDB_TREE = {"wfdb", "physionet", "boto3", "botocore", "s3transfer", "aiohttp", "soundfile"}
+
+
+def test_biosigio_is_the_serving_converters_version_with_its_zarr_extra_and_no_wfdb():
+    requirements = {str(canonicalize_name(r.name)): r for r in runtime_requirements()}
+    assert str(requirements["biosigio"].specifier) == "==1.2.14"
+    assert requirements["biosigio"].extras == {"zarr"}
+    assert load_pyproject()["tool"]["uv"]["exclude-dependencies"] == ["wfdb"]
+    locked = {package["name"] for package in load_lock()["package"]}
+    assert "biosigio" in locked
+    assert not WFDB_TREE & locked, WFDB_TREE & locked
+    dateutil = next(p for p in load_lock()["package"] if p["name"] == "python-dateutil")
+    # botocore's cap would hold it under 3: the exclusion keeps the version the lock held before biosigIO
+    assert dateutil["version"].split(".")[0] != "2"
 
 
 def test_the_signaljourney_group_is_the_pypi_release_and_nothing_else():

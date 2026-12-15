@@ -8,8 +8,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import stat
+import subprocess
 import sys
+import textwrap
+import time
 from pathlib import Path
 
 import numpy as np
@@ -89,6 +93,7 @@ def test_a_run_on_the_fixture_exits_zero_and_writes_the_product_tree(first_run):
             "desc-nemarfloor_dataquality.json",
             "desc-nemarfloor_decisions.json",
             "desc-nemarfloor_recordings.tsv",
+            "desc-nemarfloor_runner.json",
             "desc-nemarfloor_signalJourney.json",
             base + "badsegments.tsv",
             base + "channels.tsv",
@@ -861,49 +866,153 @@ def test_a_recording_whose_product_cannot_be_placed_is_a_disk_error_and_the_rest
 
 def test_a_run_that_is_given_a_sigterm_keeps_what_it_finished(multi, tmp_path):
     """The handler turns the signal into a normal exit: the private directory goes, the table stays."""
-    import signal
-    import subprocess
-    import time
-
     out = tmp_path / "o"
-    env = dict(os.environ, PYTHONPATH=str(Path(command.__file__).parent.parent))
-    process = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "nemar_process",
-            "run",
-            "nemar-floor",
-            "--dataset-dir",
-            str(multi),
-            "--out",
-            str(out),
-        ],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
     table_path = out / "desc-nemarfloor_recordings.tsv"
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline and process.poll() is None:
-        if table_path.exists() and len(table_path.read_text(encoding="utf-8").splitlines()) >= 2:
-            break
-        time.sleep(0.05)
-    if process.poll() is not None:
-        pytest.skip("the run finished before it could be interrupted")
-    process.send_signal(signal.SIGTERM)
-    process.wait(timeout=60)
-    assert process.returncode == 128 + signal.SIGTERM  # the handler's exit, not the signal's death
-    assert len(table_path.read_text(encoding="utf-8").splitlines()) >= 2
-    assert not (out / ".partial").exists()
+    child_log = tmp_path / "child.log"
+
+    def diagnostics():
+        return child_log.read_text(encoding="utf-8", errors="replace")[-8000:]
+
+    with child_log.open("wb") as output:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                "-m",
+                "nemar_process",
+                "run",
+                "nemar-floor",
+                "--dataset-dir",
+                str(multi),
+                "--out",
+                str(out),
+                "--floor-parallel",
+                "1",
+            ],
+            # An environment built from nothing, by project rule.
+            env={"PYTHONPATH": str(Path(command.__file__).parent.parent)},
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline and process.poll() is None:
+                if table_path.exists() and len(table_path.read_bytes().splitlines()) >= 2:
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail(f"the run never reached an interruptible first row\n{diagnostics()}")
+            process.send_signal(signal.SIGTERM)
+            try:
+                process.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                pytest.fail(f"the run did not exit within 60 s of SIGTERM\n{diagnostics()}")
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+
+    tail = diagnostics()
+    assert process.returncode == 128 + signal.SIGTERM, tail
+    assert table_path.exists(), tail
+    assert len(table_path.read_text(encoding="utf-8").splitlines()) >= 2, tail
+    assert not (out / ".partial").exists(), tail
+    assert not (out / "desc-nemarfloor_signalJourney.json").exists(), tail
     # every recording that has a row has all of its files, and none has only some
     stems = {p.name.split("_desc-nemarfloor_")[0] for p in out.rglob("*_desc-nemarfloor_*")}
     for stem in stems:
         found = sorted(
             p.name.split("_desc-nemarfloor_")[1] for p in out.rglob(stem + "_desc-nemarfloor_*")
         )
-        assert "signalJourney.json" in found
-        assert "qc.json" in found
+        assert "signalJourney.json" in found, tail
+        assert "qc.json" in found, tail
+
+
+@pytest.mark.parametrize(
+    ("interrupted_recording", "expected_rows"),
+    [
+        pytest.param("sub-02/eeg/sub-02_task-smoke_eeg.set", 1, id="first"),
+        pytest.param(RECORDING, 3, id="last"),
+    ],
+)
+def test_a_sigterm_in_a_recording_finalizer_still_ends_the_run(
+    multi, tmp_path, interrupted_recording, expected_rows
+):
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        textwrap.dedent("""\
+            import signal
+            import sys
+            from dataclasses import replace
+
+            from nemar_process.cli import main
+            from nemar_process.nemar_floor import RECIPE, outputs
+            from nemar_process.recipes import REGISTRY
+
+
+            class Interrupt:
+                def __del__(self):
+                    signal.raise_signal(signal.SIGTERM)
+
+
+            def run_recording(recording, context, directory, *, loaded=None):
+                product = outputs.run_recording(recording, context, directory, loaded=loaded)
+                if recording.path == sys.argv[1]:
+                    interrupt = Interrupt()
+                    del interrupt
+                return product
+
+
+            REGISTRY["interrupted-floor"] = replace(RECIPE, run_recording=run_recording)
+            sys.exit(main(["run", "interrupted-floor", *sys.argv[2:], "--floor-parallel", "1"]))
+            """),
+        encoding="utf-8",
+    )
+    out = tmp_path / "product"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(driver),
+            interrupted_recording,
+            "--dataset-dir",
+            str(multi),
+            "--out",
+            str(out),
+        ],
+        # An environment built from nothing, by project rule.
+        env={"PYTHONPATH": str(Path(command.__file__).parent.parent)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    tail = result.stderr[-8000:]
+    assert "Exception ignored" in tail, tail
+    assert "SystemExit" in tail, tail
+    rows = table_rows(out)
+    dataset_record = out / "desc-nemarfloor_signalJourney.json"
+    assert (len(rows), result.returncode, dataset_record.exists()) == (
+        expected_rows,
+        128 + signal.SIGTERM,
+        False,
+    ), tail
+    assert rows[-1]["path"] == interrupted_recording, tail
+    assert not (out / ".partial").exists(), tail
+    if expected_rows == 1:
+        assert not (out / "sub-03").exists(), tail
+
+
+def test_terminated_as_exit_resets_the_flag_on_entry_and_exit():
+    from nemar_process.common import termination
+
+    termination.received()
+    try:
+        with command.terminated_as_exit():
+            termination.check()
+            termination.received()
+        termination.check()
+    finally:
+        termination.reset()
 
 
 def test_a_recording_leaves_nothing_in_its_private_directory_whatever_its_outcome(tmp_path):

@@ -30,13 +30,14 @@ import pytest
 import register
 import tapis_policy
 import tapis_support as ts
+from nemar_launch import __version__ as LAUNCH_VERSION
 from server import StandinServer
 from tapis import TapisStandin, ZipStandin
 
 TOKEN = "tkn-7d1f0c2e9a-NOT-A-REAL-TOKEN"
 SCRIPT = ts.ROOT / "scripts" / "register.py"
 VALUES = ts.ROOT / "tests" / "fixtures" / "deploy" / "standin-values.env"
-APP_PATH = "/v3/apps/nemar-launch/0.1.0"
+APP_PATH = "/v3/apps/nemar-launch/" + LAUNCH_VERSION
 ZIPS = {
     "nemar-launch.zip": b"the launcher zip, as a stand-in",
     "nemar-observer.zip": b"the observer zip",
@@ -177,7 +178,7 @@ def test_apply_reads_then_creates_and_a_second_run_matches(tenant, tmp_path):
     code, out, err = run(["--apply", "app", str(app)], env)
     assert code == 0, err
     assert tenant_requests(server) == [("GET", APP_PATH), ("POST", "/v3/apps")]
-    assert standin.apps[("nemar-launch", "0.1.0")] == rendered(app)
+    assert standin.apps[("nemar-launch", LAUNCH_VERSION)] == rendered(app)
     assert "created" in out
 
     code, out, err = run(["--apply", "app", str(app)], env)
@@ -227,11 +228,11 @@ def drifted_app(tmp_path, server):
 def test_an_existing_app_that_differs_exits_1_naming_paths_and_never_values(tenant, tmp_path):
     standin, server, _zips = tenant
     app, stored = drifted_app(tmp_path, server)
-    standin.apps[("nemar-launch", "0.1.0")] = copy.deepcopy(stored)
+    standin.apps[("nemar-launch", LAUNCH_VERSION)] = copy.deepcopy(stored)
     code, out, err = run(["--apply", "app", str(app)], apply_env(server))
     assert code == 1
     assert tenant_requests(server) == [("GET", APP_PATH)]
-    assert standin.apps[("nemar-launch", "0.1.0")] == stored
+    assert standin.apps[("nemar-launch", LAUNCH_VERSION)] == stored
     assert "/jobAttributes/parameterSet/archiveFilter/includeLaunchFiles" in err
     assert "/containerImage" in err
     assert "/jobAttributes/parameterSet/envVariables/1/value" in err
@@ -261,11 +262,11 @@ def test_every_file_is_compared_and_one_that_matches_does_not_hide_one_that_drif
     standin, server, _zips = tenant
     launch = local_app(tmp_path, server)
     watcher = local_app(tmp_path, server, ts.OBSERVER_APP)
-    standin.apps[("nemar-launch", "0.1.0")] = drifted_app(tmp_path, server)[1]
+    standin.apps[("nemar-launch", LAUNCH_VERSION)] = drifted_app(tmp_path, server)[1]
     standin.apps[("nemar-observer", "0.1.0")] = rendered(watcher)
     code, out, err = run(["--apply", "app", str(launch), str(watcher)], apply_env(server))
     assert code == 1
-    assert "nemar-launch 0.1.0: exists but differs" in err
+    assert "nemar-launch {}: exists but differs".format(LAUNCH_VERSION) in err
     assert "nemar-observer 0.1.0: exists and matches" in out
     assert [m for m, _p in tenant_requests(server)] == ["GET", "GET"]
 
@@ -282,7 +283,7 @@ def test_every_file_is_compared_and_one_that_matches_does_not_hide_one_that_drif
 def test_an_answer_that_cannot_be_compared_is_a_difference(tenant, tmp_path, body):
     standin, server, _zips = tenant
     # An answer the stand-in cannot produce by itself: put it behind the real route.
-    standin.apps[("nemar-launch", "0.1.0")] = {}
+    standin.apps[("nemar-launch", LAUNCH_VERSION)] = {}
     standin.raw_found = body
     app = local_app(tmp_path, server)
     code, _out, err = run(["--apply", "app", str(app)], apply_env(server))
@@ -604,7 +605,7 @@ def test_a_released_version_whose_definition_records_another_digest_is_refused(t
     _standin, server, _zips = tenant
     app = local_app(tmp_path, server)
     ledger = tmp_path / "ledger.json"
-    ledger.write_text(json.dumps({"released": {"nemar-launch": {"0.1.0": "c" * 64}}}))
+    ledger.write_text(json.dumps({"released": {"nemar-launch": {LAUNCH_VERSION: "c" * 64}}}))
     for extra in ([], ["--apply"]):
         code, _out, err = run(["--ledger", str(ledger), *extra, "app", str(app)], apply_env(server))
         assert code == 2
@@ -617,7 +618,7 @@ def test_a_released_version_with_the_recorded_digest_registers(tenant, tmp_path)
     app = local_app(tmp_path, server)
     digest = hashlib.sha256(ZIPS["nemar-launch.zip"]).hexdigest()
     ledger = tmp_path / "ledger.json"
-    ledger.write_text(json.dumps({"released": {"nemar-launch": {"0.1.0": digest}}}))
+    ledger.write_text(json.dumps({"released": {"nemar-launch": {LAUNCH_VERSION: digest}}}))
     code, _out, err = run(["--ledger", str(ledger), "--apply", "app", str(app)], apply_env(server))
     assert code == 0, err
 
@@ -770,7 +771,7 @@ def test_the_script_runs_as_a_program(tenant, tmp_path):
     )
     assert applied.returncode == 0, applied.stderr
     assert TOKEN not in applied.stdout + applied.stderr
-    assert ("nemar-launch", "0.1.0") in standin.apps
+    assert ("nemar-launch", LAUNCH_VERSION) in standin.apps
 
 
 # ---- a registered definition with a forbidden ADDITION is drift, not a match ---------------------------
@@ -793,7 +794,7 @@ def test_a_stored_application_with_forbidden_additions_is_drift_and_names_only_p
     app, stored = stored_app_with_additions(tmp_path, server)
     # Sent fields are unchanged: only what the rendered definition leaves out was filled in.
     assert register.differences(rendered(app), stored) == []
-    standin.apps[("nemar-launch", "0.1.0")] = stored
+    standin.apps[("nemar-launch", LAUNCH_VERSION)] = stored
     code, out, err = run(["--apply", "app", str(app)], apply_env(server))
     assert code == 1
     for path in (
@@ -829,7 +830,7 @@ def test_additions_the_rules_do_not_forbid_are_still_ignored(tenant, tmp_path):
     stored["jobAttributes"]["isMpi"] = False
     stored["jobAttributes"]["parameterSet"]["archiveFilter"]["includes"] = []
     stored["maxJobs"] = -1
-    standin.apps[("nemar-launch", "0.1.0")] = stored
+    standin.apps[("nemar-launch", LAUNCH_VERSION)] = stored
     code, out, err = run(["--apply", "app", str(app)], apply_env(server))
     assert code == 0, err
     assert "matches this definition" in out
@@ -841,7 +842,7 @@ def test_a_list_tapis_reorders_is_reported_as_drift(tenant, tmp_path):
     app = local_app(tmp_path, server)
     stored = copy.deepcopy(rendered(app))
     stored["jobAttributes"]["parameterSet"]["envVariables"].reverse()
-    standin.apps[("nemar-launch", "0.1.0")] = stored
+    standin.apps[("nemar-launch", LAUNCH_VERSION)] = stored
     code, _out, err = run(["--apply", "app", str(app)], apply_env(server))
     assert code == 1
     assert "/jobAttributes/parameterSet/envVariables/0" in err

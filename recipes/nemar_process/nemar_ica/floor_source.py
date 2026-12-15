@@ -3,9 +3,10 @@
 Given ``--floor-decisions`` (the stored floor's ``desc-nemarfloor_decisions.json``, or the directory of
 its product), nemar-ica reads the file once, while the arguments are parsed (``read``), and holds it to
 the run before anything is created (``admit``, from ``options.bind``): a file that cannot be read or does
-not hold to itself, a floor of a version not in ``steps.FLOOR_VERSIONS_ACCEPTED``, another engine, another
-dataset or another input refuses the whole run with one fixed word (``RunRefused``; the command prints
-``run_refused: <word>``, exits 2 and writes nothing):
+not hold to itself, a floor of a version not in ``steps.FLOOR_VERSIONS_ACCEPTED``, an engine that is
+neither the run's nor declared equivalent to it (``FLOOR_ENGINE_EQUIVALENTS``), another dataset or another
+input refuses the whole run with one fixed word (``RunRefused``; the command prints ``run_refused: <word>``,
+exits 2 and writes nothing):
 
 =========================== ===========================================================================
 word                        when
@@ -14,13 +15,17 @@ word                        when
                             itself (``decisions.read_dataset``; with a directory, ``read_product``, which
                             also holds the recordings table beside it)
 ``floor_version_refused``   its recipe is not ``nemar-floor`` at a version of ``steps.FLOOR_VERSIONS_ACCEPTED``
-``floor_engine_differs``    its engine is not this run's (eegprep's version with the commit)
+``floor_engine_differs``    its engine (eegprep's version with the commit) is neither this run's nor one
+                            that ``FLOOR_ENGINE_EQUIVALENTS`` declares equivalent to this run's
 ``floor_dataset_differs``   its dataset id, version or source commit is not the run's
 ``floor_input_differs``     it read another input (``bids`` or ``zarr``) than the run reads
 =========================== ===========================================================================
 
 Each recording then takes its own document from the file (``document_for``) and the floor is replayed on
-it (``replayed``: ``nemar_floor.replay``, the floor's own steps given the floor's decisions). A recording
+it (``replayed``: ``nemar_floor.replay``, the floor's own steps given the floor's decisions) under this
+run's engine, a floor from a declared-equivalent engine too: the equivalence lifts the run's refusal only,
+and the replay stays the guard of every recording (ADR "A floor from a declared-equivalent eegprep engine
+is admitted; the per-recording replay stays the guard", docs/decisions/0002). A recording
 the floor failed or skipped ends as the floor's row says, with the floor's status, code, step and detail;
 any other refusal ends it ``failed`` with the code ``floor_refused`` at the step ``floor_decisions``:
 
@@ -39,7 +44,9 @@ detail              when
 Without the option the floor runs in the job, with the floor's own values: the same steps as the
 replay, so the two give the same working copy (gate I2, ``tests/recipes/test_ica_from_floor.py``).
 Either way the record says where the floor came from (``lineage``, ``extensions.nemar.ica.floor``) and
-the dataset record what the run was given (``facts``, ``extensions.nemar.floor``).
+the dataset record what the run was given (``facts``, ``extensions.nemar.floor``): for a stored floor its
+``engine`` is the floor's own, beside the run's in the record's ``extensions.nemar.engine``, so a floor from
+an equivalent engine reads as one.
 """
 
 from __future__ import annotations
@@ -50,6 +57,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from nemar_process.common import naming, versions
@@ -80,6 +88,32 @@ RECORDING_ABSENT = "recording_absent"
 INPUT_MISMATCH = "input_mismatch"
 RECORD_MISMATCH = "record_mismatch"
 REPLAY_MISMATCH = "replay_mismatch"
+
+# This run's engine (``engine_string``) to the older engines declared to make the same floor: a stored
+# floor made under one of them is admitted, not refused ``floor_engine_differs``, and each of its
+# recordings is still replayed under this run's engine, so one that does not replay alike ends
+# ``replay_mismatch`` (ADR "A floor from a declared-equivalent eegprep engine is admitted; the
+# per-recording replay stays the guard"). Exact strings, never a pattern; neither symmetric nor
+# transitive. An entry is added only with its proof: a floor that released code stored under the older
+# engine, kept as a fixture, replayed under this run's engine with no ``replay_mismatch`` by a test
+# required in CI on Linux x86-64 (``NEMAR_REQUIRE_RELEASED_REPLAY=1``) that fails with the entry removed.
+FLOOR_ENGINE_EQUIVALENTS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        # `develop` at 67ee52f3 (eegprep 0.6.0, sccn/eegprep#1171's merge) over #1061's, the owner's
+        # decision of 2026-12-14: no commit since #1139's moves a floor decision (docs/upstream.md, "The
+        # move to `develop` at 67ee52f"), and the released 1.0.0-b5 floor replays under it
+        # (tests/recipes/test_ica_from_floor.py, the ``released`` cases)
+        "eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51": frozenset(
+            {"eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"}
+        ),
+        # sccn/eegprep#1139's merge (pAMICA's log-likelihood history) over #1061's: the released
+        # 1.0.0-b5 floor (tests/fixtures/floor-b5-released) replays under it
+        # (tests/recipes/test_ica_from_floor.py, the ``released`` cases)
+        "eegprep@0.5.0+4e98308309cce706970d890834a763eadae7dca1": frozenset(
+            {"eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"}
+        ),
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -148,6 +182,26 @@ def read(text: str) -> StoredFloor:
     return StoredFloor(found, hashlib.sha256(data).hexdigest(), len(data))
 
 
+def engine_string(engine: Mapping[str, Any]) -> str | None:
+    """``<package>@<version>`` of an engine stamp's ``package`` and ``version``, or None when either is
+    missing, not text or empty."""
+    package, version = engine.get("package"), engine.get("version")
+    if not (isinstance(package, str) and package and isinstance(version, str) and version):
+        return None
+    return "{}@{}".format(package, version)
+
+
+def engine_admitted(floor_engine: Any, run_engine: Mapping[str, Any]) -> bool:
+    """Whether a stored floor's engine (exactly its ``package`` and ``version``) is the run's, or one
+    ``FLOOR_ENGINE_EQUIVALENTS`` declares equivalent to the run's; an empty or missing one never is."""
+    if not isinstance(floor_engine, Mapping) or set(floor_engine) != {"package", "version"}:
+        return False
+    floor, run = engine_string(floor_engine), engine_string(run_engine)
+    if floor is None or run is None:
+        return False
+    return floor == run or floor in FLOOR_ENGINE_EQUIVALENTS.get(run, frozenset())
+
+
 def admit(stored: StoredFloor, identity: Identity, input_kind: str) -> StoredFloor:
     """Hold the stored floor to the run, or refuse the run with ``RunRefused`` (module docstring)."""
     found = stored.found
@@ -162,7 +216,7 @@ def admit(stored: StoredFloor, identity: Identity, input_kind: str) -> StoredFlo
     ):
         raise RunRefused(VERSION_REFUSED)
     engine = {"package": "eegprep", "version": versions.distribution_version("eegprep")}
-    if dict(found["engine"]) != engine:
+    if not engine_admitted(found["engine"], engine):
         raise RunRefused(ENGINE_DIFFERS)
     dataset = {
         "id": identity.dataset_id,
@@ -225,9 +279,9 @@ def lineage(
     image_digest: str | None,
 ) -> dict[str, Any]:
     """Where a recording's floor came from (``extensions.nemar.ica.floor``): ``source`` ``stored`` with
-    the stored file's SHA-256, the floor record's content digest, its plan hash, the digest of the
-    inputs it read and the image it ran in; or ``in_job``, the floor run here, with this run's plan
-    hash of the floor's part, inputs and image, and no file or record."""
+    the parent engine, the stored file's SHA-256, the floor record's content digest, its plan hash,
+    the digest of the inputs it read and the image it ran in; or ``in_job``, the floor run here,
+    with this run's plan hash of the floor's part, inputs and image, and no file or record."""
     recipe = {"id": steps.FLOOR_RECIPE_ID, "version": steps.FLOOR_VERSION}
     if stored is None or document is None:
         return {
@@ -248,6 +302,7 @@ def lineage(
         "plan_hash": document["plan_hash"],
         "input_digest": input_digest(document["inputs"]),
         "image_digest": found["image_digest"],
+        "engine": dict(found["engine"]),
     }
 
 

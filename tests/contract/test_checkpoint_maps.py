@@ -54,6 +54,14 @@ def test_each_map_and_version_is_the_pinned_registrys(recipe):
     assert as_contract(literal(path, "CHECKPOINTS")) == pinned["checkpoints"], BUMP
 
 
+def zarr_steps(path: Path) -> list:
+    """The steps of the record on the Zarr input only (``ZARR_STEPS``), or none for a recipe that
+    declares none."""
+    if "\nZARR_STEPS" not in path.read_text(encoding="utf-8"):
+        return []
+    return list(literal(path, "ZARR_STEPS"))
+
+
 def mapped(path: Path) -> list:
     """The map's steps without its pre-checks, which are step ids of the table and not of the record, and
     without its plugin steps (nemar-cli's ``RECIPE_PLUGIN_STEPS``), which ``STEP_ORDER`` does not list."""
@@ -63,9 +71,30 @@ def mapped(path: Path) -> list:
     return [s for _name, group in literal(path, "CHECKPOINTS") for s in group if s not in left_out]
 
 
-def test_the_floors_map_covers_its_step_order_in_order():
+def test_the_floors_map_covers_its_step_order_then_its_zarr_steps_in_order():
+    """The Zarr input's own steps (``ZARR_STEPS``: ``signal``, from 1.0.0-b6) are steps of its record that
+    ``STEP_ORDER`` does not list: the map counts them after the floor's last step."""
     path = RECIPES["nemar-floor"]
-    assert mapped(path) == list(literal(path, "STEP_ORDER"))
+    assert zarr_steps(path) == ["signal"]
+    assert mapped(path) == list(literal(path, "STEP_ORDER")) + zarr_steps(path)
+
+
+@pytest.mark.parametrize("recipe", sorted(RECIPES))
+def test_every_zarr_step_counts_at_quality_and_is_not_a_step_of_step_order(recipe):
+    path = RECIPES[recipe]
+    quality = dict(literal(path, "CHECKPOINTS")).get("quality", ())
+    for step in zarr_steps(path):
+        assert step in quality
+        assert step not in literal(path, "STEP_ORDER")
+        assert step not in literal(path, "PRE_CHECKS")
+
+
+def test_nemar_ica_declares_no_zarr_step_and_maps_none_of_the_floors():
+    """nemar-ica writes no signal (nemar-cli ADR 0176 decision 2): the floor's Zarr steps are not in its
+    map, which is the floor's ``STEP_ORDER`` then its own."""
+    assert zarr_steps(RECIPES["nemar-ica"]) == []
+    ica = {s for _name, group in literal(RECIPES["nemar-ica"], "CHECKPOINTS") for s in group}
+    assert not ica & set(zarr_steps(RECIPES["nemar-floor"]))
 
 
 def test_the_ica_map_covers_the_floors_steps_then_its_own_in_order():

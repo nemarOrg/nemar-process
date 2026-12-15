@@ -27,6 +27,7 @@ import stat
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from typing import Any, Callable, ClassVar
 from urllib.parse import urljoin, urlsplit
 
@@ -557,17 +558,19 @@ class FileBody:
             os.close(self._fd)
 
 
-def _put(url: str, body: Any, size: int) -> None:
-    request = urllib.request.Request(
-        url,
-        data=body,
-        method="PUT",
-        headers={
-            "Content-Length": str(size),
-            "Content-Type": "application/octet-stream",
-            "User-Agent": USER_AGENT,
-        },
-    )
+# The headers every PUT sets itself. An upload address's own signed headers come on top and may
+# not name one of these (``upload.signed_headers`` refuses an answer that does).
+PUT_HEADERS = ("Content-Length", "Content-Type", "User-Agent")
+
+
+def _put(url: str, body: Any, size: int, signed: Mapping[str, str] | None) -> None:
+    headers = {
+        "Content-Length": str(size),
+        "Content-Type": "application/octet-stream",
+        "User-Agent": USER_AGENT,
+        **(signed or {}),
+    }
+    request = urllib.request.Request(url, data=body, method="PUT", headers=headers)
     try:
         with open_url(request, follow=False) as response:
             response.read(MAX_ERROR_BODY)
@@ -575,19 +578,21 @@ def _put(url: str, body: Any, size: int) -> None:
         raise classify(exc) from None
 
 
-def put_bytes(url: str, data: bytes) -> None:
-    """PUT ``data`` (a launcher document or the log, from memory) to a presigned ``url``."""
-    _put(url, data, len(data))
+def put_bytes(url: str, data: bytes, signed: Mapping[str, str] | None = None) -> None:
+    """PUT ``data`` (a launcher document or the log, from memory) to a presigned ``url``, with the
+    headers the address signs (``signed``), as they were named."""
+    _put(url, data, len(data), signed)
 
 
-def put_file(url: str, path: str, size: int) -> None:
-    """PUT the output ``path`` (exactly ``size`` bytes, as hashed) to a presigned ``url``.
+def put_file(url: str, path: str, size: int, signed: Mapping[str, str] | None = None) -> None:
+    """PUT the output ``path`` (exactly ``size`` bytes, as hashed) to a presigned ``url``, with the
+    headers the address signs (``signed``), as they were named.
 
     No redirect is followed and the token is not sent: the address itself is the authority.
     Raises ``HttpFailure``, or ``OutputChanged`` when the file is no longer what was hashed.
     """
     body = FileBody(path, size)
     try:
-        _put(url, body, size)
+        _put(url, body, size, signed)
     finally:
         body.close()

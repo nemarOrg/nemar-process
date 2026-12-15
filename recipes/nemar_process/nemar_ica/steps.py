@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 RECIPE_ID = "nemar-ica"
-RECIPE_VERSION = "1.0.0-b5"
+RECIPE_VERSION = "1.0.0-b6"
 
 # The floor nemar-ica starts from: ``nemar-floor`` with the floor's own values, either run in the job (at
 # ``FLOOR_VERSION``, the floor's current version) or replayed from a stored floor's decisions
@@ -28,14 +28,17 @@ RECIPE_VERSION = "1.0.0-b5"
 # floor's part of the plan hashed under the floor's name and the version of the floor it came from (the
 # stored floor's, or ``FLOOR_VERSION`` in the job), which is that floor's own plan hash.
 FLOOR_RECIPE_ID = "nemar-floor"
-FLOOR_VERSION = "1.0.0-b5"
+FLOOR_VERSION = "1.0.0-b6"
 # The stored floor versions nemar-ica replays, written out (an exact set, never a pattern): versions whose
 # steps, decisions, plan and decisions file are the same. 1.0.0-b5 changed the floor's line-noise step,
 # its flatline step, its window step's call and what its files state, so nothing of 1.0.0-b3 or
-# 1.0.0-b4 is replayed: a stored floor of either is refused (``floor_version_refused``). A floor version
-# that changes a decision is added here only if nemar-ica's version moves with it;
-# ``tests/recipes/test_nemar_ica.py`` holds the set to contain ``FLOOR_VERSION``.
-FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b5"})
+# 1.0.0-b4 is replayed: a stored floor of either is refused (``floor_version_refused``). 1.0.0-b6 moved
+# the runner facts into the job's runner file and added the Zarr input's ``signal`` step after the
+# floor's last decision (nemar-cli ADR 0176), and decided nothing differently, so the floor products
+# stored at 1.0.0-b5 stay usable. A floor version that changes a decision is added here only if
+# nemar-ica's version moves with it; ``tests/recipes/test_nemar_ica.py`` holds the set to contain
+# ``FLOOR_VERSION``.
+FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b5", "1.0.0-b6"})
 
 STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 
@@ -183,15 +186,18 @@ LINE_NOISE_BEYOND_FLOOR = "line_noise_beyond_floor"
 # `no_line` and `frequency_not_measurable` warn of nothing.
 SOURCE_NOTCHED = "source_notched"
 DEFAULT_MAX_ITER = 4000
-# The components' scale: right after the fit, on both engines and on a fit moved to the CPU alike, each
-# component is scaled so that its mixing column (of `icawinv`) has a root mean square of 1, by eegprep's
-# own function, the rule EEGLAB's `eeg_checkset` applies by default (`option_scaleicarms`); ICLabel's
-# spectral feature is not scale invariant, so its classes follow the scale (docs/recipes.md). The four
-# stored matrices are the scaled ones and the sphere is unchanged. Two failures end the recording at
-# `ica` with `internal_error`, both decided after the call: RMS_SCALE_NOT_APPLIED when eegprep did not
-# scale (its option off, or a fit it returns as given: it leaves no mark in `etc`), RMS_SCALE_INEXACT
-# when it scaled and a column still misses the target by more than RMS_SCALE_TOLERANCE.
+# The components' scale: on both engines and on a fit moved to the CPU alike, each component is scaled
+# so that its mixing column (of `icawinv`) has a root mean square of 1, by eegprep's own function, which
+# eegprep itself calls at the end of every fit (RMS_SCALE_APPLIED_BY), the rule EEGLAB's `eeg_checkset`
+# applies by default (`option_scaleicarms`); ICLabel's spectral feature is not scale invariant, so its
+# classes follow the scale (docs/recipes.md). The recipe never scales: it checks the fit eegprep
+# returned. The four stored matrices are the scaled ones and the sphere is unchanged. Two failures end
+# the recording at `ica` with `internal_error`, both decided after the fit: RMS_SCALE_NOT_APPLIED when
+# eegprep did not scale (its option off, or a fit it returns as given: it leaves no mark in `etc`),
+# RMS_SCALE_INEXACT when it scaled and a column still misses the target by more than
+# RMS_SCALE_TOLERANCE.
 RMS_SCALE_FUNCTION = "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt"
+RMS_SCALE_APPLIED_BY = "eegprep"
 RMS_SCALE_TARGET = 1.0
 RMS_SCALE_TOLERANCE = 1e-9
 RMS_SCALE_NOT_APPLIED = "rms_scale_not_applied"

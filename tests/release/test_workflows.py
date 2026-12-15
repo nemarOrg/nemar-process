@@ -7,6 +7,8 @@ events start a workflow, which permission a job holds and which action a step tr
 from __future__ import annotations
 
 import fnmatch
+import json
+import math
 import os
 import re
 import shutil
@@ -1049,12 +1051,16 @@ def test_the_release_gate_runs_what_the_card_says_and_forbids_skipping_the_conta
     assert docker["env"] == {"NEMAR_REQUIRE_DOCKER": "1"}
     assert "continue-on-error" not in docker
     assert "if" not in docker
-    ci = (
-        "\n".join(s.get("run", "") for job in load("ci.yml")["jobs"].values() for s in job["steps"])
-        + "\n"
+    ci_jobs = load("ci.yml")["jobs"]
+    assert any(
+        line.endswith('--ignore=tests/images -m "not docker and not runner_stack"')
+        for line in run_lines(ci_jobs["launcher"])
     )
-    assert '--ignore=tests/images -m "not docker and not runner_stack"\n' in ci
-    assert 'tests/e2e -m "not apptainer and not docker and not runner_stack"\n' in ci
+    assert ci_jobs["recipes-e2e"]["env"]["NEMAR_REQUIRE_RUNTIME"] == "1"
+    assert run_lines(ci_jobs["recipes-e2e"]) == [
+        "uv run --frozen --group runtime --extra cpu pytest tests/e2e "
+        '-m "not apptainer and not docker and not runner_stack"',
+    ]
     for line in commands.splitlines():
         assert gate_line_leaves_out_the_runner_stack(line), line
     for unsafe in (
@@ -1230,7 +1236,12 @@ def test_every_required_check_is_reported_by_exactly_one_job():
     assert set(job_names(load(LINT))) == {"lint"}
     ci_names = set(job_names(load("ci.yml")))
     assert set(REQUIRED_ON_DEV) - {"lint", "bump-validator"} <= ci_names
-    assert ci_names - set(REQUIRED_ON_DEV) == {"docker backend (end to end)", "podman (rootless)"}
+    assert ci_names - set(REQUIRED_ON_DEV) == {
+        "docker backend (end to end)",
+        "podman (rootless)",
+        "recipes end to end",
+        *(f"recipes shard {group}" for group in range(1, 5)),
+    }
     assert set(RETIRED_CHECKS) & set(REQUIRED_ON_MAIN) == set()
 
 
@@ -1309,8 +1320,11 @@ def static_deploy_group_names() -> list[str]:
 def test_no_job_or_step_of_ci_can_hide_a_failure():
     ci = load("ci.yml")
     assert not contains_key(ci, "continue-on-error")
-    for name, job in ci["jobs"].items():
-        assert "if" not in job, name  # a skipped required job reports success
+    # A dependency failure must run the aggregator's guard. A skipped required job satisfies
+    # branch protection, so this is the only job-level condition allowed in CI.
+    assert {name: job["if"] for name, job in ci["jobs"].items() if "if" in job} == {
+        "recipes": "${{ always() }}",
+    }
     assert ci["permissions"] == {"contents": "read"}
     # Every step-level `if` of ci.yml, by step: a step that is skipped on a pull request would let a
     # required job pass without running what it is there for.
@@ -1330,8 +1344,70 @@ def test_no_job_or_step_of_ci_can_hide_a_failure():
         "docker": {},
         "podman": {},
         "static": dict.fromkeys(static_deploy_group_names(), ALWAYS),
+        "recipe-shards": {},
+        "recipes-e2e": {},
         "recipes": {},
     }
+
+
+def test_recipes_checks_both_results_before_combining_coverage():
+    job = load("ci.yml")["jobs"]["recipes"]
+    assert job["needs"] == ["recipe-shards", "recipes-e2e"]
+    assert job["steps"][0]["run"] == (
+        'test "${{ needs.recipe-shards.result }}" = success\n'
+        'test "${{ needs.recipes-e2e.result }}" = success\n'
+    )
+    download = next(
+        s for s in job["steps"] if s.get("uses", "").startswith("actions/download-artifact@")
+    )
+    assert download["with"] == {"pattern": "coverage-recipes-*", "merge-multiple": True}
+    report = step_named("ci.yml", "recipes", "Coverage of the recipes, the four shards combined")
+    assert job["steps"].index(download) < job["steps"].index(report)
+    assert report["run"].splitlines() == [
+        """test "$(find . -maxdepth 1 -type f -name '.coverage.recipes-*' | wc -l)" -eq 4""",
+        "uv run --frozen coverage combine",
+        "uv run --frozen coverage report --fail-under=85",
+    ]
+
+
+def test_recipe_shards_split_one_suite_into_four_groups():
+    job = load("ci.yml")["jobs"]["recipe-shards"]
+    strategy = job["strategy"]
+    assert strategy["fail-fast"] is False
+    matrix = strategy["matrix"]
+    assert matrix == {"group": [1, 2, 3, 4]}
+    assert job["env"]["NEMAR_REQUIRE_RUNTIME"] == "1"
+    assert job["env"]["NEMAR_REQUIRE_RELEASED_REPLAY"] == "1"
+    shard = step_named("ci.yml", "recipe-shards", "Recipe tests, one shard of four")
+    assert shard["run"] == (
+        "uv run --frozen --group runtime --extra cpu pytest tests/recipes --cov=recipes --cov-report= "
+        f"--splits {len(matrix['group'])} "
+        "--group ${{ matrix.group }} --splitting-algorithm least_duration "
+        "--durations-path tests/recipes/durations.json"
+    )
+    upload = next(
+        s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")
+    )
+    assert job["steps"].index(shard) < job["steps"].index(upload)
+    assert upload["with"] == {
+        "name": "coverage-recipes-${{ matrix.group }}",
+        "path": ".coverage.recipes-${{ matrix.group }}",
+        "include-hidden-files": True,
+        "if-no-files-found": "error",
+        "retention-days": 1,
+    }
+
+
+def test_recipe_shard_durations_map_node_ids_to_seconds():
+    durations = json.loads((ROOT / "tests/recipes/durations.json").read_text(encoding="utf-8"))
+    assert isinstance(durations, dict)
+    assert durations
+    for nodeid, seconds in durations.items():
+        assert nodeid.startswith("tests/recipes/"), nodeid
+        assert "::" in nodeid, nodeid
+        assert type(seconds) in (float, int), nodeid
+        assert math.isfinite(seconds), nodeid
+        assert seconds >= 0, nodeid
 
 
 # `static`: the former `images` and `deploy` jobs as one required check -------------------------------
@@ -1397,10 +1473,6 @@ def test_static_is_one_job_named_static_that_nothing_can_skip_or_soften():
     for step in job["steps"]:
         assert "continue-on-error" not in step, step.get("name")
         assert "||" not in step.get("run", ""), step.get("name")  # a `|| true` would hide a failure
-    for name, jobs in (("ci.yml", load("ci.yml")["jobs"]), (LINT, load(LINT)["jobs"])):
-        for key, each in jobs.items():
-            assert "if" not in each, (name, key)
-            assert "continue-on-error" not in each, (name, key)
 
 
 def test_static_names_every_check_by_the_group_it_came_from_and_runs_the_deploy_group_after_a_failure():
@@ -1480,6 +1552,7 @@ def test_the_nemar_cli_advisories_are_a_workflow_of_their_own_that_never_fails()
         "nemar-cli-observation-latest",
         "nemar-cli-tapis-latest",
         "nemar-cli-progress-latest",
+        "nemar-cli-runner-facts-latest",
     }
     for name, job in document["jobs"].items():
         assert job["continue-on-error"] is True, name

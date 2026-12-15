@@ -35,13 +35,15 @@ A dataset's cell for a checkpoint is `passed/total`, where the total is the numb
 
 ### `nemar-floor`
 
-From `STEP_ORDER` and `PRE_CHECKS` in `recipes/nemar_process/nemar_floor/steps.py`:
+From `STEP_ORDER`, `ZARR_STEPS` and `PRE_CHECKS` in `recipes/nemar_process/nemar_floor/steps.py`:
 
 | Step | Checkpoint |
 |---|---|
 | `load`, `signal_channels` | `import` |
 | `flatline`, `drift`, `line_noise_measure`, `line_noise`, `qc_amplitude`, `bad_channels`, `bad_windows` | `preprocess` |
-| `qc` | `quality` |
+| `qc`, then `signal` (the Zarr input only, from `1.0.0-b6`) | `quality` |
+
+`signal` writes a recording's cleaned EEG on the Zarr input ([recipes.md](recipes.md), "The cleaned EEG"); it is a step of that input's record that `STEP_ORDER` does not list, so the archive input never names it and `nemar-ica`'s map does not hold it.
 
 ### `nemar-ica`
 
@@ -110,7 +112,7 @@ Nothing here enters neuroschema's core: the metadata goes into neuroschema exten
 | Links to the signalJourney records | neuroschema `signalJourney`, written by NEMAR's backend | Built at the dataset and record levels; nemarOrg/nemar-cli#2416 serves the record level as `nemar.processing-record.v1` |
 | The plugin manifest and the live progress object | nemar-cli `shared/contract/`, pinned here ([contracts.md](contracts.md)) | Built |
 | The step-to-checkpoint map | recipe code here, printed by `nemar-recipe version` | Built |
-| NEMAR's rules for signalJourney records (view formats, size caps, the no-samples rule, metric naming) | signalJourney's `nemar` namespace (signalJourney#8); until then this repository checks the view formats and size caps (the views writer, `common/views.py`) and the metric naming (the plugin loader and `records.check`) on the records it writes, under `extensions.nemar` ([upstream.md](upstream.md)); the no-samples rule is checked by `tests/recipes/test_product_formats.py` (the floor's full product and the committed nemar-ica copy) and by `tests/e2e/test_nemar_ica_views_e2e.py` (a fresh nemar-ica run's product, `views_support.product_files`), each failing on any product file that is not TSV or JSON ([recipes.md](recipes.md)) | Planned upstream |
+| NEMAR's rules for signalJourney records (view formats, size caps, the no-samples rule, metric naming) | signalJourney's `nemar` namespace (signalJourney#8); until then this repository checks the view formats and size caps (the views writer, `common/views.py`) and the metric naming (the plugin loader and `records.check`) on the records it writes, under `extensions.nemar` ([upstream.md](upstream.md)); the no-samples rule is checked by `tests/recipes/test_product_formats.py` (the floor's full product on both inputs and the committed nemar-ica copy) and by `tests/e2e/test_nemar_ica_views_e2e.py` (a fresh nemar-ica run's product, `views_support.product_files`), each failing on any product file that is not TSV or JSON, with one exception: the floor's cleaned EEG on the Zarr input, `<entities>_desc-nemarfloor_eeg.bzx` (nemar-cli ADR 0176), which is allowed in the floor's product only ([recipes.md](recipes.md)) | Planned upstream |
 
 nemar-cli vendors neuroschema as one bundle in `shared/contract/neuroschema/`, with two roots, the dataset and the record document; this repository validates the objects it writes against that bundle by their `$id`, through its existing nemar-cli pin, so no third pin is added.
 

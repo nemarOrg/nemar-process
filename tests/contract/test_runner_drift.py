@@ -6,10 +6,10 @@ The nemar-cli commit this repository copies from is recorded once, in
 * The schema copy is the pinned bytes, and the runner's words, patterns and numbers are the schema's:
   these need no checkout and always run.
 * The copy and the TypeScript constants are compared with nemar-cli's own files at the pinned commit
-  (``git show <ref>:<path>``) when a checkout is available (``NEMAR_CLI_RUNNER_DIR``, or a ``nemar-cli``
+  (``git show <ref>:<path>``) when a checkout is available (``NEMAR_CLI_RUNNER_DIR``, else ``NEMAR_CLI_DIR``, else a ``nemar-cli``
   directory beside this checkout or its worktree directory). Locally, without one, they skip with a loud
   message; in CI the workflow checks out exactly the pinned commit and sets
-  ``NEMAR_REQUIRE_RUNNER_DRIFT=1``, which turns the skip into a failure.
+  ``NEMAR_REQUIRE_RUNNER_DRIFT=1`` (or ``NEMAR_REQUIRE_DRIFT=1``), which turns the skip into a failure.
 
 Python 3.9 compatible (it runs with the runner tests on the runner's floor).
 """
@@ -31,12 +31,15 @@ ROOT = Path(__file__).resolve().parents[2]
 PIN = json.loads((ROOT / "tests" / "contract" / "nemar-cli-runner-pin.json").read_text())
 SCHEMA = json.loads((ROOT / PIN["schema"]["copy"]).read_text(encoding="utf-8"))
 DEFS = SCHEMA["$defs"]
-REQUIRE = os.environ.get("NEMAR_REQUIRE_RUNNER_DRIFT") == "1"
+REQUIRE = "1" in (
+    os.environ.get("NEMAR_REQUIRE_RUNNER_DRIFT"),
+    os.environ.get("NEMAR_REQUIRE_DRIFT"),
+)
 END = r"(?![\s\S])"  # the schema's end of string, which is not `$` (a trailing newline passes `$`)
 
 
 def nemar_cli_checkout():
-    given = os.environ.get("NEMAR_CLI_RUNNER_DIR")
+    given = os.environ.get("NEMAR_CLI_RUNNER_DIR") or os.environ.get("NEMAR_CLI_DIR")
     candidates = (
         [Path(given)] if given else [ROOT.parent / "nemar-cli", ROOT.parent.parent / "nemar-cli"]
     )

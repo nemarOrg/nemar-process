@@ -1,0 +1,34 @@
+{
+  "PRIVATE_FILES": [
+    "_runner.json"
+  ],
+  "RUNNER_FACT_KEYS": [
+    "gpu_name",
+    "gpu_memory_cap_mb",
+    "gpu_allocator_limit_mb",
+    "allocator_limit_mb",
+    "parallel_width",
+    "width_before",
+    "width_after",
+    "baseline_bytes",
+    "baseline_mib",
+    "others_bytes",
+    "others_mib",
+    "threads",
+    "threadpools",
+    "num_threads",
+    "onnxruntime_threads",
+    "max_threads",
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS"
+  ],
+  "RUNNER_FACT_PARENTED": [
+    {
+      "parent": "parallel",
+      "member": "width"
+    }
+  ],
+  "RUNNER_FACT_COLUMNS": []
+}

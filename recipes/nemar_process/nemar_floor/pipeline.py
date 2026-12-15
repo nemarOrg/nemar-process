@@ -1,9 +1,10 @@
 """The floor on one loaded recording: a short, fixed sequence of eegprep calls, no file I/O.
 
 ``process`` takes a ``Loaded`` recording and returns a ``FloorResult``: the working copy, the masks
-eegprep reported, the plan as executed and the measurements. Nothing that carries samples is ever
-written (the product is TSV and JSON, written by ``outputs.py``), so the raw samples are never
-altered in outputs by construction.
+eegprep reported, the plan as executed and the measurements; it writes nothing. The product is TSV
+and JSON (``outputs.py``), and on the Zarr input the floor adds a last step, ``signal``, that writes
+the working copy after the bad-channel step as one ``_desc-nemarfloor_eeg.bzx`` per recording
+(``zarr_recipe.signal_stage``, nemar-cli ADR 0176). The raw source is never rewritten.
 
 Steps 2 to 8 act on one working copy, which becomes the loaded dataset after the signal channels are
 selected (the raw copy is dropped at once: a long recording is gigabytes per float64 copy). Every
@@ -33,7 +34,7 @@ from eegprep import (
 )
 
 # eegprep's own mask update after a channel removal, the function clean_flatlines, clean_channels and
-# clean_channels_nolocs call (eegprep 0.5.0 at the commit tests/recipe_support.py pins). It is a
+# clean_channels_nolocs call (eegprep 0.6.0 at the commit tests/recipe_support.py pins). It is a
 # private module: a change to it under a new pin is caught by gate I1
 # (tests/recipes/test_floor_replay_identity.py), which compares the header it writes.
 from eegprep.plugins.clean_rawdata.private.channel_removal import update_clean_channel_mask

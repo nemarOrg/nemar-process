@@ -351,6 +351,7 @@
   },
   "browser_transform_reason": null,
   "component_scale": {
+    "applied_by": "eegprep",
     "function": "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt",
     "target_rms": 1.0
   },
@@ -542,14 +543,8 @@
     "Pg1",
     "Pg2"
   ],
-  "gpu_memory_cap_mb": null,
-  "gpu_name": null,
   "iclabel": {
     "network": "iclabel.onnx",
-    "onnxruntime_threads": {
-      "inter_op": "default",
-      "intra_op": "default"
-    },
     "version": "default",
     "weights_sha256": "1f16c67ebdbd8e6a30759ab628b61b693a0c4011e35a20e538acbebc1d4ebce4"
   },
@@ -576,6 +571,13 @@
     "invsigmax": 100.0,
     "invsigmin": 1e-05,
     "iterations": 5,
+    "ll_history": [
+      -2.6465227328955403,
+      -2.586031086294052,
+      -2.5744104947976965,
+      -2.5708203665331437,
+      -2.5691952682645818
+    ],
     "lrate": 0.05,
     "max_iter": 5,
     "maxdecs": 3,
@@ -601,7 +603,6 @@
     "rholratefact": 0.5,
     "seed": 5489,
     "stop_reason": "max_iter",
-    "threads": 1,
     "torch": "2.12.1",
     "use_grad_norm": true,
     "use_min_dll": true,
@@ -615,7 +616,7 @@
   },
   "rank": 20,
   "recipe": "nemar-ica",
-  "recipeVersion": "1.0.0-b5",
+  "recipeVersion": "1.0.0-b6",
   "reference": "average",
   "reorder": "on",
   "seed": 5489,
@@ -634,11 +635,10 @@
   },
   "start": "pamica_seed",
   "stop_reason": "max_iter",
-  "threads": 1,
   "torch_cuda": null,
   "torch_version": "2.12.1",
   "versions": {
-    "eegprep": "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7",
+    "eegprep": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51",
     "onnxruntime": "1.32.0",
     "pamica": "0.4.0",
     "torch": "2.12.1"

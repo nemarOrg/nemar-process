@@ -234,7 +234,9 @@ def test_the_class_counts_are_eegpreps_and_the_metric_is_their_brain_share(ran, 
 
     fit, _ = decomposition
     plan, run, _ = ran
-    stats = eeg_icalabelstat(fit.eeg, verbose=False)  # the classified EEG nemar-ica holds
+    # The classification nemar-ica holds, as the plugin hands it over: the EEG's reject marks were
+    # sized by eeg_checkset at load, before there were components, so they are left out.
+    stats = eeg_icalabelstat({"etc": fit.eeg["etc"]}, verbose=False)
     view = prepared(run, "nemar-quality", "icclasses")
     (entry,) = view.declaration["data"]
     (written,) = view.files

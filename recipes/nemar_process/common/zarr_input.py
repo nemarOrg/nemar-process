@@ -1106,6 +1106,59 @@ class ServingStore(NamedTuple):
     labels: tuple[str, ...]
 
 
+class SignalSource(NamedTuple):
+    """What a signal written from a store copies of it, and the row that names it (nemar-cli ADR 0176):
+    the store root's attributes as it states them, each row's label and ``channel_type`` as its group
+    states them (None for a row that states no type), the objects of its ``events`` group by
+    store-relative path, exactly as read (None when the store has no ``events`` group), and the row
+    the job's input digest states for the store (``path``, ``group``, ``content_sha256``,
+    ``locations``). Read with the recording only on request (``ZarrSource.load(path, signal=True)``),
+    inside the same count of bytes and hosts as the rest of the store."""
+
+    root: dict[str, Any]
+    channels: tuple[tuple[str, str | None], ...]
+    events: dict[str, bytes] | None
+    row: dict[str, str]
+
+
+# The arrays biosigIO writes into a store's ``events`` group when it holds events (format version 2),
+# each one chunk long; a group with ``n_events`` 0 holds none of them.
+EVENT_ARRAYS = ("onset", "duration", "code")
+# What a data host answers for an object that does not exist: the public bucket says 403 to an
+# anonymous read of a key it does not hold, a plain server 404.
+NOT_FOUND = frozenset({403, 404})
+
+
+class _Missing(Exception):
+    """An object a store does not hold."""
+
+
+def chunk_keys(metadata: Mapping[str, Any]) -> list[str]:
+    """The keys of every chunk of a Zarr version 3 array with a regular grid, relative to the array,
+    from its ``zarr.json``: ``c/i/j`` with the default encoding (its separator), ``i.j`` with the
+    version 2 encoding. ``ValueError`` for any other grid or encoding."""
+    shape = [int(n) for n in metadata["shape"]]
+    grid = metadata["chunk_grid"]
+    if grid.get("name") != "regular":
+        raise ValueError("the chunk grid is not regular")
+    chunk = [int(n) for n in grid["configuration"]["chunk_shape"]]
+    if len(chunk) != len(shape) or any(n < 1 for n in chunk):
+        raise ValueError("the chunk shape does not fit the array")
+    encoding = metadata.get("chunk_key_encoding", {"name": "default"})
+    separator = encoding.get("configuration", {}).get("separator")
+    counts = [-(-size // step) for size, step in zip(shape, chunk, strict=True)]
+    keys: list[list[str]] = [[]]
+    for count in counts:
+        keys = [[*key, str(i)] for key in keys for i in range(count)]
+    if encoding.get("name") == "default":
+        joined = separator or "/"
+        return ["c" + joined + joined.join(key) if key else "c" for key in keys]
+    if encoding.get("name") == "v2":
+        joined = separator or "."
+        return [joined.join(key) if key else "0" for key in keys]
+    raise ValueError("the chunk key encoding is not one Zarr version 3 defines")
+
+
 CHANNEL_TYPES_MISMATCH = "channel_types_mismatch"
 
 
@@ -1334,17 +1387,18 @@ class ZarrSource:
 
     # -- the reads
 
-    def load(self, path: str) -> io.Loaded:
+    def load(self, path: str, *, signal: bool = False) -> io.Loaded:
         """Read one whole recording (``_load``); a store that was not read in full keeps the code it
-        failed with, for its unread row (``failures``)."""
+        failed with, for its unread row (``failures``). With ``signal``, what a signal written from
+        the recording copies of its store is read with it (``Loaded.signal``, a ``SignalSource``)."""
         try:
-            return self._load(path)
+            return self._load(path, signal)
         except RecordingError as error:
             if path not in self.contents:
                 self.failures[path] = error.code
             raise
 
-    def _load(self, path: str) -> io.Loaded:
+    def _load(self, path: str, signal: bool = False) -> io.Loaded:
         """Read one whole recording (level 0, physical units) as a loaded EEGLAB dictionary.
 
         A store whose read would pass ``max_bytes`` is skipped as ``too_large`` before any signal
@@ -1366,6 +1420,11 @@ class ZarrSource:
         past the merged sccn/eegprep#669, nemarOrg/nemar-process#147): a row with no stated type stays
         untyped, and no row's type is ever taken from another row. A row whose label is not the window's is
         ``convert_failed`` (``channel_types_mismatch``).
+
+        With ``signal`` (the floor on this input, which writes the recording's cleaned EEG), the store
+        root's ``zarr.json`` and the objects of its ``events`` group are read too, in the same count
+        of bytes and hosts as the rest of the store (``signal_objects``), and a failure to read them
+        is the store's read failure like any other.
         """
         from eegprep import eeg_checkset
         from eegprep_lean import load_recording, to_eeg
@@ -1380,6 +1439,7 @@ class ZarrSource:
         before = self.transport.bytes_read
         before_hosts = dict(self.transport.requests_by_host)
         unavailable = self.transport.unavailable
+        objects: tuple[dict[str, Any], dict[str, bytes] | None] | None = None
         try:
             try:
                 window = load_recording(
@@ -1390,6 +1450,7 @@ class ZarrSource:
                     index=self.index,
                 )
                 stated = self._stated_types(store, window)
+                objects = self.signal_objects(store) if signal else None
             except MemoryError as error:
                 raise RecordingError(OUT_OF_MEMORY, "load", type(error).__name__) from error
             except Exception as error:
@@ -1437,6 +1498,20 @@ class ZarrSource:
         # not the window's keeps its own detail (convert_failed, channel_types_mismatch)
         apply_types(eeg, stated)
         self.reader_locations[path] = reader_locations
+        signal_source = None
+        if objects is not None:
+            root, events = objects
+            signal_source = SignalSource(
+                root,
+                tuple(stated),
+                events,
+                {
+                    "path": path,
+                    "group": content.group,
+                    "content_sha256": content.sha256,
+                    "locations": content.locations,
+                },
+            )
         return io.Loaded(
             eeg=eeg,
             function=LOAD_FUNCTION,
@@ -1448,7 +1523,59 @@ class ZarrSource:
             power_line_hz_declared=self.declared_power_line(path),
             inputs=self.inputs(store.zarr, self.store_bytes[path]),
             serving=serving,
+            signal=signal_source,
         )
+
+    def _object(self, url: str, *, optional: bool = False) -> bytes:
+        """One object of a store, whole; with ``optional``, ``_Missing`` when the host says it does not
+        hold it (``NOT_FOUND``), which no read of a required object ever is."""
+        from eegprep_lean import TransportError
+
+        try:
+            return asyncio.run(self.transport.get(url, limit=MAX_OBJECT_BYTES)).body
+        except TransportError as error:
+            if optional and error.status in NOT_FOUND:
+                raise _Missing(url) from error
+            raise
+
+    def signal_objects(self, store: Any) -> tuple[dict[str, Any], dict[str, bytes] | None]:
+        """The store root's attributes, and the objects of its ``events`` group by store-relative path
+        (None when the store has no ``events`` group): what a signal written from the store copies
+        (nemar-cli ADR 0176 decisions 4 and 5).
+
+        The group's ``zarr.json`` is read, and, when it states ``n_events`` above 0, the ``zarr.json``
+        of each array biosigIO writes there (``EVENT_ARRAYS``) and every chunk its grid names; a chunk
+        the host does not hold is a chunk of fill values, which Zarr does not store, and is left out.
+        The bytes are kept exactly as read. A root that is not a JSON object with an ``attributes``
+        object is ``ValueError``.
+        """
+        base = self.index.store_url(store)
+        root_document = json.loads(self._object(base + "/zarr.json"))
+        attributes = root_document.get("attributes") if isinstance(root_document, dict) else None
+        if not isinstance(attributes, dict):
+            raise ValueError("the store root states no attributes object")
+        try:
+            group = self._object(base + "/events/zarr.json", optional=True)
+        except _Missing:
+            return attributes, None
+        events = {"events/zarr.json": group}
+        stated = json.loads(group).get("attributes", {}).get("n_events", 0)
+        if isinstance(stated, bool) or not isinstance(stated, int) or stated < 0:
+            raise ValueError("the events group states no count of events")
+        if stated == 0:
+            return attributes, events
+        for name in EVENT_ARRAYS:
+            array = "events/{}".format(name)
+            metadata = self._object("{}/{}/zarr.json".format(base, array))
+            events[array + "/zarr.json"] = metadata
+            for key in chunk_keys(json.loads(metadata)):
+                try:
+                    events["{}/{}".format(array, key)] = self._object(
+                        "{}/{}/{}".format(base, array, key), optional=True
+                    )
+                except _Missing:
+                    continue
+        return attributes, events
 
     def _stated_types(self, store: Any, window: Any) -> list[tuple[str, str | None]]:
         """Each row's label and the ``channel_type`` its group states (None when it states none or

@@ -48,6 +48,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 DEFAULT_FIXTURE = "/opt/smoke-fixture/smoke.set"
 # import name -> distribution name (None when the module is part of this repository)
@@ -83,7 +84,7 @@ def normalize(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def fail(reason: str) -> None:
+def fail(reason: str) -> NoReturn:
     raise SystemExit("smoke test failed: " + reason)
 
 
@@ -356,6 +357,8 @@ def native_binary() -> dict:
     channels = FIT_SHAPE[0]
     model = AMICANative(binary=AMICA15, threads=1, max_iter=FIT_ITERATIONS, seed=FIT_SEED)
     model.fit(fit_matrix())
+    if model.output_ is None:  # pamica types the fit's output as optional until a fit has run
+        fail("the native fit returned no output")
     unmixing = np.asarray(model.output_.W[:, :, 0])
     if unmixing.shape != (channels, channels) or not np.isfinite(unmixing).all():
         fail("the native fit did not return a finite {0}x{0} unmixing matrix".format(channels))

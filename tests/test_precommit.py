@@ -42,6 +42,10 @@ LOCK_FLAGS = frozenset({"--frozen", "--locked", "--no-sync"})
 OWNER_FLAGS = frozenset({"--fix", "--unsafe-fixes", "--exit-non-zero-on-fix"})
 RUFF_HOOK_ONLY = OWNER_FLAGS | {"--force-exclude"}
 RUFF_CI_ONLY = frozenset({"--check"})
+# A ty hook runs in an isolated environment of the default groups, the environment CI's `lint` job syncs:
+# a developer's environment may also hold the `runtime` group, whose packages the recipes import
+# unresolved on purpose (pyproject.toml's ty overrides), so ty there reports what CI never sees.
+TY_HOOK_ONLY = frozenset({"--isolated"})
 VERSION_WORD = re.compile(r"^[A-Za-z][\w.-]*(==|>=|<=|~=|@)\S")
 
 
@@ -152,7 +156,12 @@ def compare(hook: dict, mine: Command, ci: Command) -> list[str]:
     """What differs between a hook (whose entry parsed to `mine`) and the CI command it stands for."""
     name = hook["id"]
     found = []
-    if mine.uv_options != ci.uv_options:
+    options = mine.uv_options
+    if ci.tool == "ty":
+        if not set(options) >= TY_HOOK_ONLY:
+            found.append(f"{name}: a ty hook runs `uv run --isolated`, in CI's environment")
+        options = tuple(word for word in options if word not in TY_HOOK_ONLY)
+    if options != ci.uv_options:
         found.append(f"{name}: uv run options {mine.uv_options} differ from CI's {ci.uv_options}")
     passes_filenames = hook.get("pass_filenames", True)
     if ci.tool == "ty":
@@ -284,6 +293,12 @@ MUTATIONS = {
         pass_filenames=False
     ),
     "ty gets file names": lambda c: hook(c, "ty-check").update(pass_filenames=True),
+    "ty runs in the working environment": lambda c: hook(c, "ty-check").update(
+        entry=hook(c, "ty-check")["entry"].replace(" --isolated", "")
+    ),
+    "ruff runs isolated": lambda c: hook(c, "ruff-format").update(
+        entry=hook(c, "ruff-format")["entry"].replace("--frozen", "--frozen --isolated")
+    ),
     "ty changes its targets": lambda c: hook(c, "ty-check-floor").update(
         entry=hook(c, "ty-check-floor")["entry"].replace(" observer", "")
     ),

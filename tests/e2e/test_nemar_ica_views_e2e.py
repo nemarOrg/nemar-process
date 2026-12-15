@@ -97,6 +97,7 @@ DATASET_FILES = (
     "desc-nemarica_dataquality.json",
     "desc-nemarica_datagate.json",
     "desc-nemarica_recordings.tsv",
+    "desc-nemarica_runner.json",
     "desc-nemarica_signalJourney.json",
 )
 VIEWS = [
@@ -627,7 +628,6 @@ def test_i2_the_product_from_the_stored_floor_is_the_product_of_the_floor_run_he
     assert lineage["plan_hash"] == stored["extensions"]["nemar"]["floor_plan_hash"]
     for record in (job, stored):
         record["pipelineInfo"].pop("executionDate")
-        record["extensions"]["nemar"]["engine"].pop("threadpools")
         for step in record["processingSteps"]:
             step.pop("executionDateTime")
     assert job == stored

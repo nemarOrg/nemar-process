@@ -59,13 +59,19 @@ jobs:
       NEMAR_CLI_DIR: ${{ github.workspace }}/.nemar-cli
       NEMAR_TEST_SIF: ${{ github.workspace }}/.cache/runtime.sif
       # The live progress contract (ADR 0134): the schema and vectors copies and the constants are
-      # compared with nemar-cli at the progress pin; a missing checkout fails, never skips.
+      # compared with nemar-cli at the progress pin; a missing checkout fails, never skips. The .bzx
+      # packing rule's vectors and fixtures (card SIG1a) are pinned there too (`bzx_pack`), at the same
+      # commit, and compared through the same checkout and the same requirement.
       NEMAR_REQUIRE_PROGRESS_DRIFT: "1"
       NEMAR_CLI_PROGRESS_DIR: ${{ github.workspace }}/.nemar-cli-progress
       # The runner protocol schema is pinned at the same commit (it refers to the progress schema), so
       # the same checkout serves its drift test, which is required here too.
       NEMAR_REQUIRE_RUNNER_DRIFT: "1"
       NEMAR_CLI_RUNNER_DIR: ${{ github.workspace }}/.nemar-cli-progress
+      # The runner-fact lists the recipes vendor (card NP2) are compared with nemar-cli's at their own pin,
+      # by bun; a missing checkout fails, never skips.
+      NEMAR_REQUIRE_RUNNER_FACTS_DRIFT: "1"
+      NEMAR_CLI_RUNNER_FACTS_DIR: ${{ github.workspace }}/.nemar-cli-runner-facts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -109,6 +115,21 @@ jobs:
             /shared/
             /backend/src/routes/callbacks/compute-job-callbacks.ts
             /backend/src/services/compute-records.ts
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Read the nemar-cli pin of the runner-fact lists
+        id: runner-facts-pin
+        run: echo "ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-runner-facts-pin.json"))["ref"])')" >> "$GITHUB_OUTPUT"
+
+      - name: Check out nemar-cli at that commit (the runner-fact lists are compared with its own)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nemarOrg/nemar-cli
+          ref: ${{ steps.runner-facts-pin.outputs.ref }}
+          path: .nemar-cli-runner-facts
+          sparse-checkout: |
+            /shared/contract/derivative-public-view.ts
           sparse-checkout-cone-mode: false
           fetch-depth: 1
 
@@ -376,24 +397,74 @@ jobs:
         if: ${{ !cancelled() }}
         run: uv run --no-project --python 3.9 --with pytest --with jsonschema pytest tests/observer
 
-  recipes:
-    # The recipes run in the runtime environment (eegprep, NumPy, SciPy, threadpoolctl), which the
-    # development environment does not have; the tests need all of it, so the job syncs the lock's
-    # `runtime` group. Linux is also where the thread-pool assertions can observe a pool at all.
+  recipe-shards:
+    name: recipes shard ${{ matrix.group }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
     env:
       # In CI the recipe tests may not be skipped or left uncollected for want of eegprep.
+      NEMAR_REQUIRE_RUNTIME: "1"
+      # The released b5 floor replays only on Linux x86-64 (tests/fixtures/floor-b5-released); here
+      # that case may not be skipped.
+      NEMAR_REQUIRE_RELEASED_REPLAY: "1"
+      COVERAGE_FILE: .coverage.recipes-${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Recipe tests, one shard of four
+        run: uv run --frozen --group runtime --extra cpu pytest tests/recipes --cov=recipes --cov-report= --splits 4 --group ${{ matrix.group }} --splitting-algorithm least_duration --durations-path tests/recipes/durations.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-recipes-${{ matrix.group }}
+          path: .coverage.recipes-${{ matrix.group }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  recipes-e2e:
+    name: recipes end to end
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
       NEMAR_REQUIRE_RUNTIME: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
-      - name: Gates
-        run: uv run --frozen --group runtime --extra cpu pytest tests/recipes --cov=recipes --cov-fail-under=85
       # The launch end to end with the stand-in container runtime: the real launcher and the real
       # recipe on the fixture, against stand-in routes. The same test runs in the SIF in
       # image-nemar-python.yml, where the isolation is real.
       - name: Launch end to end (stand-in runtime)
         run: uv run --frozen --group runtime --extra cpu pytest tests/e2e -m "not apptainer and not docker and not runner_stack"
+
+  recipes:
+    needs: [recipe-shards, recipes-e2e]
+    # A skipped required check satisfies branch protection. Run the guard even after a dependency fails.
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Every shard and the end to end passed
+        run: |
+          test "${{ needs.recipe-shards.result }}" = success
+          test "${{ needs.recipes-e2e.result }}" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-recipes-*
+          merge-multiple: true
+      - name: Coverage of the recipes, the four shards combined
+        run: |
+          test "$(find . -maxdepth 1 -type f -name '.coverage.recipes-*' | wc -l)" -eq 4
+          uv run --frozen coverage combine
+          uv run --frozen coverage report --fail-under=85

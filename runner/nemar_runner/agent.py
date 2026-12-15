@@ -37,6 +37,7 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_CONFIG = 2
 EXIT_REFUSED = 3  # the Worker will not serve this runner: revoked, outdated, wrong protocol
+GIB = 1024**3
 
 
 class Agent:
@@ -64,6 +65,8 @@ class Agent:
         self.gpus = gpu.Pool(config, self.tuning)  # one lock per GPU, across this runner's jobs
         self._skipping: str | None = None  # why the last claim was declined, until one is sent
         self._threads: dict[str, threading.Thread] = {}  # by lease id
+        self._dirs: dict[str, str] = {}  # each live job's directory, by lease id (`disk_capacity`)
+        self._products = scratch.ProductReadings(self.tuning.product_reading_seconds)
         self._latest: dict[str, threading.Thread] = {}  # the newest run of each job id
         self._states: dict[str, str | None] = {}
         self._lock_fd: int | None = None
@@ -172,6 +175,7 @@ class Agent:
     def _reap(self) -> None:
         for lease in [j for j, t in self._threads.items() if not t.is_alive()]:
             del self._threads[lease]
+            self._dirs.pop(lease, None)
         for job_id in [j for j, t in self._latest.items() if not t.is_alive()]:
             del self._latest[job_id]
 
@@ -204,7 +208,9 @@ class Agent:
         asked = self.slots_for_a_claim(free)
         if asked < 1:
             return []
-        jobs, minimum = self.api.claim(asked, [self.config.runtime], self.config.arch)
+        jobs, minimum = self.api.claim(
+            asked, [self.config.runtime], self.config.arch, self.disk_capacity()
+        )
         if contract.version_older(self.version, minimum):
             self.refused = "runner_outdated"
             self.draining = True
@@ -214,6 +220,21 @@ class Agent:
             self._start(job)
             started.append(job)
         return started
+
+    def disk_capacity(self) -> int:
+        """The claim's `free_disk_bytes`: the runner's disk for products, its capacity and not what is
+        free after the jobs it holds. The free bytes of the root's volume, plus what each live job it
+        holds has written of its product (`out/`, read at most every `product_reading_seconds`:
+        `scratch.ProductReadings`), less the `max_scratch_gb` reserve, never below zero. The Worker
+        subtracts each held job's whole `disk_bytes`, which counts the product and no `scratch/` or
+        `home/`, so only the product is added back. A held job is never subtracted here. A reading
+        that fails raises, and no claim is sent."""
+        self._reap()
+        return scratch.capacity(
+            scratch.free_bytes(self.config.root),
+            self._products.total(self._dirs),
+            self.config.max_scratch_gb * GIB,
+        )
 
     def _start(self, job: contract.ClaimedJob) -> None:
         runner = JobRunner(
@@ -261,6 +282,7 @@ class Agent:
 
         thread = self.thread_class(target=work, name="job-{}-{}".format(job.id, job.lease_id[:8]))
         self._threads[job.lease_id] = thread
+        self._dirs[job.lease_id] = scratch.job_path(self.config.root, job.id, job.lease_id)
         self._latest[job.id] = thread
         try:
             thread.start()
