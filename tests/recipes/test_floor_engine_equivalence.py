@@ -16,6 +16,7 @@ from nemar_process.common import versions
 from nemar_process.common.recipe import Identity, RunRefused
 from nemar_process.nemar_ica import floor_source, steps
 
+PIN = "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"  # develop at 67ee52f3, the images' pin
 NEW = "0.5.0+4e98308309cce706970d890834a763eadae7dca1"  # sccn/eegprep#1139's merge
 OLD = "0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"  # sccn/eegprep#1061's merge
 
@@ -24,9 +25,10 @@ def engine(version: object, package: object = "eegprep") -> dict:
     return {"package": package, "version": version}
 
 
-def test_the_table_declares_the_1139_pin_equivalent_to_the_1061_pin_and_nothing_else():
+def test_the_table_declares_the_67ee52f_and_1139_pins_equivalent_to_the_1061_pin_and_nothing_else():
     assert dict(floor_source.FLOOR_ENGINE_EQUIVALENTS) == {
-        "eegprep@" + NEW: frozenset({"eegprep@" + OLD})
+        "eegprep@" + PIN: frozenset({"eegprep@" + OLD}),
+        "eegprep@" + NEW: frozenset({"eegprep@" + OLD}),
     }
     assert isinstance(floor_source.FLOOR_ENGINE_EQUIVALENTS, MappingProxyType)
 
@@ -37,6 +39,7 @@ def test_the_engine_of_the_run_is_admitted():
 
 
 def test_an_engine_the_table_declares_equivalent_is_admitted():
+    assert floor_source.engine_admitted(engine(OLD), engine(PIN))
     assert floor_source.engine_admitted(engine(OLD), engine(NEW))
 
 
@@ -45,6 +48,8 @@ def test_an_engine_the_table_declares_equivalent_is_admitted():
     [
         pytest.param(engine("0.4.0"), engine(NEW), id="another version"),
         pytest.param(engine(NEW), engine(OLD), id="the declaration is not symmetric"),
+        pytest.param(engine(NEW), engine(PIN), id="the previous pin under this one, not declared"),
+        pytest.param(engine(PIN), engine(NEW), id="this pin under the previous one"),
         pytest.param(engine(OLD), engine("0.5.0"), id="the bare version of the run"),
         pytest.param(engine("0.5.0"), engine(NEW), id="the bare version of the floor"),
         pytest.param(engine(OLD, "eegprep-lean"), engine(NEW), id="another package"),
@@ -111,7 +116,7 @@ def test_admit_takes_the_runs_engine_and_refuses_another():
 
 
 def test_admit_takes_a_floor_of_the_engine_declared_equivalent_to_the_runs():
-    """The runtime environment's eegprep is the #1139 pin (``pyproject.toml``); a move of the pin fails here
-    until the table is proven again for the new pin."""
-    assert RUN == NEW
+    """The runtime environment's eegprep is the pin (``pyproject.toml``, develop at 67ee52f3); a move of the
+    pin fails here until the table is proven again for the new pin."""
+    assert RUN == PIN
     assert floor_source.admit(stored(OLD), IDENTITY, "bids") is not None
