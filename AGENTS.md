@@ -14,6 +14,7 @@ Nothing in code, tests, docs, commit messages, issues or pull requests may name 
 Use placeholders such as `<tenant-base-url>`, `<account>` and `/path/to/...`.
 Real values live in secrets and in the gated documentation, never here.
 A test fixture that needs a URL uses `127.0.0.1` or a reserved example domain.
+A self-hosted runner's machine name, which GitHub prints in the logs of its jobs, is accepted in CI logs (owner, 2026-12-15); it is never written into a file, a commit or a pull request.
 
 ### No MATLAB, anywhere
 
