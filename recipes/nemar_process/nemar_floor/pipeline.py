@@ -34,7 +34,7 @@ from eegprep import (
 )
 
 # eegprep's own mask update after a channel removal, the function clean_flatlines, clean_channels and
-# clean_channels_nolocs call (eegprep 0.5.0 at the commit tests/recipe_support.py pins). It is a
+# clean_channels_nolocs call (eegprep 0.6.0 at the commit tests/recipe_support.py pins). It is a
 # private module: a change to it under a new pin is caught by gate I1
 # (tests/recipes/test_floor_replay_identity.py), which compares the header it writes.
 from eegprep.plugins.clean_rawdata.private.channel_removal import update_clean_channel_mask

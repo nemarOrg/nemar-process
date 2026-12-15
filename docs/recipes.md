@@ -219,7 +219,7 @@ It is the arithmetic of the peak and not a measurement, and the scale measuremen
 
 ## `nemar-floor` 1.0.0-b6: the steps
 
-Every call is eegprep at the commit the lock pins: eegprep 0.5.0 as the owner's `develop` branch says it, with every record naming the commit too (`0.5.0+<commit>`, below).
+Every call is eegprep at the commit the lock pins: eegprep 0.6.0 as the owner's `develop` branch says it (no release is 0.6.0), with every record naming the commit too (`0.6.0+<commit>`, below).
 The order is the plan's, which differs from the design's in one place (decision O1): flatline runs before the drift filter, on the unfiltered copy.
 With the drift filter first, planted flat segments of 6, 8, 12, 20 and 30 s were all missed, because the zero-phase filter spreads a step over about ten seconds and a filtered constant is no longer constant to within 20 machine epsilons; on the unfiltered copy all five were found.
 `tests/recipes/test_steps.py` plants a 6 s segment and shows both.
@@ -865,7 +865,7 @@ A published image that predates the change (`0.1.0-cpu`) still has the old name 
   It is the one output that keeps the reader's `reason` for a recording that writes no record of its own: nemar-ica's `iclabel_no_locations` fails before anything of the recording is written.
   A Zarr product is never merged (`aggregate` refuses the Zarr input of either recipe, above), so the map is always one run's.
   `reader` is `eegprep-lean@<version>+<commit>`, the commit read from how the package was installed.
-  The engine stays `eegprep@<installed version>` (`eegprep@0.5.0+<commit>` for the commit the lock pins), because the reader is a separate distribution recorded separately.
+  The engine stays `eegprep@<installed version>` (`eegprep@0.6.0+<commit>` for the commit the lock pins), because the reader is a separate distribution recorded separately.
 - **What was read, by content.** The index's digest names the index file, which changes whenever any one store of the dataset is converted again, so a derivative cannot be keyed on it.
   Each store read in full is named by the digest of what the recipe read instead (`nemar.store-content.v1`, the platform's definition, computed in `common/zarr_input.py` from the window eegprep-lean returned, never from the index): the SHA-256 of a header and then the physical values.
   The header is these lines, each ending in a line feed, as UTF-8: `nemar.store-content.v1`; `shape C S` (the channel and sample counts); `rate H`, the 16 lower-case hexadecimal digits of the window's rate (the serving rate; the rate the recording was acquired at, `original_rate`, is never read) as an IEEE-754 binary64, big-endian; `unit` and a space and the unit, or `unit` alone; one `label` line per channel, `label` and a space and the channel's label, or `label` alone; `data float64-le`.

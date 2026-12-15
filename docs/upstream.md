@@ -225,7 +225,7 @@ These changed and reach a recipe:
    `nemar-floor` (and `nemar-ica`'s floor, in the job or replayed) keeps the mask and discards the returned dataset (`nemar_floor/pipeline.py`, step 8), so no decision, table or mask moves.
    `vis_artifacts`, changed with it, is a plot no recipe calls.
 4. `pop_select` (sccn/eegprep#1132, `e22c7e30`): a removal range given by points or times that starts after the last sample is dropped with a warning, and a time range is clamped to the end with EEGLAB's round-off tolerance.
-   The recipes call `pop_select` with channel types only, never a point or time range, so the branch is not reached.
+   The recipes call `pop_select` only with channels (types, `channel=` or `nochannel=`), never a point or time range, so the branch is not reached.
 5. The EDF and BDF reader (sccn/eegprep#1132): `read_edf_bdf`, which `pop_load_frombids` uses for every EDF and BDF file, is split into `_open_edf_bdf`, `_record_gaps` and `_add_gap_boundaries` so that `pop_biosig` can add the boundaries of an `EDF+D` or `BDF+D` file too; `read_edf_bdf` reads the same samples and events (a gap's boundary latency lies inside the data for every record it can follow, so the new bound drops none).
    `pop_biosig`, which gains them, is not called by any recipe.
 

@@ -114,7 +114,7 @@ def engine_info(extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
     stamp does not already use, none of them holding a runner fact (``runner_facts.is_fact``: a thread
     count, a GPU's name, a memory cap), which only the runner file holds. ``torch`` and ``pamica`` are
     recorded when they are installed. ``version`` is eegprep's with the commit it was installed from
-    (``versions.distribution_version``: ``0.5.0+<commit>`` for a git install, the bare version for an
+    (``versions.distribution_version``: ``0.6.0+<commit>`` for a git install, the bare version for an
     index install).
 
     The build file, and the flavor file beside it, are read here too, and not recorded here (a
