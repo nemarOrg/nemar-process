@@ -14,11 +14,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 import yaml
 from repo_paths import CI_WORKFLOW, IMAGE_WORKFLOW, ROOT
 
+HOSTED = "runner.environment == 'github-hosted'"
+SELF_HOSTED = "runner.environment == 'self-hosted'"
 SHA_PIN = re.compile(r"^\s*(?:-\s+)?uses:\s+([\w./-]+)@([0-9a-f]{40})\s+#\s+v\d")
 PUBLISHING_JOBS = {"publish", "sign", "release"}
 
@@ -514,10 +517,11 @@ def test_the_cuda_flavor_has_no_actions_cache_and_the_cpu_flavor_keeps_its_own()
 
 
 @pytest.mark.parametrize("job", ["test", "publish", "sign"])
-def test_only_the_cuda_leg_frees_disk_space(job):
+def test_only_the_cuda_leg_frees_disk_space_and_only_on_a_hosted_runner(job):
     steps = named(workflow()["jobs"][job], "Free disk space")
     assert len(steps) == 1
-    assert steps[0]["if"] == "matrix.flavor == 'cuda'"
+    # never on the self-hosted runner, a persistent host with no password-less sudo
+    assert steps[0]["if"] == "matrix.flavor == 'cuda' && " + HOSTED
     assert "sudo rm -rf" in steps[0]["run"]
 
 
@@ -553,8 +557,9 @@ def test_the_cpu_smoke_does_not_hide_the_gpu_and_checks_flavor_cpu():
 def test_every_check_of_a_smoke_document_in_an_image_names_the_flavor_it_expects():
     text = IMAGE_WORKFLOW.read_text(encoding="utf-8")
     checks = [line for line in text.splitlines() if "python3 scripts/check_smoke_pins.py" in line]
-    # in each of test and sign: cpu container, cuda container, cpu SIF, cuda SIF
-    assert len(checks) == 8
+    # in each of test and sign: cpu container, cuda container, cpu SIF, cuda SIF; and in test the
+    # cuda container on the self-hosted runner's GPU
+    assert len(checks) == 9
     for line in checks:
         assert re.search(r"--image --flavor (cpu|cuda)\b", line), line
 
@@ -563,6 +568,12 @@ def test_every_check_of_a_smoke_document_in_an_image_names_the_flavor_it_expects
 # ---- and pushed and signed in both legs of `sign` ------------------------------------------------------
 
 DIRS_STEP = "Put Apptainer's directories on the largest filesystem"
+CONFIG_STEPS = {
+    "publish": "Keep the Docker configuration in this job (self-hosted)",
+    "sign": "Keep the Docker, Apptainer and Sigstore configuration in this job (self-hosted)",
+}
+CLEANUP_STEP = "Remove what this leg made on the self-hosted runner"
+SELF_HOSTED_HOUSEKEEPING = {CLEANUP_STEP, *CONFIG_STEPS.values()}
 INSTALL_STEP = "Install Apptainer"
 TEST_BUILD_STEP = "Build a SIF from the local image"
 SIZE_GATE_STEP = "Refuse a SIF at or over the size gate"
@@ -628,6 +639,8 @@ def test_the_launch_tests_are_cpu_only_and_the_sif_build_size_gate_and_smoke_run
     # steps run in one order, all of them after the image digest is signed and verified
     sign = workflow()["jobs"]["sign"]["steps"]
     for step in sign:
+        if step.get("name") in SELF_HOSTED_HOUSEKEEPING:
+            continue  # neither builds, sizes, smoke-tests, pushes nor signs anything
         blob = step.get("run", "") + step.get("name", "") + step.get("uses", "")
         if re.search(r"apptainer|SIF|oras |make_image_digests", blob):
             assert "if" not in step, step.get("name")
@@ -1193,10 +1206,11 @@ def test_the_end_to_end_step_chooses_the_length_of_the_nemar_ica_run_in_its_env_
     # condition changed, would not be the one expression above
     assert step["name"] == END_TO_END_STEP
     assert step["if"] == "matrix.flavor == 'cpu'"
-    assert (
-        step["run"]
-        == "uv run --frozen --group runtime --extra cpu pytest tests/e2e -m apptainer -v"
-    )
+    # the umask the launcher's SIF checks need (the self-hosted runner's service has 0002)
+    assert step["run"].splitlines() == [
+        "umask 0022",
+        "uv run --frozen --group runtime --extra cpu pytest tests/e2e -m apptainer -v",
+    ]
 
 
 def test_no_other_step_of_any_job_mentions_the_length_and_no_script_reads_the_base_branch():
@@ -1220,3 +1234,294 @@ def test_no_other_step_of_any_job_mentions_the_length_and_no_script_reads_the_ba
 def test_the_nemar_ica_module_reads_the_length_variable_the_workflow_sets():
     module = (ROOT / "tests/e2e/test_ica_launch.py").read_text(encoding="utf-8")
     assert ICA_LENGTH_VARIABLE in module
+
+
+# ---- where the jobs run: the self-hosted runner for test, publish and sign, never for a pull request ---
+
+RUNS_ON = (
+    "${{ github.event_name != 'pull_request' && "
+    'fromJSON(\'["self-hosted","nemar-process-gpu"]\') '
+    "|| 'ubuntu-24.04' }}"
+)
+GPU_STEP = "Smoke test the container image and nemar-ica on the GPU (cuda, self-hosted)"
+
+
+def all_jobs():
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for name, job in workflow(path)["jobs"].items():
+            yield path.name, name, job
+
+
+@pytest.mark.parametrize("job", ["test", "publish", "sign"])
+def test_the_image_jobs_run_on_the_self_hosted_runner_for_a_trusted_ref_only(job):
+    document = workflow()["jobs"][job]
+    # every pull request, from this repository or a fork, keeps the hosted runner
+    assert document["runs-on"] == RUNS_ON
+    # the runner queues its jobs without canceling one: no job-level group that could cancel a
+    # pending release leg
+    assert "concurrency" not in document
+
+
+def test_no_other_job_of_any_workflow_runs_on_a_self_hosted_runner():
+    placed = {("image-nemar-python.yml", job) for job in ("test", "publish", "sign")}
+    for workflow_name, name, job in all_jobs():
+        if (workflow_name, name) in placed:
+            continue
+        assert "self-hosted" not in json.dumps(job.get("runs-on")), (workflow_name, name)
+        assert "nemar-process-gpu" not in json.dumps(job.get("runs-on")), (workflow_name, name)
+    assert workflow()["jobs"]["release"]["runs-on"] == "ubuntu-24.04"
+    # the workflow-level group is unchanged: a newer push to a pull request still cancels its run
+    assert workflow()["concurrency"] == {
+        "group": "image-nemar-python-${{ github.ref }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
+def test_the_actions_cache_is_used_on_a_hosted_runner_only_and_the_test_leg_builds_with_the_daemon():
+    test = workflow()["jobs"]["test"]["steps"]
+    (buildx,) = [s for s in test if "docker/setup-buildx-action" in s.get("uses", "")]
+    assert buildx["with"]["driver"] == ("${{ " + HOSTED + " && 'docker-container' || 'docker' }}")
+    for job in ("test", "publish"):
+        steps = workflow()["jobs"][job]["steps"]
+        (build,) = [s for s in steps if "docker/build-push-action" in s.get("uses", "")]
+        assert build["with"]["builder"] == "${{ steps.buildx.outputs.name }}"
+        assert build["with"]["cache-from"] == ("${{ " + HOSTED + " && matrix.cache_from || '' }}")
+    (build,) = [s for s in test if "docker/build-push-action" in s.get("uses", "")]
+    assert build["with"]["cache-to"] == "${{ " + HOSTED + " && matrix.cache_to || '' }}"
+    # publish pushes from a BuildKit container on every runner, never made the default builder
+    publish = workflow()["jobs"]["publish"]["steps"]
+    (buildx,) = [s for s in publish if "docker/setup-buildx-action" in s.get("uses", "")]
+    assert buildx["with"] == {"use": False}
+    (build,) = [s for s in publish if "docker/build-push-action" in s.get("uses", "")]
+    assert "cache-to" not in build["with"]
+
+
+@pytest.mark.parametrize("job", ["publish", "sign"])
+def test_the_jobs_that_log_in_keep_the_docker_configuration_to_themselves_on_the_host(job):
+    steps = workflow()["jobs"][job]["steps"]
+    names = [s.get("name", "") for s in steps]
+    config = names.index(CONFIG_STEPS[job])
+    step = steps[config]
+    assert step["if"] == SELF_HOSTED
+    if job == "publish":
+        assert 'echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"' in step["run"]
+    else:
+        lines = [line.strip() for line in step["run"].splitlines()]
+        block = lines[lines.index("{") + 1 : lines.index('} >> "$GITHUB_ENV"')]
+        # the Docker and Apptainer configuration and cosign's trust root cache are this job's own
+        assert block == [
+            'echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config"',
+            'echo "APPTAINER_CONFIGDIR=$RUNNER_TEMP/apptainer-config"',
+            'echo "TUF_ROOT=$RUNNER_TEMP/sigstore"',
+        ]
+        # and cosign itself goes into the job's temporary directory, after this step
+        (installer,) = [s for s in steps if "sigstore/cosign-installer" in s.get("uses", "")]
+        assert installer["with"]["install-dir"] == "${{ runner.temp }}/cosign"
+        assert steps.index(installer) > config
+    # before any login, builder or registry command
+    for index, other in enumerate(steps):
+        blob = other.get("uses", "") + other.get("run", "")
+        if re.search(r"login-action|setup-buildx-action|registry login|cosign sign", blob):
+            assert index > config, (job, other.get("name"))
+
+
+def cleanup(job: str) -> dict:
+    return the_step(job, CLEANUP_STEP)
+
+
+@pytest.mark.parametrize("job", ["test", "sign"])
+def test_the_self_hosted_legs_remove_what_they_made_last_and_whatever_happened(job):
+    steps = workflow()["jobs"][job]["steps"]
+    assert steps[-1]["name"] == CLEANUP_STEP
+    step = cleanup(job)
+    assert step["if"] == "always() && " + SELF_HOSTED
+    run = step["run"]
+    assert "docker builder prune --builder default -f --max-used-space 40GB" in run
+    # the production runners' images are on the same daemon: nothing wider than this job's own
+    for other in workflow()["jobs"].values():
+        assert "system prune" not in step_commands(other)
+    assert " -a" not in run
+    assert "--all" not in run
+    assert "rm -rf nemar-python.sif" in run
+    assert "--keep-storage" not in run  # deprecated: buildx reads it as --max-used-space
+    assert 'exit "$status"' in run
+    if job == "test":
+        assert "docker image rm nemar-python:ci" in run
+        # nemar-ica's containers wrote as the image's user: the image removes it as root
+        assert (
+            "docker run --rm --network none --user 0:0 --entrypoint rm "
+            '--volume "$dir:/scratch" nemar-python:ci -rf /scratch/product'
+        ) in run
+    else:
+        assert 'docker image rm "ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}"' in run
+
+
+def test_the_publish_job_loads_nothing_into_the_daemon():
+    """Its builder, a container with its own cache, is removed by setup-buildx-action after the job."""
+    steps = workflow()["jobs"]["publish"]["steps"]
+    (build,) = [s for s in steps if "docker/build-push-action" in s.get("uses", "")]
+    assert "load" not in build["with"]
+    assert build["with"]["push"] is True
+    assert all(s.get("name") != CLEANUP_STEP for s in steps)
+
+
+def run_install(tmp_path, environment: str, version: str):
+    """The Install Apptainer step's own shell, with stand-ins for the commands it may call."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    (bin_dir / "apptainer").write_text(
+        "#!/bin/sh\necho 'apptainer version {}'\n".format(version), encoding="utf-8"
+    )
+    for command in ("sudo", "curl", "sha256sum"):
+        (bin_dir / command).write_text(
+            "#!/bin/sh\necho {} >> '{}'\nexit 97\n".format(command, calls), encoding="utf-8"
+        )
+    for tool in bin_dir.iterdir():
+        tool.chmod(0o755)
+    script = tmp_path / "install.sh"
+    script.write_text(the_step("sign", INSTALL_STEP)["run"], encoding="utf-8")
+    done = subprocess.run(
+        ["bash", "-e", str(script)],
+        env={
+            "PATH": "{}:{}".format(bin_dir, os.environ["PATH"]),
+            "HOME": str(tmp_path),
+            "RUNNER_TEMP": str(tmp_path),
+            "RUNNER_ENVIRONMENT": environment,
+            "APPTAINER_VERSION": workflow()["env"]["APPTAINER_VERSION"],
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    called = calls.read_text(encoding="utf-8").split() if calls.exists() else []
+    return done, called
+
+
+def test_the_self_hosted_runner_installs_nothing_and_needs_the_pinned_apptainer(tmp_path):
+    pinned = workflow()["env"]["APPTAINER_VERSION"]
+    done, called = run_install(tmp_path, "self-hosted", pinned)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert called == []  # no sudo, no download
+    assert "apptainer version {}, installed on the runner".format(pinned) in done.stdout
+
+
+def test_the_self_hosted_runner_refuses_an_apptainer_that_is_not_the_pin(tmp_path):
+    done, called = run_install(tmp_path, "self-hosted", "1.4.0")
+    assert done.returncode == 1
+    assert "::error::this runner has 'apptainer version 1.4.0'" in done.stdout
+    assert called == []
+
+
+def test_a_hosted_runner_still_downloads_and_installs_apptainer(tmp_path):
+    done, called = run_install(tmp_path, "github-hosted", "0.0.0")
+    # the download stand-in fails, so the step stops there: it went the installing way
+    assert done.returncode != 0
+    assert called == ["curl"]
+
+
+def test_apptainers_directories_use_mnt_only_on_a_hosted_runner():
+    run = the_step("test", DIRS_STEP)["run"]
+    assert 'if [ "$RUNNER_ENVIRONMENT" = "github-hosted" ] && [ -d /mnt ]; then' in run
+    # the only sudo of the step is inside that branch
+    lines = run.splitlines()
+    branch = next(i for i, line in enumerate(lines) if "[ -d /mnt ]" in line)
+    sudo = [i for i, line in enumerate(lines) if "sudo" in line]
+    assert sudo
+    assert all(i > branch for i in sudo)
+
+
+def test_the_gpu_smoke_runs_on_the_self_hosted_runner_only_and_demands_the_gpu():
+    step = the_step("test", GPU_STEP)
+    # the job reaches a self-hosted runner only through the GPU runner's label
+    assert step["if"] == "matrix.flavor == 'cuda' && " + SELF_HOSTED
+    run = step["run"]
+    assert "docker run --rm --gpus all nemar-python:ci python /opt/smoke.py > smoke-gpu.json" in run
+    assert "python3 scripts/check_smoke_pins.py --image --flavor cuda --gpu smoke-gpu.json" in run
+    assert "--ica-device cuda --ica-max-iter 5" in run
+    for fact in ('"device": "cuda"', '"device_reason": "requested"', '"fallback": False'):
+        assert fact in run, fact
+    # the no-GPU steps keep running on every runner, and no other step asks for the GPU
+    for name in ("Smoke test the container image (cuda", "Run nemar-ica on the fixture"):
+        (other,) = named(workflow()["jobs"]["test"], name)
+        assert other["if"] == "matrix.flavor == 'cuda'"
+    commands = "\n".join(step_commands(job) for job in workflow()["jobs"].values())
+    assert commands.count("--gpus") == 2  # the smoke and the nemar-ica run of this step
+    assert run.count("--gpus all") == 2
+
+
+def gpu_check_script(tmp_path):
+    run = the_step("test", GPU_STEP)["run"]
+    lines = run.splitlines()
+    start = next(i for i, line in enumerate(lines) if "<<'PY'" in line)
+    end = lines.index("PY", start)
+    script = tmp_path / "gpu_check.py"
+    script.write_text("\n".join(lines[start + 1 : end]) + "\n", encoding="utf-8")
+    return script
+
+
+def write_gpu_product(product, device="cuda", reason="requested", fallback=False, gpu="RTX"):
+    record = product / "sub-01" / "eeg" / "sub-01_task-x_desc-nemarica_signalJourney.json"
+    record.parent.mkdir(parents=True)
+    ica = {
+        "device_requested": "cuda",
+        "device": device,
+        "device_reason": reason,
+        "fallback": fallback,
+        "image_flavor": "cuda",
+        "torch_version": "2.12.1+cu129",
+    }
+    nemar = {"engine": "pamica-torch", "ica": {"engine": "pamica-torch", **ica}}
+    record.write_text(json.dumps({"extensions": {"nemar": nemar}}), encoding="utf-8")
+    facts = {"recordings": {"sub-01": {"extensions": {"nemar": {"ica": {"gpu_name": gpu}}}}}}
+    (product / "desc-nemarica_runner.json").write_text(json.dumps(facts), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("change", "passes", "says"),
+    [
+        ({}, True, "GPU smoke: nemar-ica ran on NVIDIA GeForce RTX 4090"),
+        ({"device": "cpu", "reason": "gpu_contended", "fallback": True}, False, "the GPU ran it"),
+        ({"gpu": None}, False, "names no GPU"),
+        ({"gpu": ""}, False, "names no GPU"),
+    ],
+)
+def test_the_gpu_record_check_passes_only_when_the_gpu_ran_and_is_named(
+    tmp_path, change, passes, says
+):
+    product = tmp_path / "product"
+    write_gpu_product(product, **{"gpu": "NVIDIA GeForce RTX 4090", **change})
+    done = subprocess.run(
+        [sys.executable, str(gpu_check_script(tmp_path)), str(product)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert (done.returncode == 0) is passes, done.stdout + done.stderr
+    assert says in done.stdout + done.stderr
+
+
+def test_the_docs_say_where_the_image_jobs_run():
+    docs = (ROOT / "docs" / "images.md").read_text(encoding="utf-8")
+    for text in (
+        "## Where the jobs run",
+        "the project's self-hosted GPU runner (label `nemar-process-gpu`)",
+        "Every pull request, from this repository or a fork, runs on GitHub-hosted runners",
+        "all outside collaborators",
+        "--max-used-space 40GB",
+    ):
+        assert text in docs, text
+
+
+def test_the_self_hosted_runner_gives_uv_a_cache_of_the_jobs_own_before_uv_runs():
+    steps = workflow()["jobs"]["test"]["steps"]
+    names = [s.get("name", "") for s in steps]
+    config = names.index("Keep uv's cache in this job (self-hosted)")
+    assert steps[config]["if"] == SELF_HOSTED
+    assert 'echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"' in steps[config]["run"]
+    for index, step in enumerate(steps):
+        if "setup-uv" in step.get("uses", "") or "uv run" in step.get("run", ""):
+            assert index > config, step.get("name", step.get("uses"))
+    assert '"$RUNNER_TEMP/uv-cache"' in cleanup("test")["run"]

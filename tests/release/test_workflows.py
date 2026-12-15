@@ -437,15 +437,37 @@ def test_the_flavor_matrix_never_widens_who_can_publish_or_sign():
     assert publish_legs == list(jobs["sign"]["strategy"]["matrix"]["flavor"]) == ["cpu", "cuda"]
 
 
+# The steps of publish and sign that may depend on the runner, each by its exact name and condition:
+# housekeeping that neither checks, pushes nor signs anything. Every other step's condition is the flavor.
+RUNNER_CONDITIONED = {
+    "Free disk space for the CUDA build": "matrix.flavor == 'cuda' && runner.environment == 'github-hosted'",
+    "Free disk space for the CUDA image": "matrix.flavor == 'cuda' && runner.environment == 'github-hosted'",
+    "Keep the Docker configuration in this job (self-hosted)": "runner.environment == 'self-hosted'",
+    "Keep the Docker, Apptainer and Sigstore configuration in this job (self-hosted)": (
+        "runner.environment == 'self-hosted'"
+    ),
+    "Remove what this leg made on the self-hosted runner": (
+        "always() && runner.environment == 'self-hosted'"
+    ),
+}
+
+
 def test_no_step_of_the_publish_or_sign_job_is_conditioned_on_anything_but_the_flavor():
     jobs = load(IMAGE_WORKFLOW.name)["jobs"]
     for job in ("publish", "sign"):
         for step in jobs[job]["steps"]:
             if "if" in step:
-                assert step["if"] in {
-                    "matrix.flavor == 'cuda'",
-                    "matrix.flavor == 'cpu'",
-                }, (job, step.get("name"), step["if"])
+                allowed = {"matrix.flavor == 'cuda'", "matrix.flavor == 'cpu'"}
+                if step.get("name") in RUNNER_CONDITIONED:
+                    allowed = {RUNNER_CONDITIONED[step["name"]]}
+                assert step["if"] in allowed, (job, step.get("name"), step["if"])
+    # the housekeeping steps run no guard: none of them fails the job on a check, logs in or pushes
+    for job in ("publish", "sign"):
+        for step in jobs[job]["steps"]:
+            if step.get("name") in RUNNER_CONDITIONED:
+                run = step.get("run", "")
+                for word in ("login", "push", "cosign", "merge-base", "check_"):
+                    assert word not in run, (job, step["name"], word)
 
 
 def test_the_sign_job_still_signs_after_the_pushed_digest_passed_its_smoke_test():
