@@ -132,7 +132,7 @@ The controls that would stop that are the owner's and are not yet in place (see 
 
 | Job | Runs on | Does |
 |---|---|---|
-| `test` | pull request, tag, dispatch | builds the flavor's image without pushing, as a dev build, and runs `smoke.py` inside it (the `cuda` leg with no GPU visible, see "The two flavors"); checks the built image's build file and its version, revision and build labels against the dev build it named; builds a SIF from the local image (Apptainer's temporary directory and cache on the filesystem with the most space available, `df -h` printed before Apptainer is installed and after the build, the exported archive removed after the build), refuses a SIF at or over the size gate ("The SIF's size", below), and runs `smoke.py` in it under `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths` (the `cuda` leg with `--no-gpu` and without `--nv`); the `cpu` leg also runs the launch end to end in that SIF; the `cuda` leg frees disk space first and has no GitHub Actions cache |
+| `test` | pull request, tag, dispatch | builds the flavor's image without pushing, as a dev build, and runs `smoke.py` inside it (the `cuda` leg with no GPU visible, see "The two flavors"); checks the built image's build file and its version, revision and build labels against the dev build it named; builds a SIF from the local image (Apptainer's temporary directory and cache on the filesystem with the most space available, `df -h` printed before Apptainer is installed and after the build, the exported archive removed after the build), refuses a SIF at or over the size gate ("The SIF's size", below), and runs `smoke.py` in it under `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths` (the `cuda` leg with `--no-gpu` and without `--nv`); the `cpu` leg also runs the launch end to end in that SIF; on the self-hosted runner the `cuda` leg also runs `smoke.py` and one tiny `nemar-ica` run on the GPU ("Where the jobs run", below); on a hosted runner the `cuda` leg frees disk space first; the `cuda` leg has no GitHub Actions cache |
 | `publish` | tag, dispatch from `main` | fails unless the commit is reachable from `main`; fails unless the version is the `pyproject.toml` version at the commit, a release, and the git tag `v<version>` points at the commit; fails unless the registry says `<version>-<flavor>` is absent (`scripts/check_tag_absent.py`, below); pushes `ghcr.io/nemarorg/nemar-python:<version>-<flavor>` and captures the digest, as the output `digest_<flavor>` |
 | `sign` | after `publish` | refuses an empty digest, smoke-tests the pushed digest, refuses to sign unless the pushed digest's build file and labels equal the version step's version, the run's commit and `release`, and only then signs it and verifies the signature; each leg then builds the SIF from that digest, refuses it at or over the size gate, smoke-tests it (the `cuda` leg with `--no-gpu` and without `--nv`), fails unless the registry says the SIF tag is absent (the same script), pushes it to `oras://ghcr.io/nemarorg/nemar-python-sif:sha256-<hex>` and prints the push's wall time beside the SIF's size, fails unless the pushed artifact, fetched by its digest, is one layer whose digest is the SHA-256 of the SIF it built, signs and verifies the artifact, and writes its digest file |
 | `release` | tag only | attaches `nemar-python-<version>-cpu-digests.json` and `nemar-python-<version>-cuda-digests.json` to the release of the tag; an existing asset of either name is an error, never overwritten |
@@ -159,6 +159,35 @@ Exactly 404 means the tag is absent and the run goes on; 200 means it exists and
 Every other answer also stops the run before anything is pushed: another 2xx, a redirect (never followed), 401, 403, 429, a 5xx, a token exchange that fails, a TLS or network error, an empty reply, a missing credential.
 No text in a reply is searched, so an error that merely contains "404", "unknown" or "not found" is not taken for an absence.
 `tests/images/test_publish_guards.py` runs the steps' shell against a stand-in registry for each of these, and the "not on `main`" guard in a throwaway git repository.
+
+### Where the jobs run
+
+`test`, `publish` and `sign` run on the project's self-hosted GPU runner (label `nemar-process-gpu`), at a lower priority than the production NEMAR runners on the same host.
+It has Docker with the `nvidia` runtime and Apptainer at the pinned version.
+They moved there because the `cpu` leg's real pAMICA run took hours on a 4-core hosted runner, and because only there can the `cuda` leg also run on a GPU.
+`release` stays on `ubuntu-24.04`, and so does every job of the other workflows (`lint`, the recipe shards and the rest).
+
+The self-hosted runner runs these jobs for trusted refs only: a push (on this workflow, the `image-nemar-python-v*` tag) and a `workflow_dispatch` from `main`.
+Every pull request, from this repository or a fork, runs on GitHub-hosted runners.
+The repository is public, and a pull request's code would otherwise run on a persistent host whose Docker daemon production shares;
+the `runs-on` expression gives a pull request `ubuntu-24.04`, where the legs run as they did before (the `cuda` leg frees disk space, the `cpu` leg uses the GitHub Actions cache, Apptainer is installed from its pinned package, and there is no GPU step).
+`publish` and `sign` never run on a pull request at all.
+The repository also requires approval before a workflow runs for a pull request from any outside collaborator (the fork-approval setting "all outside collaborators").
+
+On the self-hosted runner:
+
+- The runner takes one job at a time and queues the others without canceling any, so `test`, `publish` and `sign` carry no job-level concurrency group (a group could cancel a pending release leg); the workflow-level group still cancels a superseded pull request run.
+- `test` builds with the Docker daemon's own BuildKit (the `docker` driver), whose cache stays on the host between jobs; `publish` pushes from a BuildKit container that is not made the default builder and is removed, with its cache, at the end of the job, so the digest it reports is the pushed manifest's.
+- Nothing is installed with `sudo`: the "Install Apptainer" step fails unless the installed Apptainer is the pinned version, and Apptainer's directories stay under `RUNNER_TEMP`.
+- The end-to-end step sets `umask 0022`: the runner's service runs with umask 0002, and the launcher refuses a SIF directory its group can write (`sif_root_unsafe`).
+- uv's cache is the job's own, under `RUNNER_TEMP`: the runner user's cache is shared with every other uv process on the host, and a lock one of them held on a git source made the first run's `uv run` give up after 300 seconds.
+- `publish` and `sign` keep the Docker configuration (and `sign` the Apptainer configuration and cosign's Sigstore trust root cache, `TUF_ROOT`) under `RUNNER_TEMP`, so their registry logins never touch the runner user's own, which the production runners share; `sign` installs cosign under `RUNNER_TEMP` too, on every runner.
+- The `cuda` leg of `test` also runs `smoke.py` with the GPU visible (`docker run --gpus all`, checked with `check_smoke_pins.py --gpu`) and one 5-iteration `nemar-ica` run on the fixture with `--ica-device cuda`, whose record must say `device` `cuda`, `device_reason` `requested` and `fallback` false, and whose runner file must name the GPU; the log prints `GPU smoke: nemar-ica ran on <GPU name>`.
+  The steps with no GPU visible run there too.
+- The last step of `test` and of `sign` runs whatever happened before it: it removes the image the leg built or pulled, the SIF, uv's cache and Apptainer's directories, removes the files `nemar-ica`'s containers wrote as the image's user (by running the image as root on that directory only), and bounds the daemon's build cache with `docker builder prune --builder default -f --max-used-space 40GB` (the meaning the deprecated `--keep-storage` now has).
+  It never runs `docker system prune -a`: the production runners' images are on the same daemon.
+
+`tests/images/test_workflow.py` pins the `runs-on` expression, the absence of a job-level concurrency group, the conditions of these steps and the cleanup, and runs the "Install Apptainer" step's shell with stand-ins for both kinds of runner.
 
 ### The SIF's size
 
@@ -253,6 +282,7 @@ With `--no-gpu` it fails if torch sees a GPU.
 It then runs `nemar-recipe version` and prints what it said; `scripts/check_smoke_pins.py` requires it to name the pinned eegprep and the registered recipes, and, for an image, requires that it ran as the script on the path and not as the module.
 `scripts/check_smoke_pins.py` compares the document with `pyproject.toml` and `uv.lock`: every pin and every locked version must match, nothing that leads to MATLAB or Octave may be installed, torch must be the flavor's build (a version the lock takes from the CPU index for `cpu`, and for an image the `+cpu` build; the `+cu129` build for `cuda`, which must also list its GPU architectures), Python must be the 3.12 series, and, for an image, the thread and hash environment and the `/opt/venv` prefix must be as the Dockerfile sets them, the flavor must be the one the workflow expects (`--flavor`), and the native binary's digest, `ldd` result and fit must be as above.
 With `--no-gpu` it also requires that torch saw no GPU and that the CPU fit is there.
+With `--gpu` it requires that torch saw a GPU and that `smoke.py` ran without `--no-gpu` (the `cuda` leg on the self-hosted runner); the two flags exclude each other.
 The fixture is synthetic and a smoke input only (see its README); the scientific fixture is `tests/fixtures/eeg/`, which the recipes' tests and the launch end to end use.
 
 The pull-request job's `cpu` leg also runs the launch end to end in the SIF it just built: `tests/e2e/test_floor_launch.py` runs the real launcher against a stand-in data plane that serves the scientific fixture, runs `nemar-recipe run nemar-floor` in the SIF as a job would, uploads to stand-in outputs routes, and compares the result with a direct run of the same fixture.
@@ -274,6 +304,7 @@ Re-running that run does not help, because a re-run reuses the original event an
 Nothing is published on the strength of a short run: the tag and the dispatch run the full length before `publish`, which needs this job.
 
 The `cuda` leg runs one tiny `nemar-ica` run in its image with no GPU visible, and checks that the record says the CPU ran (`device` `cpu`, `device_reason` `no_gpu`, `fallback` true, `image_flavor` `cuda`, torch `2.12.1+cu129`): the image and the path the registry uses.
+On the self-hosted runner it also runs one on the GPU ("Where the jobs run").
 
 ## Published images
 
