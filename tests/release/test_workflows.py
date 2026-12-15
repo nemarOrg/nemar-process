@@ -20,7 +20,16 @@ import docker_support
 import pytest
 import release_support
 from nemar_runner import install
-from release_support import BOT_EMAIL, WORKFLOWS, load, render, run_steps, triggers
+from release_support import (
+    BOT_EMAIL,
+    WORKFLOWS,
+    evaluate,
+    job_runs,
+    load,
+    render,
+    run_steps,
+    triggers,
+)
 from repo_paths import CI_WORKFLOW, IMAGE_WORKFLOW, ROOT
 from test_workflow_runs import World
 
@@ -254,9 +263,40 @@ def test_no_workflow_starts_on_every_tag(name):
 def test_the_image_workflows_tag_trigger_is_unchanged():
     on = triggers(load(IMAGE_WORKFLOW.name))
     assert on["push"]["tags"] == ["image-nemar-python-v*"]
-    assert "branches" not in on["push"]
+    assert on["push"]["branches"] == ["dev"]
     for tag in ("v1.2.3", "nemar-launch-v0.1.0"):
         assert not matches("image-nemar-python-v*", tag)
+
+
+# `runs-on` of the image legs: a condition, then the self-hosted label, else the hosted image.
+SELF_HOSTED_RUNS_ON = re.compile(
+    r"\$\{\{ (?P<condition>.+) && fromJSON\('\[\"self-hosted\",\"nemar-process-gpu\"\]'\) "
+    r"\|\| 'ubuntu-24\.04' \}\}"
+)
+
+
+def test_a_push_to_dev_runs_the_image_test_on_the_self_hosted_runner_and_publishes_nothing():
+    document = load(IMAGE_WORKFLOW.name)
+    dev = {"github.event_name": "push", "github.ref": "refs/heads/dev"}
+    pull = {"github.event_name": "pull_request", "github.ref": "refs/pull/7/merge"}
+    # `test` runs for a dev push, on the self-hosted label; a pull request keeps the hosted runner
+    assert job_runs(document, "test", dev)
+    found = SELF_HOSTED_RUNS_ON.fullmatch(document["jobs"]["test"]["runs-on"])
+    assert found is not None, document["jobs"]["test"]["runs-on"]
+    assert evaluate(found["condition"], dev) is True
+    assert evaluate(found["condition"], pull) is False
+    # an allowlist: an event other than a push or a dispatch keeps the hosted runner
+    for event in ("pull_request_target", "merge_group", "workflow_run", "schedule"):
+        assert evaluate(found["condition"], {"github.event_name": event}) is False, event
+    assert evaluate(found["condition"], {"github.event_name": "workflow_dispatch"}) is True
+    # nothing that pushes, signs or releases: `publish` does not run, and `sign` and `release` need it
+    assert not job_runs(document, "publish", dev)
+    assert document["jobs"]["sign"]["needs"] == "publish"
+    assert "publish" in document["jobs"]["release"]["needs"]
+    assert not job_runs(document, "release", dev)
+    # the image tag still reaches `publish`
+    tag = {"github.event_name": "push", "github.ref": "refs/tags/image-nemar-python-v1.2.3"}
+    assert job_runs(document, "publish", tag)
 
 
 def test_the_image_workflow_is_byte_identical_to_the_base_it_was_branched_from():
@@ -416,7 +456,13 @@ def test_the_image_workflow_cannot_be_called_by_another_workflow():
 def test_the_flavor_matrix_never_widens_who_can_publish_or_sign():
     workflow = load(IMAGE_WORKFLOW.name)
     # the trigger, the default permission, the three jobs' privileges and the release condition
-    assert triggers(workflow)["push"] == {"tags": ["image-nemar-python-v*"]}
+    # (a push to dev, for the pull request's paths, reaches `test` only: the test below)
+    on = triggers(workflow)
+    assert on["push"] == {
+        "branches": ["dev"],
+        "tags": ["image-nemar-python-v*"],
+        "paths": on["pull_request"]["paths"],
+    }
     assert workflow["permissions"] == {"contents": "read"}
     jobs = workflow["jobs"]
     assert jobs["publish"]["permissions"] == {"contents": "read", "packages": "write"}
@@ -437,15 +483,37 @@ def test_the_flavor_matrix_never_widens_who_can_publish_or_sign():
     assert publish_legs == list(jobs["sign"]["strategy"]["matrix"]["flavor"]) == ["cpu", "cuda"]
 
 
+# The steps of publish and sign that may depend on the runner, each by its exact name and condition:
+# housekeeping that neither checks, pushes nor signs anything. Every other step's condition is the flavor.
+RUNNER_CONDITIONED = {
+    "Free disk space for the CUDA build": "matrix.flavor == 'cuda' && runner.environment == 'github-hosted'",
+    "Free disk space for the CUDA image": "matrix.flavor == 'cuda' && runner.environment == 'github-hosted'",
+    "Keep the Docker configuration in this job (self-hosted)": "runner.environment == 'self-hosted'",
+    "Keep the Docker, Apptainer and Sigstore configuration in this job (self-hosted)": (
+        "runner.environment == 'self-hosted'"
+    ),
+    "Remove what this leg made on the self-hosted runner": (
+        "always() && runner.environment == 'self-hosted'"
+    ),
+}
+
+
 def test_no_step_of_the_publish_or_sign_job_is_conditioned_on_anything_but_the_flavor():
     jobs = load(IMAGE_WORKFLOW.name)["jobs"]
     for job in ("publish", "sign"):
         for step in jobs[job]["steps"]:
             if "if" in step:
-                assert step["if"] in {
-                    "matrix.flavor == 'cuda'",
-                    "matrix.flavor == 'cpu'",
-                }, (job, step.get("name"), step["if"])
+                allowed = {"matrix.flavor == 'cuda'", "matrix.flavor == 'cpu'"}
+                if step.get("name") in RUNNER_CONDITIONED:
+                    allowed = {RUNNER_CONDITIONED[step["name"]]}
+                assert step["if"] in allowed, (job, step.get("name"), step["if"])
+    # the housekeeping steps run no guard: none of them fails the job on a check, logs in or pushes
+    for job in ("publish", "sign"):
+        for step in jobs[job]["steps"]:
+            if step.get("name") in RUNNER_CONDITIONED:
+                run = step.get("run", "")
+                for word in ("login", "push", "cosign", "merge-base", "check_"):
+                    assert word not in run, (job, step["name"], word)
 
 
 def test_the_sign_job_still_signs_after_the_pushed_digest_passed_its_smoke_test():
