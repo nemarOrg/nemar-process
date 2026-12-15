@@ -16,7 +16,7 @@ The owner was asked whether to re-make the floors, hold the pin, or tolerate the
 1. **A declared equivalence, not a wildcard.**
    `floor_source.FLOOR_ENGINE_EQUIVALENTS` maps this run's engine string to the older engine strings declared to make the same floor, written out as exact strings, never a pattern.
    It is neither symmetric nor transitive.
-   Its only entry maps `eegprep@0.5.0+4e98308309cce706970d890834a763eadae7dca1` to `{eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7}`.
+   Its first entry maps `eegprep@0.5.0+4e98308309cce706970d890834a763eadae7dca1` to `{eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7}`; the amendment below adds a second.
    A stored floor is refused `floor_engine_differs` only when its engine is neither the run's nor in the run's entry (`floor_source.engine_admitted`).
 2. **The replay stays the guard.**
    The equivalence lifts the run-wide refusal and nothing else.
@@ -29,6 +29,13 @@ The owner was asked whether to re-make the floors, hold the pin, or tolerate the
    An entry is added only with a floor that released code stored under the older engine, kept as a fixture, and replayed under the run's engine with no `replay_mismatch` by a test required in CI on Linux x86-64 (`NEMAR_REQUIRE_RELEASED_REPLAY=1` in the `recipes` job), which fails `floor_engine_differs` with the entry removed.
    The entry above is proven by `tests/fixtures/floor-b5-released` (made by image 0.1.10 under `172b4d48`) and the `released` cases of `tests/recipes/test_ica_from_floor.py`, and the unit rule by `tests/recipes/test_floor_engine_equivalence.py`.
    A comment above the constant says so.
+
+## Amendment of 2026-12-14: the move to `develop` at 67ee52f3
+
+The owner decided that the pin `eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51` (sccn/eegprep `develop` at the merge of #1171) gets an entry with the same set, `{eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7}`, and that the `4e983083` entry stays; neither declares the other.
+The evidence is the inventory of the 111 commits in [upstream.md](../upstream.md) ("The move to `develop` at 67ee52f"):
+no floor decision moves, and `clean_windows` (sccn/eegprep#1171) changes only the dataset it returns, never the mask the floor keeps.
+The proof is the same released `1.0.0-b5` floor replayed under the new engine on Linux x86-64 in CI, and `tests/recipes/test_floor_engine_equivalence.py` holds the table.
 
 ## What stays refused
 

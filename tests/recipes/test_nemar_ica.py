@@ -1648,7 +1648,7 @@ def test_a_merge_of_product_directories_states_no_device_count_and_keeps_every_r
 def test_every_version_text_of_eegprep_names_the_commit_under_the_pin(cli, tiny):
     _, _, product, _ = tiny
     nemar = product.record["extensions"]["nemar"]
-    assert nemar["engine"]["version"] == PINNED_EEGPREP_TEXT == "0.5.0+" + PINNED_EEGPREP_COMMIT
+    assert nemar["engine"]["version"] == PINNED_EEGPREP_TEXT == "0.6.0+" + PINNED_EEGPREP_COMMIT
     eegprep_steps = [
         step for step in product.record["processingSteps"] if step["software"]["name"] == "eegprep"
     ]

@@ -99,6 +99,13 @@ REPLAY_MISMATCH = "replay_mismatch"
 # required in CI on Linux x86-64 (``NEMAR_REQUIRE_RELEASED_REPLAY=1``) that fails with the entry removed.
 FLOOR_ENGINE_EQUIVALENTS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
+        # `develop` at 67ee52f3 (eegprep 0.6.0, sccn/eegprep#1171's merge) over #1061's, the owner's
+        # decision of 2026-12-14: no commit since #1139's moves a floor decision (docs/upstream.md, "The
+        # move to `develop` at 67ee52f"), and the released 1.0.0-b5 floor replays under it
+        # (tests/recipes/test_ica_from_floor.py, the ``released`` cases)
+        "eegprep@0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51": frozenset(
+            {"eegprep@0.5.0+172b4d483ba64782a42a27fcc928162a39708db7"}
+        ),
         # sccn/eegprep#1139's merge (pAMICA's log-likelihood history) over #1061's: the released
         # 1.0.0-b5 floor (tests/fixtures/floor-b5-released) replays under it
         # (tests/recipes/test_ica_from_floor.py, the ``released`` cases)

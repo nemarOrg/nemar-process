@@ -48,7 +48,7 @@
         "python": "3.12.16",
         "scipy": "1.18.1",
         "torch": "2.12.1",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "fallbacks": [],
       "fallbacks_truncated": 0,
@@ -78,13 +78,13 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:5e56374dafd12c2b2997277da8f530b4f15608fd4012237d8090988ce41df3ad": 1
+        "sha256:c38c96c736cc43fe9dc1ccb1a9635dd2ad732946b8bcdd2f485cca38291dc42d": 1
       },
       "plan_hashes_truncated": 0,
       "process": {
         "build": "source",
         "commit": null,
-        "version": "0.1.11-dev8"
+        "version": "0.1.11-dev10"
       },
       "profile": "dataset",
       "recipe": {
@@ -103,7 +103,7 @@
           21,
           282.0,
           200.0,
-          "sha256:5e56374dafd12c2b2997277da8f530b4f15608fd4012237d8090988ce41df3ad",
+          "sha256:c38c96c736cc43fe9dc1ccb1a9635dd2ad732946b8bcdd2f485cca38291dc42d",
           "pamica-torch",
           20,
           56400,
@@ -122,7 +122,7 @@
           55.0,
           0.023719,
           null,
-          "55f28b89cd815db9ffe6a38b01ae31b9a176113a4ebd3e2b48f8e48fbb8244ae"
+          "d68e9e60bf46a0bdfcdb8acc800e2af0de1fe9bbb4e2fe04cad3ae14476081d2"
         ]
       ],
       "recordings_table": {
@@ -161,20 +161,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "0de9664d776d9863ab35608c6c955f0a36dadefbed8c86d7727e483e2999d8a5",
+        "sha256": "91b7b61348893942861991ea64c13932f3671ba5f4e330a1fa5c527c0e251491",
         "size": 719
       },
       "report": {
         "discovered_count": 1,
-        "engine_version": "nemar-ica@1.0.0-b6/eegprep==0.5.0+4e98308309cce706970d890834a763eadae7dca1/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "engine_version": "nemar-ica@1.0.0-b6/eegprep==0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-13T08:03:37Z",
+        "finished_utc": "2026-12-15T05:38:15Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-13T08:03:31Z",
+        "started_utc": "2026-12-15T05:37:58Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -185,7 +185,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-13T08:03:37Z",
+    "executionDate": "2026-12-15T05:38:15Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b6"
@@ -227,7 +227,7 @@
         "functionCall": "eegprep.pop_load_frombids",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "load"
     },
@@ -265,7 +265,7 @@
         "functionCall": "eegprep.pop_select",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "signal_channels"
     },
@@ -304,7 +304,7 @@
         "functionCall": "eegprep.clean_flatlines",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "flatline"
     },
@@ -344,7 +344,7 @@
         "functionCall": "eegprep.clean_drifts",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "drift"
     },
@@ -401,7 +401,7 @@
         "functionCall": "eegprep.functions.sigprocfunc.spectopo.compute_spectra",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "line_noise_measure"
     },
@@ -532,7 +532,7 @@
         "functionCall": "eegprep.zapline_plus",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "line_noise"
     },
@@ -579,7 +579,7 @@
         "functionCall": "eegprep.clean_channels",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "bad_channels"
     },
@@ -648,7 +648,7 @@
         "functionCall": "eegprep.clean_windows",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "bad_windows"
     },
@@ -734,7 +734,7 @@
         "functionCall": "eegprep.clean_asr",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "asr"
     },
@@ -769,7 +769,7 @@
         "functionCall": "eegprep.pop_reref",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "reref"
     },
@@ -804,7 +804,7 @@
         "functionCall": "eegprep.pop_runica",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "ica"
     },
@@ -839,7 +839,7 @@
         "functionCall": "eegprep.pop_iclabel",
         "name": "eegprep",
         "url": "https://github.com/sccn/eegprep",
-        "version": "0.5.0+4e98308309cce706970d890834a763eadae7dca1"
+        "version": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51"
       },
       "stepId": "iclabel"
     }

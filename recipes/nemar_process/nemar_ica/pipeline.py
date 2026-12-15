@@ -8,10 +8,11 @@ channels it found are already removed from its working copy;
 ``clean_asr`` with its state kept and the owner's cutoff of 30, the share of samples it repairs
 measured (``asrBurstFraction``; nothing is cut); ``pop_reref`` to the average;
 ``pop_runica`` with the engine asked for and AMICA's convergence stops (its sample rejection's
-schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy, its components then
-scaled to mixing columns of root mean square 1 by eegprep's ``scale_ica_to_rms_microvolt``
-(``scale_components``, EEGLAB's default; a fit eegprep left unscaled ends ``rms_scale_not_applied``,
-one it scaled whose columns still miss 1 ``rms_scale_inexact``);
+schedule recorded, the rejection off), on the ASR-repaired, re-referenced copy, its components
+scaled to mixing columns of root mean square 1 by eegprep itself inside the fit, with its
+``scale_ica_to_rms_microvolt`` (EEGLAB's default), and the scale then checked, never applied again
+(``scale_components``; a fit eegprep left unscaled ends ``rms_scale_not_applied``, one it scaled whose
+columns still miss 1 ``rms_scale_inexact``);
 ``pop_iclabel``.
 The chain is the same on both inputs, and the record states what the fit
 was given (``decomposition_input``: the steps that shaped it, the channels, the unit and the
@@ -633,7 +634,7 @@ def run_decomposition(
     from eegprep.functions.popfunc.eeg_pamica import PamicaFitError
 
     try:
-        fitted = pop_runica(eeg, gui=False, **call)
+        fitted = pop_runica(without_scale_marks(eeg), gui=False, **call)
     except PamicaFitError as error:
         raise RecordingError(ICA_DEGENERATE, "ica", type(error).__name__) from error
     if settings.native:
@@ -675,13 +676,31 @@ def decompose(
 
 def component_scale() -> dict[str, Any]:
     """What the plan's ``ica`` step and ``_ica.json`` state of the components' scale (``scale_components``):
-    the function's qualified name and the root mean square each mixing column is scaled to."""
-    return {"function": steps.RMS_SCALE_FUNCTION, "target_rms": steps.RMS_SCALE_TARGET}
+    the function's qualified name, the root mean square each mixing column is scaled to, and who calls
+    the function (eegprep, inside the fit; this recipe only checks the result)."""
+    return {
+        "function": steps.RMS_SCALE_FUNCTION,
+        "target_rms": steps.RMS_SCALE_TARGET,
+        "applied_by": steps.RMS_SCALE_APPLIED_BY,
+    }
 
 
 # The mark eegprep's ``scale_ica_to_rms_microvolt`` leaves in ``EEG["etc"]`` when, and only when, it
 # scales a fit (its copies of the weights and the sphere before the scaling).
 RMS_SCALE_MARKS = ("icaweights_beforerms", "icasphere_beforerms")
+
+
+def without_scale_marks(eeg: dict[str, Any]) -> dict[str, Any]:
+    """``eeg`` without any earlier scale mark in ``etc`` (a set EEGLAB saved after scaling a fit carries
+    them), so that a mark on the fit is eegprep's word on that fit alone. ``eeg`` itself is unchanged:
+    the copy is shallow and shares the data; ``eeg`` is returned as it is when it has no mark."""
+    etc = eeg.get("etc")
+    if not isinstance(etc, dict) or not any(mark in etc for mark in RMS_SCALE_MARKS):
+        return eeg
+    return {
+        **eeg,
+        "etc": {key: value for key, value in etc.items() if key not in RMS_SCALE_MARKS},
+    }
 
 
 def check_rms_scale(eeg: dict[str, Any], applied: bool) -> None:
@@ -706,26 +725,23 @@ def check_rms_scale(eeg: dict[str, Any], applied: bool) -> None:
 
 
 def scale_components(eeg: dict[str, Any]) -> dict[str, Any]:
-    """The fit with each component scaled so its mixing column has a root mean square of 1, by
-    eegprep's own ``scale_ica_to_rms_microvolt`` (``steps.RMS_SCALE_FUNCTION``), as EEGLAB's
-    ``eeg_checkset`` does by default: each activation times a positive gain, its mixing column divided
-    by it. It scales ``eeg`` in place and returns it. The decomposition, the back-projection, each
-    component's variance and the sphere are unchanged, up to floating-point rounding; the weights, the
-    mixing and the unmixing are the scaled ones.
+    """The fit as eegprep returned it, held to EEGLAB's default scale: each component's mixing column at
+    a root mean square of 1. ``eeg`` is returned unchanged; the recipe never scales.
 
-    Whether eegprep scaled is read from eegprep itself: the function writes ``RMS_SCALE_MARKS`` into
-    ``etc`` only when it scales, so any earlier mark is cleared before the call and its presence after
-    it is the answer; then the result is checked (``check_rms_scale``), never assumed."""
-    from eegprep.functions.popfunc._ica_utils import scale_ica_to_rms_microvolt
+    eegprep scales every fit nemar-ica makes itself, inside ``pop_runica``: each engine's wrapper
+    (pAMICA's and the AMICA binary's included) ends with ``scale_ica_to_rms_microvolt``
+    (``steps.RMS_SCALE_FUNCTION``), as EEGLAB's ``eeg_checkset`` does by default, each activation times
+    a positive gain and its mixing column divided by it, and keeps the weights and the sphere it was
+    given in ``etc`` (``RMS_SCALE_MARKS``). A second call here would leave the matrices as they are and
+    overwrite those copies with the scaled ones, and a fit could no longer be replayed from them.
 
+    Whether eegprep scaled is read from eegprep itself: the function writes every one of
+    ``RMS_SCALE_MARKS`` into ``etc`` only when it scales, and the fit's input carries none
+    (``without_scale_marks``), so their presence on the fit is the answer; then the result is checked
+    (``check_rms_scale``), never assumed. A fit moved to the CPU is judged the same way."""
     etc = eeg.get("etc")
-    if isinstance(etc, dict):
-        for mark in RMS_SCALE_MARKS:
-            etc.pop(mark, None)
-    scaled = scale_ica_to_rms_microvolt(eeg)
-    etc = scaled.get("etc")
-    check_rms_scale(scaled, isinstance(etc, dict) and RMS_SCALE_MARKS[0] in etc)
-    return scaled
+    check_rms_scale(eeg, isinstance(etc, dict) and all(mark in etc for mark in RMS_SCALE_MARKS))
+    return eeg
 
 
 def component_variance(eeg: dict[str, Any], rank: int) -> list[float]:
@@ -877,7 +893,7 @@ def process(
         # call without it, so the plan hash does not cover it, and the runner file holds it
         recorded, call_facts = runner_facts.split(call)
         # every later step (the checks, the variance, the browser matrix, the plugins, ICLabel) and
-        # every stored matrix sees the components at EEGLAB's default scale
+        # every stored matrix sees the components at EEGLAB's default scale, eegprep's, checked here
         eeg = scale_components(eeg)
         check_components(eeg, rank)
         variance = component_variance(eeg, rank)

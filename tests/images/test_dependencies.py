@@ -23,6 +23,7 @@ from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.tags import compatible_tags, cpython_tags, mac_platforms
 from packaging.utils import canonicalize_name, parse_wheel_filename
+from recipe_support import PINNED_EEGPREP_VERSION
 from repo_paths import LOCK, PYPROJECT, ROOT
 
 EXACT_PINS = {"mne": "1.13.2", "pamica": "0.4.0", "onnxruntime": "1.32.0"}
@@ -96,8 +97,8 @@ def test_eegprep_takes_the_six_extras_and_never_the_matlab_one():
 
 
 def test_eegprep_is_one_full_commit_of_develop_and_not_a_branch_a_tag_or_a_release():
-    """No release holds pAMICA's `pop_runica` and the ASR state, and `develop` still says 0.5.0 like
-    the release that has neither, so records name the commit too (`common/versions.py`)."""
+    """No release holds pAMICA's `pop_runica` and the ASR state, and `develop` says a version no
+    release is (`PINNED_EEGPREP_VERSION`), so records name the commit too (`common/versions.py`)."""
     eegprep = next(r for r in runtime_requirements() if canonicalize_name(r.name) == "eegprep")
     assert eegprep.url is not None
     match = re.fullmatch(r"git\+https://github\.com/sccn/eegprep@([0-9a-f]{40})", eegprep.url)
@@ -105,7 +106,7 @@ def test_eegprep_is_one_full_commit_of_develop_and_not_a_branch_a_tag_or_a_relea
     assert not eegprep.specifier  # no version pin beside it: the commit is the pin
     locked = next(p for p in load_lock()["package"] if p["name"] == "eegprep")
     assert locked["source"]["git"].endswith("#" + match.group(1))
-    assert locked["version"] == "0.5.0"
+    assert locked["version"] == PINNED_EEGPREP_VERSION
 
 
 def test_numpy_and_scipy_are_declared_and_left_to_the_lock():
