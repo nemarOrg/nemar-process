@@ -1206,10 +1206,11 @@ def test_the_end_to_end_step_chooses_the_length_of_the_nemar_ica_run_in_its_env_
     # condition changed, would not be the one expression above
     assert step["name"] == END_TO_END_STEP
     assert step["if"] == "matrix.flavor == 'cpu'"
-    assert (
-        step["run"]
-        == "uv run --frozen --group runtime --extra cpu pytest tests/e2e -m apptainer -v"
-    )
+    # the umask the launcher's SIF checks need (the self-hosted runner's service has 0002)
+    assert step["run"].splitlines() == [
+        "umask 0022",
+        "uv run --frozen --group runtime --extra cpu pytest tests/e2e -m apptainer -v",
+    ]
 
 
 def test_no_other_step_of_any_job_mentions_the_length_and_no_script_reads_the_base_branch():

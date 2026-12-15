@@ -461,7 +461,11 @@ jobs:
           NEMAR_REQUIRE_RUNTIME: "1"
           NEMAR_RECIPE_SIF: ${{ github.workspace }}/nemar-python.sif
           NEMAR_ICA_E2E_LENGTH: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && 'short' || 'full' }}
-        run: uv run --frozen --group runtime --extra cpu pytest tests/e2e -m apptainer -v
+        # `umask 0022`: the self-hosted runner's service runs with umask 0002, and the launcher refuses a
+        # SIF directory the group can write (`sif_root_unsafe`); a hosted runner already has 0022.
+        run: |
+          umask 0022
+          uv run --frozen --group runtime --extra cpu pytest tests/e2e -m apptainer -v
 
       # The self-hosted runner keeps its disk and its Docker daemon between jobs, and the production
       # runners' images live on the same daemon: the leg removes what it made, whatever happened
