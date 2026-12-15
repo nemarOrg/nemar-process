@@ -238,6 +238,7 @@ The rest reach no recipe:
 - Tests, help pages and the changelog, and the pinned EEGLAB test reference (#1132).
 
 The floor's golden decisions and plan hashes did not move, and no test of the floor or of the readers changed with the move.
+By the owner's decision of 2026-12-14, `floor_source.FLOOR_ENGINE_EQUIVALENTS` declares `eegprep@0.6.0+67ee52f3...` equivalent to `eegprep@0.5.0+172b4d48...`, as it declared `4e983083`, so the floors production stored under image 0.1.10 stay usable; the released `1.0.0-b5` floor's replay on Linux x86-64 in CI is the entry's proof ([ADR 0002](decisions/0002-floor-from-an-equivalent-eegprep-engine.md)).
 
 ### Gaps found by the `nemar-floor` recipe (phase 3, 2026-11-04 and 2026-11-05)
 
