@@ -1242,7 +1242,7 @@ ON_THIS_REPOSITORY = (
     "github.event.pull_request.head.repo.full_name == github.repository)"
 )
 RUNS_ON = (
-    "${{ " + ON_THIS_REPOSITORY + ' && fromJSON(\'["self-hosted","hallu-nemar-process"]\') '
+    "${{ " + ON_THIS_REPOSITORY + ' && fromJSON(\'["self-hosted","nemar-process-gpu"]\') '
     "|| 'ubuntu-24.04' }}"
 )
 GPU_STEP = "Smoke test the container image and nemar-ica on the GPU (cuda, self-hosted)"
@@ -1263,7 +1263,7 @@ def test_the_image_jobs_run_on_the_self_hosted_runner_unless_a_fork_asked(job):
     concurrency = document["concurrency"]
     assert concurrency["cancel-in-progress"] is False
     assert concurrency["group"] == (
-        "${{ " + ON_THIS_REPOSITORY + " && format('hallu-nemar-process-image-{0}', matrix.flavor) "
+        "${{ " + ON_THIS_REPOSITORY + " && format('nemar-process-gpu-image-{0}', matrix.flavor) "
         "|| format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, "
         "matrix.flavor) }}"
     )
@@ -1275,7 +1275,7 @@ def test_no_other_job_of_any_workflow_runs_on_a_self_hosted_runner():
         if (workflow_name, name) in placed:
             continue
         assert "self-hosted" not in json.dumps(job.get("runs-on")), (workflow_name, name)
-        assert "hallu" not in json.dumps(job.get("runs-on")), (workflow_name, name)
+        assert "nemar-process-gpu" not in json.dumps(job.get("runs-on")), (workflow_name, name)
     assert workflow()["jobs"]["release"]["runs-on"] == "ubuntu-24.04"
     # the workflow-level group is unchanged: a newer push to a pull request still cancels its run
     assert workflow()["concurrency"] == {
@@ -1432,7 +1432,8 @@ def test_apptainers_directories_use_mnt_only_on_a_hosted_runner():
 
 def test_the_gpu_smoke_runs_on_the_self_hosted_runner_only_and_demands_the_gpu():
     step = the_step("test", GPU_STEP)
-    assert step["if"] == "matrix.flavor == 'cuda' && runner.name == 'hallu-nemar-process'"
+    # the job reaches a self-hosted runner only through the GPU runner's label
+    assert step["if"] == "matrix.flavor == 'cuda' && " + SELF_HOSTED
     run = step["run"]
     assert "docker run --rm --gpus all nemar-python:ci python /opt/smoke.py > smoke-gpu.json" in run
     assert "python3 scripts/check_smoke_pins.py --image --flavor cuda --gpu smoke-gpu.json" in run
@@ -1504,8 +1505,7 @@ def test_the_docs_say_where_the_image_jobs_run():
     docs = (ROOT / "docs" / "images.md").read_text(encoding="utf-8")
     for text in (
         "## Where the jobs run",
-        "`hallu-nemar-process`",
-        "`gh-runner-nemar-process.service`",
+        "the project's self-hosted GPU runner (label `nemar-process-gpu`)",
         "from a fork",
         "--max-used-space 40GB",
     ):

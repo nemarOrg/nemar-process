@@ -162,8 +162,8 @@ No text in a reply is searched, so an error that merely contains "404", "unknown
 
 ### Where the jobs run
 
-`test`, `publish` and `sign` run on the self-hosted runner labeled `hallu-nemar-process`: the systemd user service `gh-runner-nemar-process.service` on Hallu, which runs at nice 10, below the production NEMAR runners on the same host.
-The host has 32 cores, an RTX 4090, Docker with the `nvidia` runtime, and Apptainer at the pinned version.
+`test`, `publish` and `sign` run on the project's self-hosted GPU runner (label `nemar-process-gpu`), at a lower priority than the production NEMAR runners on the same host.
+It has Docker with the `nvidia` runtime and Apptainer at the pinned version.
 They moved there because the `cpu` leg's real pAMICA run took hours on a 4-core hosted runner, and because only there can the `cuda` leg also run on a GPU.
 `release` stays on `ubuntu-24.04`, and so does every job of the other workflows (`lint`, the recipe shards and the rest).
 

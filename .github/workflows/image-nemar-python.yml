@@ -20,11 +20,10 @@ name: image-nemar-python
 # ruleset on `image-nemar-python-v*`, branch protection on main, or an environment with required
 # reviewers can do, and they are the repository owner's (docs/images.md, "What is not verified").
 #
-# Where the jobs run. `test`, `publish` and `sign` run on the self-hosted runner labeled
-# `hallu-nemar-process`: the systemd user service `gh-runner-nemar-process.service` on Hallu, at nice
-# 10, below the production NEMAR runners on the same host (32 cores, an RTX 4090, Docker with the
-# `nvidia` runtime, Apptainer installed). The CPU leg's real pAMICA run took hours on a 4-core hosted
-# runner, and only there can the CUDA leg also run on a GPU. A pull request from a fork never runs on
+# Where the jobs run. `test`, `publish` and `sign` run on the project's self-hosted GPU runner (label
+# `nemar-process-gpu`), at a lower priority than the production NEMAR runners on the same host (Docker
+# with the `nvidia` runtime, Apptainer installed). The CPU leg's real pAMICA run took hours on a 4-core
+# hosted runner, and only there can the CUDA leg also run on a GPU. A pull request from a fork never runs on
 # it: the repository is public, and a fork's code would run on a persistent host that shares its
 # Docker daemon with production, so such a pull request keeps `ubuntu-24.04` (the `runs-on`
 # expression). One image job per flavor at a time runs there (a job-level concurrency group: the
@@ -87,9 +86,9 @@ jobs:
   test:
     name: build and smoke test (${{ matrix.flavor }})
     # The self-hosted runner, except for a pull request from a fork (the header).
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","hallu-nemar-process"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","nemar-process-gpu"]') || 'ubuntu-24.04' }}
     concurrency:
-      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('hallu-nemar-process-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
+      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('nemar-process-gpu-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
       cancel-in-progress: false
     # The full-length nemar-ica run (a pull request into main, the tag, the dispatch) fits pAMICA at the
     # recipe's 4000 iterations: the last full run (2000 iterations) took 25.8 minutes, 15.7 of them in the
@@ -233,9 +232,11 @@ jobs:
       # smoke document must say torch saw the GPU (`check_smoke_pins.py --gpu`), and one tiny pAMICA
       # run of nemar-ica on the fixture with `--ica-device cuda` must say in its record that the GPU
       # ran it, not the CPU fallback, and name the GPU in the job's runner file. A hosted runner has no
-      # GPU, so a fork's pull request skips this step.
+      # GPU, so a fork's pull request skips this step. A step cannot read the runner's labels: this
+      # job reaches a self-hosted runner only through the `nemar-process-gpu` label of its `runs-on`,
+      # so a self-hosted runner here is that one.
       - name: Smoke test the container image and nemar-ica on the GPU (cuda, self-hosted)
-        if: matrix.flavor == 'cuda' && runner.name == 'hallu-nemar-process'
+        if: matrix.flavor == 'cuda' && runner.environment == 'self-hosted'
         run: |
           set -euo pipefail
           docker run --rm --gpus all nemar-python:ci python /opt/smoke.py > smoke-gpu.json
@@ -500,9 +501,9 @@ jobs:
     if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/image-nemar-python-v') || github.ref == 'refs/heads/main')
     # The self-hosted runner (the header); the expression is the test job's, and this job never runs
     # on a pull request.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","hallu-nemar-process"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","nemar-process-gpu"]') || 'ubuntu-24.04' }}
     concurrency:
-      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('hallu-nemar-process-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
+      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('nemar-process-gpu-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
       cancel-in-progress: false
     timeout-minutes: 60
     permissions:
@@ -652,9 +653,9 @@ jobs:
     name: sign the ${{ matrix.flavor }} image and its SIF
     needs: publish
     # The self-hosted runner (the header), as `publish`.
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","hallu-nemar-process"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","nemar-process-gpu"]') || 'ubuntu-24.04' }}
     concurrency:
-      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('hallu-nemar-process-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
+      group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('nemar-process-gpu-image-{0}', matrix.flavor) || format('image-nemar-python-hosted-{0}-{1}-{2}', github.run_id, github.job, matrix.flavor) }}
       cancel-in-progress: false
     timeout-minutes: 60
     # One leg per flavor, each with the digest its own publish leg pushed. A leg that fails does not
