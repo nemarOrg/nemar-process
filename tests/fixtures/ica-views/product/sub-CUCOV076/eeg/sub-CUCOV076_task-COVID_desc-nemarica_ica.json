@@ -351,6 +351,7 @@
   },
   "browser_transform_reason": null,
   "component_scale": {
+    "applied_by": "eegprep",
     "function": "eegprep.functions.popfunc._ica_utils.scale_ica_to_rms_microvolt",
     "target_rms": 1.0
   },
@@ -637,7 +638,7 @@
   "torch_cuda": null,
   "torch_version": "2.12.1",
   "versions": {
-    "eegprep": "0.5.0+4e98308309cce706970d890834a763eadae7dca1",
+    "eegprep": "0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51",
     "onnxruntime": "1.32.0",
     "pamica": "0.4.0",
     "torch": "2.12.1"
