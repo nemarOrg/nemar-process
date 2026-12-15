@@ -22,12 +22,15 @@ declares, so the tests, the pull-request job and the release job all ask the sam
   native AMICA binary: its SHA-256 is the pinned one, ``ldd`` lists nothing as not found, and one
   fit with it returned a 4 by 4 unmixing matrix;
 * with ``--no-gpu``: torch saw no GPU, and the CPU float64 fit ran (it did in every document that
-  has one; here it is demanded).
+  has one; here it is demanded);
+* with ``--gpu``: torch saw a GPU, and smoke.py was not run with ``--no-gpu`` (the CUDA flavor run
+  with a GPU visible, as the image workflow's self-hosted runner runs it; ``--gpu`` and ``--no-gpu``
+  exclude each other).
 
 Standard library only (Python 3.11 or newer for ``tomllib``); it runs on a hosted runner without
 installing anything.
 
-    python scripts/check_smoke_pins.py smoke.json [--image] [--flavor cpu|cuda] [--no-gpu]
+    python scripts/check_smoke_pins.py smoke.json [--image] [--flavor cpu|cuda] [--no-gpu | --gpu]
 """
 
 from __future__ import annotations
@@ -354,11 +357,16 @@ def check(
     image: bool = False,
     flavor: str | None = None,
     no_gpu: bool = False,
+    gpu: bool = False,
 ) -> list[str]:
     """Problems, one string each, between the smoke document and the declaration and lock.
 
     ``flavor`` is the flavor an image is expected to be; an image that says another one is refused.
+    ``no_gpu`` demands the document of a job kept off the GPU and ``gpu`` the document of one that saw
+    it; asking for both is a usage error.
     """
+    if no_gpu and gpu:
+        raise ValueError("a smoke document is either kept off the GPU or on it, not both")
     problems: list[str] = []
     installed = {normalize(k): v for k, v in smoke.get("distributions", {}).items()}
     # outside an image the flavor is what the host's environment says: no file, so any locked torch
@@ -400,6 +408,11 @@ def check(
             problems.append("torch saw a GPU: the document is not that of a job kept off the GPU")
         if smoke.get("no_gpu") is not True:
             problems.append("smoke.py was not run with --no-gpu")
+    if gpu:
+        if (smoke.get("torch") or {}).get("cuda_available") is not True:
+            problems.append("torch saw no GPU: the document is not that of a run on the GPU")
+        if smoke.get("no_gpu") is not False:
+            problems.append("smoke.py was run with --no-gpu: a run on the GPU is not")
     if image or no_gpu:
         problems += cpu_fit_problems(smoke)
     if image:
@@ -424,11 +437,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-gpu", action="store_true", help="the document is that of a job kept off the GPU"
     )
+    parser.add_argument(
+        "--gpu", action="store_true", help="the document is that of a run that saw the GPU"
+    )
     parser.add_argument("--pyproject", type=Path, default=ROOT / "pyproject.toml")
     parser.add_argument("--lock", type=Path, default=ROOT / "uv.lock")
     args = parser.parse_args(argv)
     if args.image and not args.flavor:
         parser.error("--image needs --flavor: say which flavor the image must be")
+    if args.gpu and args.no_gpu:
+        parser.error("--gpu and --no-gpu exclude each other")
     problems = check(
         json.loads(args.smoke.read_text(encoding="utf-8")),
         args.pyproject,
@@ -436,6 +454,7 @@ def main(argv: list[str] | None = None) -> int:
         args.image,
         args.flavor,
         args.no_gpu,
+        args.gpu,
     )
     for problem in problems:
         print(problem, file=sys.stderr)
