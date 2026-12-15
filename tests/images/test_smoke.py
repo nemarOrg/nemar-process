@@ -188,17 +188,22 @@ def test_the_recipe_command_must_have_been_run_and_say_the_pinned_eegprep():
 
 
 def test_the_recipe_command_names_eegprep_with_the_commit_it_was_taken_from():
-    """eegprep is one commit of `develop` that says 0.5.0, so every record names the commit too: the
-    bare version is what an index install says, and an image of this pin must not."""
+    """eegprep is one commit of `develop` (its own version `PINNED_EEGPREP_VERSION`), so every record
+    names the commit too: the bare version is what an index install says, and an image of this pin
+    must not."""
     assert pins.declared_commits(PYPROJECT)["eegprep"] == PINNED_EEGPREP_COMMIT
-    assert pins.recorded_versions(PYPROJECT, {"eegprep": {"0.5.0"}, "mne": {"1.13.2"}}) == {
+    assert pins.recorded_versions(
+        PYPROJECT, {"eegprep": {PINNED_EEGPREP_VERSION}, "mne": {"1.13.2"}}
+    ) == {
         "eegprep": {PINNED_EEGPREP_TEXT},
         "mne": {"1.13.2"},
     }
     bare = copy.deepcopy(expected_document())
     bare["recipe_command"]["version"]["eegprep"] = PINNED_EEGPREP_VERSION
     problems = pins.check(bare, PYPROJECT, LOCK)
-    assert any("nemar-recipe says eegprep 0.5.0 " in p for p in problems)
+    assert any(
+        "nemar-recipe says eegprep {} ".format(PINNED_EEGPREP_VERSION) in p for p in problems
+    )
     short = copy.deepcopy(expected_document())
     short["recipe_command"]["version"]["eegprep"] = (
         PINNED_EEGPREP_VERSION + "+" + PINNED_EEGPREP_COMMIT[:12]
@@ -264,7 +269,7 @@ def test_smoke_in_the_locks_environment_prints_the_pinned_versions(runtime_pytho
     assert document["torch"]["cuda"] is None
     # the recipe command ran; the lock's environment has no script on its path, so it was the module
     assert document["recipe_command"]["via"] == "python -m nemar_process"
-    # eegprep's own version is 0.5.0, and the recipe command names the commit it was installed from
+    # eegprep's own version is the bare one, and the recipe command names the commit it was installed from
     assert document["recipe_command"]["version"]["eegprep"] == PINNED_EEGPREP_TEXT
     assert document["recipe_command"]["version"]["recipes"] == {
         "nemar-floor": PINNED_RECIPE_VERSION,
