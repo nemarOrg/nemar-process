@@ -81,8 +81,8 @@ EQUIVALENCES = (EXACT, METADATA_ONLY)
 # The Zarr copy takes its signal and events from recordings and their sidecars. NEMAR records, CI
 # configuration, DataLad bookkeeping and the listed root metadata and documentation are not used.
 # Git attributes are neutral only when the caller (nemar-cli's zarr-source-check.ts) checks the patch
-# against the allow-list in “A serving index ahead of its tag by NEMAR's own metadata is staged, as
-# the tag's”. The recipe receives paths and cannot read the patch.
+# against the allow-list in nemar-cli ADR 0144, “A serving index ahead of its tag by NEMAR's own
+# metadata is staged, as the tag's”. The recipe receives paths and cannot read the patch.
 DELTA_ROOTS = (".nemar/", ".github/")
 NEUTRAL_ROOTS = (".datalad/",)
 NEUTRAL_ROOT_FILES = frozenset(

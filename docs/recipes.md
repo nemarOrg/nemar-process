@@ -1221,7 +1221,7 @@ So the run is handed T as `--source-commit` (one digest per version, the version
   All other paths are refused, including recordings, sidecars, `participants.tsv`, events and channel tables, and nested copies of the root files.
   Commits that change no file name no path.
 - **What the run cannot check, and the dispatcher must.** The run is handed paths, never the changes: a `.gitattributes` edit is admitted only when it cannot change the bytes a checkout gives any file, so the caller, which reads the compare's patch, refuses an edit that adds or changes `eol=crlf`, `working-tree-encoding`, `ident` or a `filter=` that is not git-annex's, and admits the annex attributes and the removal of a `text` or `eol=lf` line (NEMAR's own policy edit).
-  The archive run's network reaches no host and the Zarr run reaches only the serving copy, so each checks the attestation's shape and records it as the caller's (`commit_check`: `attested_by_caller`).
+  The archive run makes no network requests, and the Zarr run reaches the serving pair's hosts and never reaches GitHub, so each checks the attestation's shape and records it as the caller's (`commit_check`: `attested_by_caller`).
 - **What the run refuses.** A contradiction is the caller's own and a usage error, exit 2, before anything is created: `--serving-index-delta-path` without `--serving-index-commit`, `--serving-index-commit` without `--serving-index` or without `--source-commit`, a commit that is not 40 lower-case hexadecimal digits, the two commits equal (an index of the tag's own commit needs no attestation), a path outside the rule, or more than 32 values of `--serving-index-delta-path` (counted as given; a path given twice is then kept once).
   `--input zarr` and every other recipe refuse both options (exit 2).
 - **The row.** With an attestation, a row is used only when the run's `--source-commit` is the attested tag commit and the index's `source_commit` is exactly S; an index of T itself (which the caller said it was not), of a third commit or of none is `serving_index_stale`, as is an attestation of another tag commit than the run's.
@@ -1671,6 +1671,11 @@ The checkpoint map of the floor counts it at `quality`, after `qc`: `ZARR_STEPS`
 The floor decided nothing differently: the golden files moved to `tests/recipes/golden/nemar-floor-1.0.0-b6/`, where `channels.tsv` and `badsegments.tsv` are byte-identical and `decisions.json` differs in `recipe.version` and `plan_hash` alone, so `nemar-ica` replays a floor stored at `1.0.0-b5` as well as one at `1.0.0-b6` (`steps.FLOOR_VERSIONS_ACCEPTED`), and runs the floor at `1.0.0-b6` in the job.
 `COMMON_VERSION` became `1.0.0-b3`: the common layer changed what the records and the engine stamp state.
 nemar-cli's registry and progress vectors name `1.0.0-b6`, with the floor's map counting `signal` at `quality` and each recipe's `1.0.0-b5` map kept as retired, at the commit the progress and runner pins name ([contracts.md](contracts.md)); the `.bzx` packing vectors are pinned with them, at the same commit.
+
+The shared rule for signal-neutral commit delta paths is a change the bump is skipped for under the owner's ruling of 2026-12-16, and `COMMON_VERSION` stays `1.0.0-b4` and `RECIPE_VERSION` stays `1.0.0-b7`.
+Every attestation admitted before writes the same bytes, and a newly admitted attestation was a usage error (exit 2) that wrote nothing.
+The record shows which paths the run was admitted with in `commit_delta_paths` for the Zarr input or `attestation.delta_paths` for the serving index.
+The floor fixture's outputs are byte-identical.
 
 A second recipe that embeds the floor uses these, none of which the floor sets:
 
