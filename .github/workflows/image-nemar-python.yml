@@ -8,9 +8,9 @@ name: image-nemar-python
 # again as an OCI artifact and signed again: that artifact's layer is the only SIF the runner runs
 # under Apptainer (it refuses one built by hand).
 #
-#   pull request              the `test` job only: build both flavors without pushing, smoke test.
-#                             No job that pushes, signs or releases runs on a pull request.
-#   push to dev               the `test` job only, for the same paths, on the self-hosted runner.
+#   pull request              image-related changes build and smoke-test both flavors without pushing.
+#   push to dev               image-related changes build and smoke-test CPU; CUDA runs for its build inputs.
+#                             A version-only bump or unrelated change builds neither flavor.
 #   tag image-nemar-python-v* the whole chain, but only for a commit that is reachable from main:
 #                             the first step of `publish` fails otherwise. The first publication
 #                             therefore happens from main, after this file has been merged.
@@ -29,9 +29,10 @@ name: image-nemar-python
 # persistent host whose Docker daemon production shares. The runner sits at a lower priority than the
 # production NEMAR runners on the same host (Docker with the `nvidia` runtime, Apptainer installed);
 # the CPU leg's real pAMICA run took hours on a 4-core hosted runner, and only the self-hosted runner
-# lets the CUDA leg also run on a GPU. The runner takes one job at a time and queues the rest without
-# canceling any, so these jobs carry no concurrency group of their own (a group could cancel a
-# pending release leg). Each job removes what it made at its end, never with
+# lets the CUDA leg also run on a GPU. Several runner instances may share that label and daemon.
+# Each instance takes one job at a time in its own workspace and RUNNER_TEMP. Relative output
+# paths (the Docker archive, SIF, smoke JSON and digest record) are local to that workspace.
+# Each test leg uses its own local image tag. Each job removes what it made at its end, never with
 # `docker system prune -a` (the production runners' images are on the same daemon). `release` and
 # every job of the other workflows stay on hosted runners (docs/images.md, "Where the jobs run").
 #
@@ -39,47 +40,9 @@ name: image-nemar-python
 
 on:
   pull_request:
-    paths:
-      - ".github/workflows/image-nemar-python.yml"
-      - "images/nemar-python/**"
-      - "recipes/**"
-      - "launcher/**"
-      - "tests/e2e/**"
-      - "tests/harness.py"
-      - "tests/standin/**"
-      - "tests/fixtures/eeg/**"
-      - "scripts/check_smoke_pins.py"
-      - "scripts/check_image_build.py"
-      - "scripts/check_tag_absent.py"
-      - "scripts/make_image_digests.py"
-      - "tests/fixtures/smoke/**"
-      - ".dockerignore"
-      - ".python-version"
-      - "pyproject.toml"
-      - "uv.lock"
-  # A push to dev runs `test` only (`publish` needs main or an image tag) on the self-hosted runner,
-  # for the same paths as a pull request; GitHub evaluates no path filter for a tag push.
   push:
     branches: [dev]
     tags: ["image-nemar-python-v*"]
-    paths:
-      - ".github/workflows/image-nemar-python.yml"
-      - "images/nemar-python/**"
-      - "recipes/**"
-      - "launcher/**"
-      - "tests/e2e/**"
-      - "tests/harness.py"
-      - "tests/standin/**"
-      - "tests/fixtures/eeg/**"
-      - "scripts/check_smoke_pins.py"
-      - "scripts/check_image_build.py"
-      - "scripts/check_tag_absent.py"
-      - "scripts/make_image_digests.py"
-      - "tests/fixtures/smoke/**"
-      - ".dockerignore"
-      - ".python-version"
-      - "pyproject.toml"
-      - "uv.lock"
   workflow_dispatch:
     inputs:
       version:
@@ -91,7 +54,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: image-nemar-python-${{ github.ref }}
+  # A later unrelated dev push must not replace a pending push before its inputs are classified.
+  group: image-nemar-python-${{ github.ref == 'refs/heads/dev' && github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -107,7 +71,79 @@ env:
   SIF_MAX_BYTES: "9000000000"
 
 jobs:
+  image-inputs:
+    outputs:
+      cpu: ${{ steps.paths.outputs.cpu || 'true' }}
+      cuda: ${{ steps.paths.outputs.cuda }}
+    # Keep this dependency successful on release events, with both builds enabled by default.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          import subprocess
+          from fnmatch import fnmatch
+
+          from scripts.bump_version import Refusal, Version, edit_lock, edit_pyproject
+
+          # On a pull request HEAD is the test merge; compare it with the base it was merged into.
+          base, head = os.environ["BASE"], os.environ["GITHUB_SHA"]
+          known = subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], capture_output=True).returncode == 0
+
+          def version_only(path, edit):
+              try:
+                  old, new = (subprocess.check_output(["git", "show", rev + ":" + path], stderr=subprocess.DEVNULL).decode()
+                              for rev in (base, head))
+                  version = Version.parse("0.0.0")
+                  return edit(old, version) == edit(new, version)
+              except (Refusal, subprocess.CalledProcessError):
+                  return False
+
+          paths = set()
+          if known:
+              changed = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, head, "--"])
+              paths = set(os.fsdecode(changed).split("\0")) - {""}
+          for path, edit in (("pyproject.toml", edit_pyproject), ("uv.lock", edit_lock)):
+              if path in paths and not subprocess.check_output(["git", "diff", "--summary", base, head, "--", path]) and version_only(path, edit):
+                  paths.remove(path)
+
+          # These paths are copied by the CUDA Dockerfile or control its build context.
+          cuda_inputs = ("images/nemar-python/Dockerfile.cuda", "images/nemar-python/Dockerfile.cuda.dockerignore",
+                         "images/nemar-python/smoke.py",
+                         "recipes/nemar_process/*", "tests/fixtures/smoke/*", ".dockerignore",
+                         ".python-version", "pyproject.toml", "uv.lock")
+          cpu_inputs = (*cuda_inputs, "images/nemar-python/*", "launcher/*", "tests/e2e/test_floor_*.py",
+                        "tests/e2e/test_ica_launch.py", "tests/e2e/test_local_pull_real.py",
+                        "tests/harness.py", "tests/local_support.py",
+                        "tests/recipe_support.py", "tests/recipe_plugin.py", "tests/docker_support.py",
+                        "tests/conftest.py", "tests/repo_paths.py", "scripts/build_launcher_zip.py",
+                        "tests/standin/*", "tests/fixtures/eeg/*", "scripts/check_smoke_pins.py",
+                        "scripts/check_image_build.py", "scripts/check_tag_absent.py",
+                        "scripts/make_image_digests.py", ".github/workflows/image-nemar-python.yml")
+          paths = {path for path in paths if not path.endswith(".md")}
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              for flavor, inputs in (("cpu", cpu_inputs), ("cuda", cuda_inputs)):
+                  changed = not known or any(fnmatch(path, pattern) for path in paths for pattern in inputs)
+                  print(f"{flavor}={str(changed).lower()}", file=output)
+          PY
+
   test:
+    needs: image-inputs
+    # Build both flavors on release events or if changed-file classification fails.
+    if: |
+      !cancelled() && (needs.image-inputs.result != 'success' || needs.image-inputs.outputs.cpu == 'true')
+    env:
+      LOCAL_IMAGE: nemar-python:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.flavor }}
     name: build and smoke test (${{ matrix.flavor }})
     # The self-hosted runner for a push or a dispatch only, an allowlist; any other event, every pull
     # request among them, runs hosted (the header).
@@ -124,15 +160,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - flavor: cpu
-            dockerfile: images/nemar-python/Dockerfile
-            cache_from: type=gha,scope=nemar-python-cpu
-            cache_to: type=gha,scope=nemar-python-cpu,mode=max
-          - flavor: cuda
-            dockerfile: images/nemar-python/Dockerfile.cuda
-            cache_from: ""
-            cache_to: ""
+        flavor: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/dev' && needs.image-inputs.outputs.cuda == 'false' && '["cpu"]' || '["cpu","cuda"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -143,6 +171,18 @@ jobs:
           df -h /
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
+
+      # Buildx's client state must not share the runner user's Docker configuration.
+      - name: Keep Docker and Apptainer configuration in this job (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docker-config" "$RUNNER_TEMP/apptainer-config"
+          {
+            echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config"
+            echo "APPTAINER_CONFIGDIR=$RUNNER_TEMP/apptainer-config"
+            echo "TMPDIR=$RUNNER_TEMP"
+          } >> "$GITHUB_ENV"
 
       # A hosted runner builds in a BuildKit container (the GitHub Actions cache needs one); the
       # self-hosted runner builds with its Docker daemon's own BuildKit (the `docker` driver), which
@@ -179,24 +219,24 @@ jobs:
         with:
           context: .
           builder: ${{ steps.buildx.outputs.name }}
-          file: ${{ matrix.dockerfile }}
+          file: images/nemar-python/Dockerfile${{ matrix.flavor == 'cuda' && '.cuda' || '' }}
           platforms: linux/amd64
           push: false
           load: true
-          tags: nemar-python:ci
+          tags: ${{ env.LOCAL_IMAGE }}
           build-args: |
             NEMAR_PROCESS_VERSION=${{ steps.devbuild.outputs.version }}
             NEMAR_PROCESS_COMMIT=${{ github.sha }}
             NEMAR_PROCESS_BUILD=dev
             LOCK_SHA256=${{ steps.lock.outputs.sha256 }}
-          cache-from: ${{ runner.environment == 'github-hosted' && matrix.cache_from || '' }}
-          cache-to: ${{ runner.environment == 'github-hosted' && matrix.cache_to || '' }}
+          cache-from: ${{ runner.environment == 'github-hosted' && matrix.flavor == 'cpu' && 'type=gha,scope=nemar-python-cpu' || '' }}
+          cache-to: ${{ runner.environment == 'github-hosted' && matrix.flavor == 'cpu' && 'type=gha,scope=nemar-python-cpu,mode=max' || '' }}
 
       - name: Smoke test the container image (cpu)
         if: matrix.flavor == 'cpu'
         run: |
           set -euo pipefail
-          docker run --rm nemar-python:ci python /opt/smoke.py > smoke-container.json
+          docker run --rm "$LOCAL_IMAGE" python /opt/smoke.py > smoke-container.json
           python3 scripts/check_smoke_pins.py --image --flavor cpu smoke-container.json
 
       # The way a job the runner kept off the GPU runs: no GPU is visible (a hosted runner has none,
@@ -206,7 +246,7 @@ jobs:
         if: matrix.flavor == 'cuda'
         run: |
           set -euo pipefail
-          docker run --rm --env NVIDIA_VISIBLE_DEVICES=void nemar-python:ci python /opt/smoke.py --no-gpu > smoke-container.json
+          docker run --rm --env NVIDIA_VISIBLE_DEVICES=void "$LOCAL_IMAGE" python /opt/smoke.py --no-gpu > smoke-container.json
           python3 scripts/check_smoke_pins.py --image --flavor cuda --no-gpu smoke-container.json
 
       # nemar-ica, from the image and by the path the registry uses (the CUDA flavor is the one it runs
@@ -223,7 +263,7 @@ jobs:
           docker run --rm --env NVIDIA_VISIBLE_DEVICES=void \
             --volume "$PWD/tests/fixtures/eeg/dataset:/dataset:ro" \
             --volume "$out:/out" \
-            nemar-python:ci nemar-recipe run nemar-ica \
+            "$LOCAL_IMAGE" nemar-recipe run nemar-ica \
               --dataset-dir /dataset --out /out/product \
               --dataset-id on007823 --dataset-version v1.0.0 --ica-max-iter 5
           python3 - "$out/product" <<'PY'
@@ -261,7 +301,7 @@ jobs:
         if: matrix.flavor == 'cuda' && runner.environment == 'self-hosted'
         run: |
           set -euo pipefail
-          docker run --rm --gpus all nemar-python:ci python /opt/smoke.py > smoke-gpu.json
+          docker run --rm --gpus all "$LOCAL_IMAGE" python /opt/smoke.py > smoke-gpu.json
           python3 scripts/check_smoke_pins.py --image --flavor cuda --gpu smoke-gpu.json
           out="$RUNNER_TEMP/ica-gpu"
           mkdir -p "$out"
@@ -269,7 +309,7 @@ jobs:
           docker run --rm --gpus all \
             --volume "$PWD/tests/fixtures/eeg/dataset:/dataset:ro" \
             --volume "$out:/out" \
-            nemar-python:ci nemar-recipe run nemar-ica \
+            "$LOCAL_IMAGE" nemar-recipe run nemar-ica \
               --dataset-dir /dataset --out /out/product \
               --dataset-id on007823 --dataset-version v1.0.0 --ica-device cuda --ica-max-iter 5
           python3 - "$out/product" <<'PY'
@@ -324,7 +364,7 @@ jobs:
           FLAVOR: ${{ matrix.flavor }}
         run: |
           set -euo pipefail
-          echo "image size (${FLAVOR}): $(docker image inspect --format '{{ .Size }}' nemar-python:ci) bytes"
+          echo "image size (${FLAVOR}): $(docker image inspect --format '{{ .Size }}' "$LOCAL_IMAGE") bytes"
           python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print("flavor", d["flavor"], "torch", d["torch"]["version"], "cuda", d["torch"]["cuda"], "arch_list", d["torch"]["arch_list"], "amica15", d["amica15"]["sha256"], "CPUFIT", d["cpu_fit"]["sha256"])' smoke-container.json
 
       - name: Check the labels against the lock and the commit
@@ -333,7 +373,7 @@ jobs:
           FLAVOR: ${{ matrix.flavor }}
         run: |
           set -euo pipefail
-          label() { docker inspect --format "{{ index .Config.Labels \"${1}\" }}" nemar-python:ci; }
+          label() { docker inspect --format "{{ index .Config.Labels \"${1}\" }}" "$LOCAL_IMAGE"; }
           test "$(label io.nemar.lock-sha256)" = "$LOCK_SHA256"
           test "$(label org.opencontainers.image.revision)" = "$GITHUB_SHA"
           test "$(label io.nemar.flavor)" = "$FLAVOR"
@@ -347,11 +387,11 @@ jobs:
           VERSION: ${{ steps.devbuild.outputs.version }}
         run: |
           set -euo pipefail
-          if ! docker run --rm --network none --entrypoint cat nemar-python:ci /opt/nemar/build.json > image-build.json; then
+          if ! docker run --rm --network none --entrypoint cat "$LOCAL_IMAGE" /opt/nemar/build.json > image-build.json; then
             echo "::error::the build file could not be read from the built image"
             exit 1
           fi
-          docker image inspect --format '{{json .Config.Labels}}' nemar-python:ci > image-labels.json
+          docker image inspect --format '{{json .Config.Labels}}' "$LOCAL_IMAGE" > image-labels.json
           python3 scripts/check_image_build.py --build dev --version "$VERSION" --commit "$GITHUB_SHA" --labels image-labels.json --build-file image-build.json
 
       # Both flavors are built into a SIF and smoke-tested as one; only the `cpu` leg then runs the
@@ -369,8 +409,7 @@ jobs:
             mnt_avail="$(df --output=avail /mnt | tail -n 1 | tr -d ' ')"
             temp_avail="$(df --output=avail "$RUNNER_TEMP" | tail -n 1 | tr -d ' ')"
             if [ "$mnt_avail" -gt "$temp_avail" ]; then
-              base=/mnt/nemar-apptainer
-              sudo mkdir -p "$base"
+              base=$(sudo mktemp -d /mnt/nemar-apptainer.XXXXXXXX)
               sudo chown "$(id -u):$(id -g)" "$base"
             fi
           fi
@@ -407,7 +446,7 @@ jobs:
           APPTAINER_CACHEDIR: ${{ steps.apptainer-dirs.outputs.cachedir }}
         run: |
           set -euo pipefail
-          docker save nemar-python:ci --output nemar-python.tar
+          docker save "$LOCAL_IMAGE" --output nemar-python.tar
           apptainer build nemar-python.sif docker-archive:nemar-python.tar
           du -sh nemar-python.tar nemar-python.sif "$APPTAINER_CACHEDIR"
           df -h
@@ -458,6 +497,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/uv-cache"
           echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache" >> "$GITHUB_ENV"
+          echo "UV_PYTHON_INSTALL_DIR=$RUNNER_TEMP/uv-python" >> "$GITHUB_ENV"
 
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         if: matrix.flavor == 'cpu'
@@ -493,8 +533,8 @@ jobs:
       # runners' images live on the same daemon: the leg removes what it made, whatever happened
       # before. The files nemar-ica's containers wrote are owned by the image's user, so the image
       # removes them as root; then the SIF, the archive, uv's and Apptainer's directories, the image,
-      # and the build cache down to a bound (`--max-used-space`, what the deprecated `--keep-storage`
-      # now means). Never `docker system prune -a`. Each removal is tried even
+      # and only unused build cache older than 24 hours, so a concurrent leg keeps its recent
+      # layers. Never `docker system prune -a`. Each removal is tried even
       # when one before it failed, and the step fails if any did.
       - name: Remove what this leg made on the self-hosted runner
         if: always() && runner.environment == 'self-hosted'
@@ -506,17 +546,17 @@ jobs:
           status=0
           for dir in "$RUNNER_TEMP/ica-cuda" "$RUNNER_TEMP/ica-gpu"; do
             [ -d "$dir" ] || continue
-            docker run --rm --network none --user 0:0 --entrypoint rm --volume "$dir:/scratch" nemar-python:ci -rf /scratch/product || status=1
+            docker run --rm --network none --user 0:0 --entrypoint rm --volume "$dir:/scratch" "$LOCAL_IMAGE" -rf /scratch/product || status=1
             rm -rf "$dir" || status=1
           done
-          rm -rf nemar-python.sif nemar-python.tar "$RUNNER_TEMP/uv-cache" || status=1
+          rm -rf nemar-python.sif nemar-python.tar "$RUNNER_TEMP/uv-cache" "$RUNNER_TEMP/uv-python" "$RUNNER_TEMP/apptainer-config" || status=1
           for dir in "${APPTAINER_TMPDIR:-}" "${APPTAINER_CACHEDIR:-}"; do
             if [ -n "$dir" ]; then rm -rf "$dir" || status=1; fi
           done
-          if docker image inspect nemar-python:ci > /dev/null 2>&1; then
-            docker image rm nemar-python:ci || status=1
+          if docker image inspect "$LOCAL_IMAGE" > /dev/null 2>&1; then
+            docker image rm "$LOCAL_IMAGE" || status=1
           fi
-          docker builder prune --builder default -f --max-used-space 40GB || status=1
+          docker builder prune --builder default -f --filter until=24h --max-used-space 40GB || status=1
           df -h /
           docker system df || status=1
           exit "$status"
@@ -618,6 +658,7 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/docker-config"
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
 
       # A BuildKit container on every runner, so the pushed digest is the manifest's (the `docker`
       # driver of the self-hosted test leg would report another one). It is not made the default
@@ -717,6 +758,7 @@ jobs:
             echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config"
             echo "APPTAINER_CONFIGDIR=$RUNNER_TEMP/apptainer-config"
             echo "TUF_ROOT=$RUNNER_TEMP/sigstore"
+            echo "TMPDIR=$RUNNER_TEMP"
           } >> "$GITHUB_ENV"
 
       - name: Free disk space for the CUDA image
@@ -816,6 +858,7 @@ jobs:
           APPTAINER_DOCKER_USERNAME: ${{ github.actor }}
           APPTAINER_DOCKER_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           APPTAINER_CACHEDIR: ${{ runner.temp }}/apptainer-cache
+          APPTAINER_TMPDIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
           mkdir -p "$APPTAINER_CACHEDIR"
@@ -960,7 +1003,8 @@ jobs:
           if-no-files-found: error
 
       # As the test leg's last step: the pulled image, the SIF, Apptainer's cache and its login go, and
-      # the build cache is bounded; never `docker system prune -a`. The Docker configuration stays for
+      # the cache is bounded to unused entries older than 24 hours, so concurrent legs keep their
+      # active and recent layers. Never `docker system prune -a`. The Docker configuration stays for
       # login-action's logout after the job and goes with RUNNER_TEMP, which the runner empties.
       - name: Remove what this leg made on the self-hosted runner
         if: always() && runner.environment == 'self-hosted'
@@ -971,7 +1015,7 @@ jobs:
           if [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] && docker image inspect "ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}" > /dev/null 2>&1; then
             docker image rm "ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}" || status=1
           fi
-          docker builder prune --builder default -f --max-used-space 40GB || status=1
+          docker builder prune --builder default -f --filter until=24h --max-used-space 40GB || status=1
           df -h /
           docker system df || status=1
           exit "$status"

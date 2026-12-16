@@ -11,6 +11,7 @@ remembers which releases it was asked to create, so that `gh release view` answe
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -29,7 +30,7 @@ EXPRESSION = re.compile(r"\$\{\{\s*(.+?)\s*\}\}", re.S)
 TOKEN = re.compile(
     r"""\s*(?:
         (?P<string>'[^']*')
-      | (?P<call>startsWith|contains)\(
+        | (?P<call>startsWith|contains|fromJSON|cancelled)\(
       | (?P<name>[A-Za-z_][A-Za-z0-9_.-]*)
       | (?P<op>&&|\|\||==|!=|!|\(|\)|,)
     )""",
@@ -58,7 +59,15 @@ def translate(expression: str) -> str:
         if match["string"] is not None:
             out.append(repr(match["string"][1:-1]))
         elif match["call"] is not None:
-            out.append("starts_with(" if match["call"] == "startsWith" else "contains(")
+            out.append(
+                {
+                    "startsWith": "starts_with",
+                    "contains": "contains",
+                    "fromJSON": "from_json",
+                    "cancelled": "cancelled",
+                }[match["call"]]
+                + "("
+            )
         elif match["name"] is not None:
             out.append(f"V({match['name']!r})")
         else:
@@ -84,6 +93,8 @@ def evaluate(expression: str, context: Mapping[str, str]):
         "V": lambda name: context.get(name, ""),
         "starts_with": starts_with,
         "contains": contains,
+        "from_json": json.loads,
+        "cancelled": lambda: context.get("cancelled") == "true",
     }
     return eval(translate(expression), {"__builtins__": {}}, names)
 
@@ -149,6 +160,7 @@ def shim_bin(directory: Path) -> Path:
         'case "$1 $2" in\n'
         '  "release view") grep -qx "$3" "$GH_LOG.releases" 2> /dev/null ;;\n'
         '  "release create") echo "$3" >> "$GH_LOG.releases" ;;\n'
+        '  "pr list") printf "%s\\n" "${GH_OPEN_RELEASE_PR:-false}" ;;\n'
         "esac\n",
         encoding="utf-8",
     )
