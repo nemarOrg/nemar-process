@@ -336,7 +336,7 @@ Image 0.1.6 is the third release image.
 It was published by a manual dispatch from `main` at commit `d751703d` (source release `v0.1.6`) on 2026-12-03, in [run 47167758844](https://github.com/nemarOrg/nemar-process/actions/runs/47167758844); both flavors published and signed their image and their SIF in that one run, and the digest records are attached to the run, not to a release.
 It carries `nemar-floor` `1.0.0-b3` and `nemar-ica` `1.0.0-b3` (common layer `1.0.0-b2`), eegprep `0.5.0+172b4d48`, pamica `0.4.0` and torch `2.12.1`.
 Image 0.1.12 was published by manual dispatch from `main` in [run 49640786505](https://github.com/nemarOrg/nemar-process/actions/runs/49640786505).
-Its digest records are run artifacts, and `v0.1.12` has no digest-record assets.
+Its digest records are run artifacts, and there is no `image-nemar-python-v0.1.12` release.
 The digests are recorded in nemar-cli's fixtures and [nemar-cli #3146](https://github.com/nemarOrg/nemar-cli/issues/3146).
 The image `0.1.0-cpu` in the registry is a demonstration build, published from `main` before the version step existed: it is not a release, its records name `nemar-floor` `1.0.0` and carry no `process` block, and no recipe or common version counts it (the version rule of `docs/recipes.md`).
 

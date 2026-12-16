@@ -119,6 +119,7 @@ jobs:
           # No assets: the image's digest file is attached by image-nemar-python.yml, to its own tag.
           gh release create "v$RELEASE" --verify-tag --title "v$RELEASE" --generate-notes --latest
 
+      # Deliberately unconditional after the source release step so a rerun can finish tagging.
       - name: Tag the image release
         env:
           RELEASE: ${{ steps.version.outputs.release }}

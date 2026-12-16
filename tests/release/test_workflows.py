@@ -818,6 +818,18 @@ def test_the_release_job_attaches_without_overwriting_and_leaves_latest_alone():
     assert used == {"GITHUB_TOKEN"}
 
 
+def test_creating_the_image_release_leaves_the_source_release_latest():
+    attach = step_named(
+        IMAGE_WORKFLOW.name, "release", "Attach the files to the release of the tag"
+    )
+    (create_release,) = (
+        line.strip()
+        for line in attach["run"].splitlines()
+        if line.lstrip().startswith("gh release create ")
+    )
+    assert "--latest=false" in create_release.split()
+
+
 def test_the_runner_workflow_names_no_other_artifacts_tags_in_a_command():
     for job in runner_jobs():
         commands = runner_commands(job)

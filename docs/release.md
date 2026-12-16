@@ -66,8 +66,9 @@ Release tags are exactly `vX.Y.Z`.
 They are disjoint from the image's tags (`image-nemar-python-v*`), the launcher's (`nemar-launch-v*`) and the runner's (`nemar-runner-vX.Y.Z`): the sync workflow's trigger does not match those, and `tests/release/test_workflows.py` pins that no trigger in the repository matches another artifact's tag.
 Every source release starts image publication with the image tag.
 The image workflow publishes, signs and verifies both CPU and CUDA images and their SIF artifacts, then attaches `nemar-python-X.Y.Z-cpu-digests.json` and `nemar-python-X.Y.Z-cuda-digests.json` to the release of `image-nemar-python-vX.Y.Z`.
-A manual dispatch from `main` can publish an existing source version if its registry tags are still available, with digest records stored as workflow run artifacts.
-Image 0.1.12 was published by dispatch, so its digest records are available from the run and its source release has no digest assets.
+A manual dispatch can publish only the source release at the head of `main`, provided its registry tags are still available.
+The dispatch stores digest records as workflow run artifacts.
+Image 0.1.12 was published by dispatch, so its digest records are available from the run and there is no `image-nemar-python-v0.1.12` release.
 The digests are recorded in nemar-cli's fixtures and [nemar-cli #3146](https://github.com/nemarOrg/nemar-cli/issues/3146).
 A push to `dev` with image inputs builds and smoke-tests CPU, and adds CUDA when its build inputs change.
 A version-only bump or an unrelated change builds neither.
