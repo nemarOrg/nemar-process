@@ -120,8 +120,8 @@ jobs:
           }
           workflow_changed = any(path.startswith(".github/workflows/") for path in paths)
           recipe_docs = bool(paths & {"docs/recipes.md", "docs/schemas/qc-summary.v1.json"})
-          paths = {path for path in paths if path.startswith(("recipes/nemar_process/", "tests/fixtures/smoke/"))
-                   or (not path.endswith(".md") and not path.startswith(("docs/", ".context/")))}
+          paths = {path for path in paths if not path.startswith(("docs/", ".context/"))
+                   and not ("/" not in path and path.endswith(".md"))}
           # Root-level Python helpers and conftest are shared; fnmatch's "*" also matches slashes.
           shared_tests = any(path.count("/") == 1 and fnmatch(path, "tests/*.py") for path in paths)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -421,9 +421,8 @@ jobs:
     # application and system definitions, the schemas derived from Tapis's own OpenAPI files, the
     # registration script and the queue observer, docs/operator.md). One job, so the rulesets list one name.
     # The workflow tests also run here when workflows change. Each group's checks have a step name
-    # with its prefix. The deploy group also checks `!cancelled()`, so an
-    # images failure does not hide a deploy failure; the condition only decides that a step runs, and a
-    # failed step fails the job. The job runs after a classifier failure so its first step reports it.
+    # with its prefix. The groups check `!cancelled()` so earlier failures do not hide their results.
+    # A failed step fails the job. The job runs after a classifier failure so its first step reports it.
     runs-on: ubuntu-24.04
     env:
       # In CI the workflow linter may not be skipped unnoticed (the images group).
@@ -449,6 +448,7 @@ jobs:
           RECIPE_DOCS_CHANGED: ${{ needs.changes.outputs.recipe_docs }}
         run: |
           uv run --frozen pytest tests/test_hygiene.py tests/deploy/test_tapis_docs.py \
+            tests/e2e/test_launch_runner_env.py::test_the_documented_start_line_is_the_one_tapisjob_app_uses \
             tests/images/test_dependencies.py::test_every_runtime_sync_names_a_flavor \
             tests/images/test_dockerfile.py::test_the_libgomp1_pin_is_described_as_the_live_archives_version_not_a_snapshots \
             tests/images/test_image_build_check.py::test_the_docs_name_the_check_and_say_what_it_catches_and_what_it_does_not \
@@ -469,7 +469,7 @@ jobs:
           fi
 
       - name: Install actionlint
-        if: needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true') }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -480,7 +480,7 @@ jobs:
           actionlint --version
 
       - name: "images: the lock and the pins of the image workflow"
-        if: needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true'
+        if: ${{ !cancelled() && (needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true') }}
         run: |
           uv sync --frozen
           uv lock --check

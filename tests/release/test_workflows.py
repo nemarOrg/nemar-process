@@ -1626,6 +1626,7 @@ def test_static_always_checks_hygiene_and_documentation():
     for path in (
         "tests/test_hygiene.py",
         "tests/deploy/test_tapis_docs.py",
+        "tests/e2e/test_launch_runner_env.py::test_the_documented_start_line_is_the_one_tapisjob_app_uses",
         "tests/images/test_workflow.py::test_the_documented_signing_identity_is_the_workflows",
         "tests/images/test_workflow.py::test_the_size_gate_is_the_constant_the_docs_name",
         "tests/images/test_workflow.py::test_the_docs_say_both_flavors_publish_a_signed_sif_and_no_host_builds_one",
@@ -1643,7 +1644,7 @@ def test_static_names_every_check_by_the_group_it_came_from_and_runs_the_deploy_
     assert names.count(DEPLOY_GROUP_START) == 1
     start = names.index(DEPLOY_GROUP_START)
     for step in steps[4:start]:
-        condition = IMAGES_OR_WORKFLOWS_CHANGED
+        condition = "${{ !cancelled() && (" + IMAGES_OR_WORKFLOWS_CHANGED + ") }}"
         if step.get("run", "").strip() == WORKFLOW_GROUP_COMMAND:
             condition = "${{ !cancelled() && needs.changes.outputs.workflows == 'true' }}"
         assert step["if"] == condition, step.get("name") or step.get("uses")
