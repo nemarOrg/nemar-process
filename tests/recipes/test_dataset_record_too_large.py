@@ -4,11 +4,11 @@ nemarOrg/nemar-process#163: nm000130 (700 stores) processed every store and then
 ``internal_error: ValueError``, because the Zarr input's per-store lists in the dataset record were
 never cut. #165 named that refusal (``internal_error: DatasetRecordTooLarge <bytes> <limit>``) and #164
 moved the lists out of the record into ``desc-<label>_inputstores.json``, which the record names by
-digest (``stores_file``). The stand-in index here lists 2,000 stores each too large to read (skipped as
-``too_large`` before any signal is requested), so the run reads only the index; ``fetch_https`` answers
+digest (``stores_file``). The stand-in index here lists 2,000 stores each too large to read (failed as
+``out_of_memory`` before any signal is requested), so the run reads only the index; ``fetch_https`` answers
 from a table of documents and everything else is the command's own code.
 
-The first test is the run as it now ends: every store skipped is exit 4, and the record fits with the
+The first test is the run as it now ends: every store failing is exit 4, and the record fits with the
 lists in the file. Nothing the Zarr input adds grows with the stores any more, so the second test
 reaches the named refusal by lowering the limit and the budget below the record with no row; the
 record, the fit and the command's handler are the real ones.
@@ -22,7 +22,7 @@ import json
 import re
 
 import zarr_support as z
-from nemar_process.common import records, zarr_hosts, zarr_input
+from nemar_process.common import records, width, zarr_hosts, zarr_input
 
 STORES = 2000
 
@@ -43,6 +43,7 @@ def huge_index() -> dict:
 
 def run_floor(cli, monkeypatch, out):
     """``nemar-floor --input zarr`` over the stand-in index; the code, the output and the URLs read."""
+    monkeypatch.setattr(width, "ROOT", z.job_root(out.parent / "cg", 4096))
     url = "{}/{}/zarr/index.json".format(z.ORIGIN, z.DATASET)
     documents = z.DocumentFetch({url: z.index_bytes(huge_index())})
     monkeypatch.setattr(zarr_input, "fetch_https", documents.fetch)
@@ -74,7 +75,7 @@ def test_thousands_of_unread_stores_fit_the_record_with_their_lists_in_the_store
 ):
     out = tmp_path / "o"
     code, _stdout, stderr = run_floor(cli, monkeypatch, out)
-    assert code == 4, stderr[-2000:]  # EXIT_NONE_SUCCEEDED: every store was skipped, none failed
+    assert code == 4, stderr[-2000:]  # EXIT_NONE_SUCCEEDED: every store failed
     assert "internal_error" not in stderr
     record = json.loads((out / "desc-nemarfloor_signalJourney.json").read_text())
     assert records.size_of(record) <= records.RECORD_BYTES_BUDGET
@@ -91,7 +92,7 @@ def test_thousands_of_unread_stores_fit_the_record_with_their_lists_in_the_store
     assert len(stores["stores"]) == STORES
     assert stores["stores_content"] == []
     assert len(stores["stores_unread_rows"]) == STORES
-    assert {row["code"] for row in stores["stores_unread_rows"]} == {"too_large"}
+    assert {row["code"] for row in stores["stores_unread_rows"]} == {"out_of_memory"}
     for name in ("stores", "stores_content", "stores_unread", "stores_unread_rows"):
         assert name not in nemar["input"]
 

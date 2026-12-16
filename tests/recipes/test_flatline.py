@@ -14,7 +14,7 @@ from nemar_process.common import determinism, io, table
 from nemar_process.common.errors import RecordingError
 from nemar_process.nemar_floor import decisions, outputs, pipeline, process, replay, steps
 from nemar_process.nemar_floor.recipe import BIDS_RECIPE
-from recipe_support import correlated_channels, make_context, step_of, write_set
+from recipe_support import TEST_LOAD_BOUND, correlated_channels, make_context, step_of, write_set
 
 RATE = 250.0
 SECONDS = 70
@@ -37,7 +37,7 @@ def with_flat_tail(data, samples=TAIL):
 def loaded_set(root, data):
     write_set(root / SET, data, srate=RATE)
     (recording,) = io.discover(root)
-    return recording, io.load(recording)
+    return recording, io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
 
 
 def floored(root, data):
@@ -157,7 +157,8 @@ def test_flatline_the_product_carries_the_segment_and_a_replay_finds_it_again(tm
         product = outputs.write_product(recording, make_context(), directory, result, inputs)
         document = decisions.from_product(directory, product.record_path, product.row)
         again = replay.replay(
-            io.load(recording), decisions.loads(decisions.text(document).encode())
+            io.load(recording, max_channel_samples=TEST_LOAD_BOUND),
+            decisions.loads(decisions.text(document).encode()),
         )
     assert decisions.flat_segments(document["steps"]) == [list(result.flat_stretches[0])]
     assert again.flat_stretches == result.flat_stretches

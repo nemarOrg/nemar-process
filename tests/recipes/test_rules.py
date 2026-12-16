@@ -14,7 +14,13 @@ import pytest
 from nemar_process.common import io, qc
 from nemar_process.nemar_floor import linenoise, pipeline, process, steps
 from nemar_process.nemar_floor.mains import Mains
-from recipe_support import correlated_channels, sphere_positions, step_of, write_set
+from recipe_support import (
+    TEST_LOAD_BOUND,
+    correlated_channels,
+    sphere_positions,
+    step_of,
+    write_set,
+)
 
 RATE = 250.0
 MINUTE = 15_000  # 60 s at 250 Hz, written out so that it does not move with the constant it tests
@@ -23,7 +29,7 @@ MINUTE = 15_000  # 60 s at 250 Hz, written out so that it does not move with the
 def floor_of(tmp_path, data, rate=RATE, mains=None, **options):
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data, srate=rate, **options)
     (recording,) = io.discover(tmp_path)
-    return process(io.load(recording), mains)
+    return process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND), mains)
 
 
 def reasons(result, step_id):

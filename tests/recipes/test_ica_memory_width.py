@@ -11,19 +11,19 @@ the command are the recipe's own.
 
 from __future__ import annotations
 
+import csv
 import dataclasses
 import functools
+import shutil
 from pathlib import Path
 
-import numpy as np
 import pytest
 import zarr_support as z
 from nemar_process.common import device, io, zarr_input
 from nemar_process.common import width as width_rules
-from nemar_process.common.recipe import RunRefused
 from nemar_process.nemar_floor import parallel as floor_parallel
 from nemar_process.nemar_ica import RECIPE, floor_source, parallel, tally
-from recipe_support import correlated_channels, edf_bytes, sphere_positions, write_set
+from recipe_support import DATASET, edf_bytes
 from zarr_support import served  # noqa: F401  fixture
 
 MIB = 1 << 20
@@ -34,7 +34,6 @@ CANARY = 33 * 262_250  # nm000132's longest recording, in channel-samples
 CANARY_FIVE = [(33, 262_250), (33, 116_750), (33, 143_000), (33, 170_750), (33, 198_250)]
 RUNNER = {device.ENV_DEVICE: "cuda", device.ENV_REASON: "gpu_idle", device.ENV_MEMORY: str(GPU_CAP)}
 STORES = (z.EEG_ONE, z.EEG_TWO, z.EEG_MU)
-NAMES = ["Fp1", "Fp2", "F3", "F4", "C3", "C4", "P3", "P4"]
 
 
 @pytest.fixture
@@ -71,6 +70,7 @@ def stores_of(port: int) -> list:
         z.DATASET,
         z.VERSION,
         zarr_input.attest(z.SOURCE_COMMIT),
+        max_bytes=z.TEST_MAX_BYTES,
         fetch=z.StandIn(port).fetch,
     )
     source.open()  # the index, read and checked as a run reads it; its stores list their sizes
@@ -85,7 +85,6 @@ def test_the_constants_are_the_rules_and_agree_with_the_floors():
     assert parallel.HOST_BYTES_PER_CHANNEL_SAMPLE == 88
     assert parallel.PARENT_MIB == 256
     assert parallel.STORED_FLOOR_PERCENT == 420
-    assert parallel.REFUSAL == "job_memory_short"
     # a worker runs the floor's steps on the whole recording, so its slope is at least the floor's
     assert parallel.HOST_BYTES_PER_CHANNEL_SAMPLE >= floor_parallel.BYTES_PER_CHANNEL_SAMPLE
     assert parallel.PARENT_MIB == floor_parallel.PARENT_MIB
@@ -100,7 +99,7 @@ def test_the_constants_are_the_rules_and_agree_with_the_floors():
         (CANARY, 2810),
         (64 * 262_250, 3662),
         (128 * 450_000, 7944),  # 30 minutes at 250 Hz
-        (89_478_485, 11_288),  # the largest store the Zarr input loads
+        (z.LARGE_VALUES, 12_365),  # the nm000145 serving shape
     ],
 )
 def test_one_worker_is_the_base_and_the_bytes_of_the_recording_with_the_margin(
@@ -127,9 +126,10 @@ def test_one_fit_exactly_fitting_and_one_mebibyte_short():
     assert parallel.host_width(3066, CANARY) == 1
     assert parallel.host_width(3065, CANARY) == 0
     assert parallel.host_width(1, CANARY) == 0  # never below zero
-    # the largest store the Zarr input loads fits alone at the registry's memory
-    assert 256 + parallel.host_mib(floor_parallel.largest("zarr")) == 11_544
-    assert parallel.host_width(REGISTRY_MIB, floor_parallel.largest("zarr")) == 1
+    for grant, expected in ((16384, 135_616_623), (8192, 57_526_309)):
+        assert parallel.largest(grant, 0) == expected
+        assert parallel.host_width(grant, expected) == 1
+        assert parallel.host_width(grant, expected + 1) == 0
 
 
 def test_the_stored_floor_is_held_by_every_process_at_4_2_times_its_size():
@@ -149,8 +149,8 @@ def test_the_stored_floor_is_held_by_every_process_at_4_2_times_its_size():
 # ---- the plan ------------------------------------------------------------------------------------
 
 
-def auto(sizes, cap=GPU_CAP, memory=REGISTRY_MIB, kind="zarr", **more):
-    return parallel.plan_for("auto", True, cap, sizes, memory_mib=memory, input_kind=kind, **more)
+def auto(sizes, cap=GPU_CAP, memory=REGISTRY_MIB, **more):
+    return parallel.plan_for("auto", True, cap, sizes, memory_mib=memory, **more)
 
 
 def test_the_plan_takes_the_smallest_of_the_gpu_rule_the_memory_and_the_count():
@@ -177,18 +177,10 @@ def test_the_plan_takes_the_smallest_of_the_gpu_rule_the_memory_and_the_count():
     assert many.width == parallel.K
 
 
-def test_a_job_whose_memory_holds_not_one_fit_is_refused_by_its_word():
-    assert auto(CANARY_FIVE, memory=3066).width == 1
-    with pytest.raises(RunRefused) as refused:
-        auto(CANARY_FIVE, memory=3065)
-    assert refused.value.word == "job_memory_short"
-    with pytest.raises(parallel.JobMemoryShort) as short:
-        auto(CANARY_FIVE, memory=3065)
-    plan = short.value.plan
-    assert (plan.width, plan.memory_width, plan.gpu_width) == (0, 0, 5)
-    # a GPU whose memory could not be read changes nothing of it
-    with pytest.raises(RunRefused):
-        auto(CANARY_FIVE, cap=None, memory=3065)
+def test_a_stale_admission_bound_still_keeps_the_plan_at_one():
+    # If the host estimate and the admission bound disagree, keep the plan usable.
+    plan = auto(CANARY_FIVE, memory=3065, most_loaded=CANARY)
+    assert (plan.width, plan.memory_width, plan.gpu_width) == (1, 0, 5)
 
 
 def test_the_largest_recording_sizes_the_memory_wherever_it_is_listed():
@@ -198,9 +190,8 @@ def test_the_largest_recording_sizes_the_memory_wherever_it_is_listed():
     last = [(33, 116_750), (33, 262_250)]
     plan = auto(last, memory=3066)
     assert (plan.worker_mib, plan.memory_width, plan.width) == (2810, 1, 1)
-    with pytest.raises(parallel.JobMemoryShort) as short:
-        auto(last, memory=3065)
-    assert short.value.plan.worker_mib == 2810
+    filtered = auto(last, memory=3065)
+    assert (filtered.worker_mib, filtered.memory_width, filtered.width) == (2306, 1, 1)
     # and in the middle
     assert auto([(33, 116_750), (33, 262_250), (33, 143_000)], memory=3066).worker_mib == 2810
 
@@ -221,7 +212,7 @@ def test_a_size_not_known_runs_one_at_a_time_and_is_not_refused_even_at_one_mebi
 
 @pytest.mark.parametrize("memory", [None, 1, 3065, REGISTRY_MIB])
 def test_a_number_is_taken_as_asked_at_any_memory(memory):
-    plan = parallel.plan_for(4, True, GPU_CAP, CANARY_FIVE, memory_mib=memory, input_kind="zarr")
+    plan = parallel.plan_for(4, True, GPU_CAP, CANARY_FIVE, memory_mib=memory)
     assert (plan.width, plan.memory_width) == (4, None)
     assert plan.allocator_limit_mb == device.share_limit_mb(GPU_CAP, 4)
 
@@ -233,30 +224,25 @@ def test_on_the_cpu_auto_is_one_and_nothing_is_refused(memory):
     assert parallel.plan_for(3, False, None, CANARY_FIVE, memory_mib=memory).width == 3
 
 
-def test_a_recording_above_the_loaders_bound_sizes_nothing_for_the_memory():
-    largest = floor_parallel.largest("zarr")
-    assert largest == 89_478_485
-    over = (2, 44_739_243)  # 89,478,486 channel-samples: refused before it is read
-    assert over[0] * over[1] == largest + 1
-    plan = auto([over, (33, 262_250)], memory=3066)
-    # the memory is sized by the canary's recording alone, and holds exactly one: not refused
-    assert (plan.worker_mib, plan.memory_width) == (2810, 1)
-    # the GPU rule, unchanged, still reads that store's length, and gives one
-    assert (plan.gpu_width, plan.width) == (1, 1)
-    # a store exactly at the bound is loaded, and sizes the rule: 3066 MiB do not hold it
-    with pytest.raises(RunRefused):
-        auto([(1, largest), (33, 262_250)], memory=3066)
-    # on a dataset directory the bound is the header check's, so the same recording sizes the rule
-    with pytest.raises(RunRefused):
-        auto([over, (33, 262_250)], memory=3066, kind="bids")
+def test_the_nm000145_shape_is_admitted_and_sets_width_one_on_the_gpu():
+    large = (z.LARGE_CHANNELS, z.LARGE_SAMPLES)
+    plan = auto([large, *CANARY_FIVE], memory=16384)
+    assert (plan.width, plan.memory_width, plan.worker_mib) == (1, 1, 12_365)
+    assert parallel.PARENT_MIB + plan.worker_mib == 12_621
 
 
-def test_a_run_whose_every_recording_is_above_the_bound_is_not_bound_by_memory():
-    # nothing will be loaded, so there is nothing to hold: the width is the GPU rule's and the
-    # count's, and the run is not refused at any memory
-    plan = auto([(2, 44_739_243)] * 3, memory=1)
-    assert (plan.gpu_width, plan.memory_width, plan.worker_mib) == (5, None, None)
-    assert plan.width == 3
+def test_a_recording_over_the_bound_sizes_neither_the_gpu_nor_the_host():
+    over = (128, 625_000)
+    assert over[0] * over[1] == 80_000_000
+    plan = auto([over, *CANARY_FIVE], memory=8192)
+    only_small = auto(CANARY_FIVE, memory=8192)
+    assert plan == only_small
+    assert (plan.width, plan.memory_width, plan.worker_mib) == (2, 2, 2810)
+
+
+def test_a_run_whose_every_recording_is_above_the_bound_keeps_a_worker_for_rows():
+    plan = auto([(128, 625_000)] * 3, memory=8192)
+    assert (plan.width, plan.gpu_width, plan.memory_width, plan.worker_mib) == (1, None, None, None)
 
 
 def test_the_stored_floor_narrows_the_plan():
@@ -298,16 +284,20 @@ def test_the_plans_line():
         "parallel width=1 requested=auto device=cuda gpu_width=5 memory_width=unknown "
         "memory_mib=unknown worker_mib=2810"
     )
-    with pytest.raises(parallel.JobMemoryShort) as refused:
-        auto(CANARY_FIVE, memory=3065)
-    assert refused.value.plan.line() == (
-        "parallel width=0 requested=auto device=cuda gpu_width=5 memory_width=0 "
+    assert auto(CANARY_FIVE, memory=3065, most_loaded=CANARY).line() == (
+        "parallel width=1 requested=auto device=cuda gpu_width=5 memory_width=0 "
         "memory_mib=3065 worker_mib=2810"
     )
     assert parallel.plan_for("auto", False, None, []).line() == (
         "parallel width=1 requested=auto device=cpu gpu_width=unknown memory_width=unknown "
         "memory_mib=unknown worker_mib=unknown"
     )
+
+
+def hook(options, environ, recordings):
+    mib = width_rules.job_memory_mib()
+    bound = parallel.admitted(options, mib) if mib is not None else z.LARGE_VALUES
+    return parallel.width(options, environ, recordings, mib, bound)
 
 
 # ---- the recipe's hook ---------------------------------------------------------------------------
@@ -325,7 +315,7 @@ def test_the_hook_reads_the_jobs_limit_from_its_control_group(
     stores = stores_of(served.port)
     worker = parallel.host_mib(z.N_CHANNELS * z.N_SAMPLES)
     assert RECIPE.width is parallel.width
-    assert parallel.width({"ica_parallel": "auto"}, RUNNER, stores) == 3  # the count
+    assert hook({"ica_parallel": "auto"}, RUNNER, stores) == 3  # the count
     assert capfd.readouterr().err == (
         "parallel width=3 requested=auto device=cuda gpu_width=5 memory_width={} "
         "memory_mib=13312 worker_mib={}\n".format((REGISTRY_MIB - 256) // worker, worker)
@@ -333,27 +323,24 @@ def test_the_hook_reads_the_jobs_limit_from_its_control_group(
     assert (parallel.facts() or {})["width"] == 3
     # a limit that holds two workers beside the command's process, to the mebibyte
     job_of(tmp_path, str((256 + 2 * worker) * MIB))
-    assert parallel.width({"ica_parallel": "auto"}, RUNNER, stores) == 2
+    assert hook({"ica_parallel": "auto"}, RUNNER, stores) == 2
     # a fraction of a mebibyte is rounded down: one byte short of two workers is one
     job_of(tmp_path, str((256 + 2 * worker) * MIB - 1))
-    assert parallel.width({"ica_parallel": "auto"}, RUNNER, stores) == 1
+    assert hook({"ica_parallel": "auto"}, RUNNER, stores) == 1
     capfd.readouterr()
-    # a limit that holds not one: the plan is stated, then the run is refused, and no plan is kept
+    # None fit. The plan still gives the job a worker to report the failed rows.
     job_of(tmp_path, str((256 + worker) * MIB - 1))
-    with pytest.raises(RunRefused) as refused:
-        parallel.width({"ica_parallel": "auto"}, RUNNER, stores)
-    assert refused.value.word == "job_memory_short"
+    assert hook({"ica_parallel": "auto"}, RUNNER, stores) == 1
     assert capfd.readouterr().err == (
-        "parallel width=0 requested=auto device=cuda gpu_width=5 memory_width=0 "
-        "memory_mib={} worker_mib={}\n".format(256 + worker - 1, worker)
+        "parallel width=1 requested=auto device=cuda gpu_width=unknown memory_width=unknown "
+        "memory_mib={} worker_mib=unknown\n".format(256 + worker - 1)
     )
-    assert parallel.facts() is None
-    # a number is taken as asked, and the limit is not read for it
-    assert parallel.width({"ica_parallel": 2}, RUNNER, stores) == 2
-    assert " memory_width=unknown memory_mib=unknown " in capfd.readouterr().err
+    assert (parallel.facts() or {})["width"] == 1
+    assert hook({"ica_parallel": 2}, RUNNER, stores) == 2
+    assert " memory_width=unknown memory_mib={} ".format(256 + worker - 1) in capfd.readouterr().err
     # a job given no limit runs one at a time, and is not refused
     job_of(tmp_path, "max")
-    assert parallel.width({"ica_parallel": "auto"}, RUNNER, stores) == 1
+    assert hook({"ica_parallel": "auto"}, RUNNER, stores) == 1
     assert capfd.readouterr().err == (
         "parallel width=1 requested=auto device=cuda gpu_width=5 memory_width=unknown "
         "memory_mib=unknown worker_mib={}\n".format(worker)
@@ -376,14 +363,14 @@ def test_the_hook_counts_the_stored_floor_of_the_run(
         width_rules, "ROOT", job_of(tmp_path, str((256 + 2 * worker + 3 * 42) * MIB))
     )
     options = {"ica_parallel": "auto", "floor_decisions": stored}
-    assert parallel.width(options, RUNNER, stores) == 2
+    assert hook(options, RUNNER, stores) == 2
     assert " worker_mib={}\n".format(worker + 42) in capfd.readouterr().err
     job_of(tmp_path, str((256 + 2 * worker + 3 * 42) * MIB - 1))
-    assert parallel.width(options, RUNNER, stores) == 1
-    assert parallel.width({"ica_parallel": "auto"}, RUNNER, stores) == 2  # without it, two again
+    assert hook(options, RUNNER, stores) == 1
+    assert hook({"ica_parallel": "auto"}, RUNNER, stores) == 2  # without it, two again
 
 
-def test_the_hook_sizes_by_the_bound_of_the_runs_own_input(
+def test_the_hook_uses_the_same_bound_for_both_inputs(
     served,  # noqa: F811  fixture
     tmp_path,
     monkeypatch,
@@ -391,9 +378,7 @@ def test_the_hook_sizes_by_the_bound_of_the_runs_own_input(
     gpu_seen,
     fresh_plan,
 ):
-    largest = floor_parallel.largest("zarr")
-    samples = largest // z.N_CHANNELS + 1  # one more sample than the Zarr read's bound allows
-    assert z.N_CHANNELS * samples > largest
+    samples = 80_000_000 // z.N_CHANNELS
     worker = parallel.host_mib(z.N_CHANNELS * z.N_SAMPLES)
     over_worker = parallel.host_mib(z.N_CHANNELS * samples)
     # a job that holds exactly one worker of the small recording, and far from one of the large
@@ -411,13 +396,12 @@ def test_the_hook_sizes_by_the_bound_of_the_runs_own_input(
             for group in small.groups
         ),
     )
-    assert parallel.dimensions(over) == (z.N_CHANNELS, samples)
-    assert parallel.width({"ica_parallel": "auto"}, RUNNER, [over, small]) == 1
+    assert parallel.dimensions(over, z.LARGE_VALUES) == (z.N_CHANNELS, samples)
+    assert hook({"ica_parallel": "auto"}, RUNNER, [over, small]) == 1
     assert " memory_width=1 memory_mib={} worker_mib={}\n".format(256 + worker, worker) in (
         capfd.readouterr().err
     )
-    # a dataset directory: the same size is under the header check's bound, the recording will be
-    # loaded, and it sizes the rule; this job does not hold it and the run is refused
+    # Both inputs size the plan from the small recording.
     data = tmp_path / "data"
     for subject, records in (("sub-01", samples), ("sub-02", z.N_SAMPLES)):
         path = data / subject / "eeg" / "{}_task-rest_eeg.edf".format(subject)
@@ -425,15 +409,12 @@ def test_the_hook_sizes_by_the_bound_of_the_runs_own_input(
         path.write_bytes(edf_bytes(z.N_CHANNELS, records, 1, with_data=False))
     recordings = io.discover(data)
     assert all(isinstance(recording, io.Recording) for recording in recordings)
-    assert [parallel.dimensions(recording) for recording in recordings] == [
+    assert [parallel.dimensions(recording, z.LARGE_VALUES) for recording in recordings] == [
         (z.N_CHANNELS, samples),
         (z.N_CHANNELS, z.N_SAMPLES),
     ]
-    assert z.N_CHANNELS * samples <= floor_parallel.largest("bids")
-    with pytest.raises(RunRefused) as refused:
-        parallel.width({"ica_parallel": "auto"}, RUNNER, recordings)
-    assert refused.value.word == "job_memory_short"
-    assert " memory_width=0 memory_mib={} worker_mib={}\n".format(256 + worker, over_worker) in (
+    assert hook({"ica_parallel": "auto"}, RUNNER, recordings) == 1
+    assert " memory_width=1 memory_mib={} worker_mib={}\n".format(256 + worker, worker) in (
         capfd.readouterr().err
     )
 
@@ -443,13 +424,10 @@ def test_on_the_cpu_the_hook_leaves_a_run_at_width_one_unrefused(
     capfd,
     fresh_plan,
 ):
-    # the session's job (tests/recipe_plugin.py) has 512 MiB, less than one fit: a run on the CPU
-    # reads no size and no limit, and is not refused; a runner's GPU the container cannot see too
-    assert width_rules.job_memory_mib() == 512
-    assert parallel.host_width(512, z.N_CHANNELS * z.N_SAMPLES) == 0
+    assert width_rules.job_memory_mib() is None
     stores = stores_of(served.port)
-    assert parallel.width({"ica_parallel": "auto"}, {}, stores) == 1
-    assert parallel.width({"ica_parallel": "auto"}, RUNNER, stores) == 1
+    assert hook({"ica_parallel": "auto"}, {}, stores) == 1
+    assert hook({"ica_parallel": "auto"}, RUNNER, stores) == 1
     assert capfd.readouterr().err == 2 * (
         "parallel width=1 requested=auto device=cpu gpu_width=unknown memory_width=unknown "
         "memory_mib=unknown worker_mib=unknown\n"
@@ -459,50 +437,43 @@ def test_on_the_cpu_the_hook_leaves_a_run_at_width_one_unrefused(
 # ---- the command ---------------------------------------------------------------------------------
 
 
-def test_the_command_refuses_a_job_too_small_for_one_fit_and_writes_nothing(
-    tmp_path, monkeypatch, cli, gpu_seen, fresh_plan
+def test_the_command_writes_an_out_of_memory_row_and_finishes_the_other_recording(
+    tmp_path, monkeypatch, cli, fresh_plan
 ):
-    data = tmp_path / "data" / "xx000001"
-    for number, subject in enumerate(("sub-01", "sub-02"), start=1):
-        write_set(
-            data / subject / "eeg" / "{}_task-rest_eeg.set".format(subject),
-            correlated_channels(np.random.default_rng(number), 8, 7_000) * 20,
-            srate=100.0,
-            labels=NAMES,
-            types=["EEG"] * 8,
-            locations=sphere_positions(NAMES),
-            all_coordinates=True,
-        )
-    nemar_out = tmp_path / "out"
-    nemar_out.mkdir()
-    monkeypatch.setenv("NEMAR_OUT", str(nemar_out))
-    for name, value in RUNNER.items():
-        monkeypatch.setenv(name, value)
-    # the session's job has 512 MiB (tests/recipe_plugin.py): the command's process and no fit
-    assert width_rules.job_memory_mib() == 512
-    worker = parallel.host_mib(8 * 7_000)
-    code, out, err = cli(
+    data = tmp_path / "data"
+    shutil.copytree(DATASET, data)
+    big = data / "sub-02/eeg/sub-02_task-rest_eeg.edf"
+    big.parent.mkdir(parents=True)
+    big.write_bytes(edf_bytes(128, 2500, 250, with_data=False))
+    monkeypatch.setattr(width_rules, "ROOT", z.job_root(tmp_path / "cg", 8192))
+    out = tmp_path / "product"
+    code, stdout, stderr = cli(
         "run",
         "nemar-ica",
         "--dataset-dir",
         data,
         "--out",
-        nemar_out / "product",
+        out,
         "--dataset-id",
         "xx000001",
         "--dataset-version",
         "v1.0.0",
         "--run-id",
         "g1",
+        "--ica-device",
+        "cpu",
         "--ica-max-iter",
         "5",
     )
-    assert code == 2
-    assert out == ""
-    assert err == (
-        "parallel width=0 requested=auto device=cuda gpu_width=5 memory_width=0 "
-        "memory_mib=512 worker_mib={}\nrun_refused: job_memory_short\n".format(worker)
+    assert code == 0, (stdout, stderr)
+    assert "run_refused" not in stderr
+    with (out / "desc-nemarica_recordings.tsv").open() as handle:
+        rows = list(csv.DictReader(handle, delimiter="\t"))
+    assert [row["status"] for row in rows] == ["failed", "succeeded"]
+    large = rows[0]
+    assert (large["code"], large["step"], large["detail"], large["n_channels"]) == (
+        "out_of_memory",
+        "load",
+        "exceeds_job_memory",
+        "128",
     )
-    # nothing of the product: no table, no progress file, no recording's file (the empty output
-    # directory may remain)
-    assert [path for path in nemar_out.rglob("*") if path != nemar_out / "product"] == []

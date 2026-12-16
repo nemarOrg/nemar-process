@@ -103,16 +103,11 @@ def multi(tmp_path_factory):
 
 @pytest.fixture(scope="session", autouse=True)
 def one_at_a_time_in_this_process(tmp_path_factory):
-    """A run in the test session's own process is a job granted one CPU and 512 MiB, laid out as
-    ``/proc/self/cgroup`` and ``/sys/fs/cgroup`` are, so ``auto`` runs one recording at a time there
-    (``nemar_floor/parallel.py``). The memory is what forces it: one CPU keeps three Zarr readers busy,
-    and 512 MiB holds the command's process (256) and less than one worker (at least 320); the test
-    ``test_a_run_in_the_tests_own_process_is_a_job_of_one_worker`` holds it. The workers of a wider run
-    are processes of their own, which neither a recipe a test registers nor anything a test changes in
-    this process (a stand-in, a clock) reaches. Session-wide, so module fixtures that run the command
-    see it too. A run a test starts as a process of its own reads the machine's cores and memory, and
-    the tests of the width are ``test_floor_parallel.py``. Nothing is done where the recipes are not
-    installed."""
+    """In-process recipe runs have one CPU and no enforced memory grant.
+
+    Without a memory grant, auto stays at one worker on either input, so the Zarr stand-in
+    installed in this process handles all the reads. Limit tests install their own cgroup.
+    """
     if not RUNTIME:
         yield
         return
@@ -124,7 +119,7 @@ def one_at_a_time_in_this_process(tmp_path_factory):
     group = root / "sys" / "fs" / "cgroup"
     group.mkdir(parents=True)
     (group / "cpu.max").write_text("100000 100000\n", encoding="ascii")
-    (group / "memory.max").write_text("{}\n".format(512 << 20), encoding="ascii")
+    (group / "memory.max").write_text("max\n", encoding="ascii")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(width, "ROOT", root)
         yield

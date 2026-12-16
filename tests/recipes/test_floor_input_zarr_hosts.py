@@ -545,16 +545,21 @@ def test_the_valid_index_of_the_table_is_accepted(cli, monkeypatch, tmp_path):
     documents = z.DocumentFetch({z.INDEX_URL: z.index_bytes(z.index_document())})
     monkeypatch.setattr(zarr_input, "fetch_https", documents.fetch)
     source = zarr_input.ZarrSource(
-        z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT)
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        max_bytes=z.TEST_MAX_BYTES,
     )
     source.open()
     assert len(source.index.stores) == 9
 
 
-def test_an_index_that_declares_a_huge_store_still_counts_it_as_too_large(
-    cli, monkeypatch, tmp_path
-):
-    """Implausible sizes are refused; a large one that is plausible is skipped, not refused."""
+def test_a_huge_store_fails_at_load_without_a_signal_request(cli, monkeypatch, tmp_path):
+    """A valid index can name a store whose signal does not fit the job."""
+    from nemar_process.common import width
+
+    monkeypatch.setattr(width, "ROOT", z.job_root(tmp_path / "cg", 4096))
     documents = z.DocumentFetch({z.INDEX_URL: z.index_bytes(z.index_document())})
     monkeypatch.setattr(zarr_input, "fetch_https", documents.fetch)
     monkeypatch.setattr(zarr_hosts, "fence", contextlib.nullcontext)
@@ -570,7 +575,21 @@ def test_an_index_that_declares_a_huge_store_still_counts_it_as_too_large(
         z.HUGE,
     )
     assert code == 4
-    assert json.loads(stdout.strip().splitlines()[-1])["too_large"] == 1
+    line = json.loads(stdout.strip().splitlines()[-1])
+    assert (line["other"], line["too_large"]) == (1, 0)
+    from test_floor_input_zarr import table
+
+    row = table(tmp_path / "o")[z.HUGE]
+    assert (row["status"], row["code"], row["detail"]) == (
+        "failed",
+        "out_of_memory",
+        "exceeds_job_memory",
+    )
+    assert (int(row["n_channels"]), float(row["srate_hz"]), float(row["duration_s"])) == (
+        z.HUGE_CHANNELS,
+        z.RATE,
+        z.HUGE_SAMPLES / z.RATE,
+    )
     # no signal of the huge store was requested, by the run or by the survey for the dataset's mains
     # (which asks for the other stores of the index, none of which this stand-in serves)
     huge = z.HUGE.rsplit(".", 1)[0] + ".zarr"

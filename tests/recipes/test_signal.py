@@ -177,7 +177,11 @@ def cleaned(served: z.Served, path: str, out: Path):
     patch = fetching(served)
     try:
         source = zarr_input.ZarrSource(
-            z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT)
+            z.ORIGIN,
+            z.DATASET,
+            z.VERSION,
+            zarr_input.attest(z.SOURCE_COMMIT),
+            max_bytes=z.TEST_MAX_BYTES,
         )
         source.open()
         source.select([])

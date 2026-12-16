@@ -1,6 +1,6 @@
 """Write or check the pinned decisions of ``nemar-floor`` on the EEG fixture.
 
-The golden files in ``tests/recipes/golden/nemar-floor-1.0.0-b6/`` are what the floor DECIDED for the
+The golden files in ``tests/recipes/golden/nemar-floor-1.0.0-b7/`` are what the floor DECIDED for the
 fixture recording: the channel table, the bad segments, and a small JSON of the plan hash, the
 rules, the skipped steps and the applied filters. They hold no float beyond the table's rounding and
 no measurement that depends on how a sum is accumulated, so they are the part of the output that
@@ -39,7 +39,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GOLDEN = ROOT / "tests" / "recipes" / "golden" / "nemar-floor-1.0.0-b6"
+GOLDEN = ROOT / "tests" / "recipes" / "golden" / "nemar-floor-1.0.0-b7"
 DATASET = ROOT / "tests" / "fixtures" / "eeg" / "dataset"
 RECORDING = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_eeg.edf"
 PRODUCT = "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarfloor_"
@@ -99,7 +99,7 @@ def golden_files(product: Path, record: dict) -> dict[str, str]:
 def produce() -> dict[str, str]:
     """Run the floor on the fixture and return the golden files."""
     from nemar_process import sj
-    from nemar_process.common import determinism, io
+    from nemar_process.common import determinism, io, width
     from nemar_process.common.recipe import Identity, RunContext
     from nemar_process.nemar_floor import RECIPE
 
@@ -107,7 +107,12 @@ def produce() -> dict[str, str]:
     # one thread, as the command runs: the decisions are meant to be equal wherever they are made
     with determinism.pinned_threads(), tempfile.TemporaryDirectory() as scratch:
         context = RunContext(
-            DATASET, Identity(None, None, None, None, "golden"), {}, {}, sj.validator()
+            DATASET,
+            Identity(None, None, None, None, "golden"),
+            {},
+            {},
+            sj.validator(),
+            max_channel_samples=RECIPE.admitted({}, width.job_memory_bytes() // width.MIB),
         )
         product = RECIPE.run_recording(recording, context, Path(scratch))
         return golden_files(Path(scratch), product.record)

@@ -545,8 +545,11 @@ def test_the_document_of_a_zarr_run_says_serving(zarr_out):
         PINNED_RECIPE_VERSION,
         z.VERSION,
     )
-    assert found["counts"] == {"passed": 3, "failed": 4, "skipped": 1, "total": 8}
+    assert found["counts"] == {"passed": 3, "failed": 5, "skipped": 0, "total": 8}
+    assert {"path": z.HUGE, "status": "failed", "code": "out_of_memory"} in found["not_processed"]
     assert found["not_processed"] == not_processed(zarr_out)
+    huge = next(row for row in table_rows(zarr_out) if row["path"] == z.HUGE)
+    assert (huge["step"], huge["detail"]) == ("load", "exceeds_job_memory")
     assert (zarr_out / DOCUMENT).stat().st_size <= LIMIT
     assert found["record_sha256"] == hashlib.sha256((zarr_out / RECORD).read_bytes()).hexdigest()
     assert not {key for key in keys_of(document) if NO_RATE.search(key)}

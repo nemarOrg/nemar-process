@@ -72,6 +72,7 @@ def source_for(zarr_host: str, document: dict) -> tuple[zarr_input.ZarrSource, z
         z.DATASET,
         z.VERSION,
         zarr_input.attest(z.SOURCE_COMMIT),
+        max_bytes=z.TEST_MAX_BYTES,
         fetch=documents.fetch,
     )
     return source, documents
@@ -321,7 +322,11 @@ def test_a_base_that_is_not_exactly_a_zarr_host_of_the_pairs_is_refused(name, za
     assert zarr_hosts.base_origin("https://" + data_host) is None  # a data host is not a Zarr host
     with pytest.raises(zarr_input.SourceRefused):
         zarr_input.ZarrSource(
-            "https://" + data_host, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT)
+            "https://" + data_host,
+            z.DATASET,
+            z.VERSION,
+            zarr_input.attest(z.SOURCE_COMMIT),
+            max_bytes=z.TEST_MAX_BYTES,
         )
 
 

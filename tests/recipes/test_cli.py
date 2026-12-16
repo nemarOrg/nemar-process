@@ -377,17 +377,81 @@ def test_a_recording_that_names_a_file_outside_the_dataset_is_one_failed_row_at_
     assert not [name for name in product_files(out) if name.startswith("sub-01")]
 
 
-def test_a_recording_whose_header_declares_too_much_is_one_failed_row_at_load(tmp_path, cli):
+@pytest.mark.parametrize("physical_mib", [None, 16384])
+def test_a_recording_whose_header_declares_too_much_is_one_failed_row_at_load(
+    tmp_path, cli, monkeypatch, physical_mib
+):
+    from nemar_process.common import width
+    from nemar_process.nemar_floor import parallel
+
+    physical_reads = 0
+
+    def physical_memory() -> int | None:
+        nonlocal physical_reads
+        physical_reads += 1
+        return None if physical_mib is None else physical_mib * width.MIB
+
+    monkeypatch.setattr(width, "ROOT", tmp_path / "no-cgroup")
+    monkeypatch.setattr(width, "physical_memory_bytes", physical_memory)
     dataset = tmp_path / "dataset"
     target = dataset / "sub-01" / "eeg" / "sub-01_task-x_eeg.edf"
     target.parent.mkdir(parents=True)
-    target.write_bytes(edf_bytes(4, 99_999_999, 250, with_data=False))
+    target.write_bytes(edf_bytes(4, 500_000, 250, with_data=False))
     out = tmp_path / "o"
     code, _, err = cli("run", "nemar-floor", "--dataset-dir", dataset, "--out", out)
     assert code == 4
+    assert physical_reads == 1
+    assert (
+        f"load bound channel_samples={parallel.largest(physical_mib or 2048)} memory_mib=unknown"
+        in err
+    )
+    assert "parallel width=1 requested=auto" in err
     (row,) = table_rows(out)
-    assert (row["status"], row["code"], row["step"]) == ("failed", "too_large", "load")
-    assert "status=failed code=too_large step=load" in err
+    assert (row["status"], row["code"], row["step"], row["detail"]) == (
+        "failed",
+        "out_of_memory",
+        "load",
+        "exceeds_job_memory",
+    )
+    assert (int(row["n_channels"]), float(row["srate_hz"]), float(row["duration_s"])) == (
+        4,
+        250,
+        500_000,
+    )
+    assert "status=failed code=out_of_memory step=load error=exceeds_job_memory" in err
+
+
+def test_an_over_bound_set_reports_its_channel_samples_in_the_row_detail(
+    tmp_path, cli, monkeypatch
+):
+    import scipy.io
+    import zarr_support
+    from nemar_process.common import width
+
+    monkeypatch.setattr(width, "ROOT", zarr_support.job_root(tmp_path / "cgroup", 576))
+    dataset = tmp_path / "dataset"
+    path = dataset / "sub-01/eeg/sub-01_task-x_eeg.set"
+    path.parent.mkdir(parents=True)
+    scipy.io.savemat(path, {"EEG": {"data": np.zeros((4, 2000)), "nbchan": 4}})
+    out = tmp_path / "o"
+    code, _, err = cli("run", "nemar-floor", "--dataset-dir", dataset, "--out", out)
+    assert code == 4, err
+    (row,) = table_rows(out)
+    assert (row["status"], row["code"], row["step"], row["detail"], row["n_channels"]) == (
+        "failed",
+        "out_of_memory",
+        "load",
+        "exceeds_job_memory_channel_samples_8000",
+        "4",
+    )
+
+
+def test_the_dataset_loader_requires_a_bound():
+    from nemar_process.common import io
+
+    (recording,) = io.discover(DATASET)
+    with pytest.raises(TypeError, match="max_channel_samples"):
+        io.load(recording)  # ty: ignore[missing-argument]
 
 
 def test_a_requested_path_that_is_not_a_file_is_one_failed_row_and_the_run_goes_on(tmp_path, cli):

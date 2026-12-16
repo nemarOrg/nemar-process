@@ -234,16 +234,15 @@ def test_the_plan_is_the_floors_steps_then_the_four_of_the_recipe_then_its_plugi
 
 
 def test_the_floor_nemar_ica_starts_from_is_the_floors_current_version_and_no_other():
-    """nemar-ica 1.0.0-b6 runs nemar-floor's current version in the job, and replays a stored floor of
-    an explicit set that holds the current one: 1.0.0-b5 changed the floor's decisions and 1.0.0-b6
-    changed none, so that set is those two versions."""
-    assert steps.RECIPE_VERSION == "1.0.0-b6"
+    """nemar-ica 1.0.0-b7 runs the current floor and replays floors stored at b5, b6 or b7.
+    b5 last changed the decisions. b7 removed the fixed byte limit from the recorded Zarr plan."""
+    assert steps.RECIPE_VERSION == "1.0.0-b7"
     assert (steps.FLOOR_RECIPE_ID, steps.FLOOR_VERSION) == (
         floor_steps.RECIPE_ID,
         floor_steps.RECIPE_VERSION,
     )
     assert floor_steps.RECIPE_VERSION in steps.FLOOR_VERSIONS_ACCEPTED
-    assert sorted(steps.FLOOR_VERSIONS_ACCEPTED) == ["1.0.0-b5", "1.0.0-b6"]
+    assert sorted(steps.FLOOR_VERSIONS_ACCEPTED) == ["1.0.0-b5", "1.0.0-b6", "1.0.0-b7"]
 
 
 # ---- test 1: the same seed, threads and device give the same files ------------------------------

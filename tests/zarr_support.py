@@ -66,7 +66,12 @@ BAD_UNIT = "sub-07/eeg/sub-07_task-rest_eeg.edf"  # a unit that is not a voltage
 FLAT = "sub-08/eeg/sub-08_task-rest_eeg.edf"  # every channel flat: the floor fails it
 NON_FINITE = "sub-09/eeg/sub-09_task-rest_eeg.edf"  # a scale so large that the values overflow
 HUGE_CHANNELS = 1000
-HUGE_SAMPLES = 3_000_000  # x 1000 x 24 bytes at peak: far over the 2 GiB bound, and never read
+HUGE_SAMPLES = 3_000_000  # this store has an index entry only and must never be read
+LARGE = "sub-10/eeg/sub-10_task-rest_eeg.edf"
+LARGE_CHANNELS = 128
+LARGE_SAMPLES = 779_250
+LARGE_VALUES = LARGE_CHANNELS * LARGE_SAMPLES
+TEST_MAX_BYTES = 4 * 1024**3
 MICRO_SIGN = "\u00b5V"
 GREEK_MU = "\u03bcV"
 
@@ -87,17 +92,18 @@ def group_entry(name: str, modality: str, rate: float, channels: int, samples: i
     }
 
 
-def _signal(seed: int):
-    """Eight channels that share one source and each add noise of their own, so they correlate."""
+def _signal(seed: int, channels: int = N_CHANNELS, samples: int = N_SAMPLES):
+    """Channels that share one source and each add noise of their own, so they correlate."""
     import numpy as np
 
     rng = np.random.default_rng(seed)
-    time = np.arange(N_SAMPLES) / RATE
-    shared = 150 * np.sin(2 * np.pi * 10 * time) + np.cumsum(rng.normal(0, 4, N_SAMPLES))
+    time = np.arange(samples) / RATE
+    shared = 150 * np.sin(2 * np.pi * 10 * time) + np.cumsum(rng.normal(0, 4, samples))
     shared -= np.convolve(shared, np.ones(250) / 250, mode="same")
-    return np.array(
-        [(shared + rng.normal(0, 25, N_SAMPLES)).astype(int) for _ in range(N_CHANNELS)]
-    )
+    counts = np.empty((channels, samples), dtype=np.int16)
+    for channel in counts:
+        channel[:] = shared + rng.normal(0, 25, samples)
+    return counts
 
 
 def reference_content_sha256(
@@ -274,6 +280,23 @@ def index_document(
 def index_bytes(document: dict) -> bytes:
     """Indented, with a trailing newline: a digest is of these bytes, not of a re-serialization."""
     return (json.dumps(document, indent=1) + "\n").encode()
+
+
+def job_root(root: Path, memory_mib: int, cores: int = 4) -> Path:
+    """A real cgroup v2 file tree for a recipe running under a given grant."""
+    proc = root / "proc/self"
+    proc.mkdir(parents=True, exist_ok=True)
+    (proc / "cgroup").write_text("0::/job\n")
+    job = root / "sys/fs/cgroup/job"
+    job.mkdir(parents=True, exist_ok=True)
+    (job / "memory.max").write_text(str(memory_mib * 1024**2))
+    (job / "cpu.max").write_text(f"{cores * 100000} 100000")
+    return root
+
+
+def add_large_store(served: Served) -> None:
+    """The serving shape of nm000145, with generated, varied int16 data."""
+    add_store(served, LARGE, _signal(145, LARGE_CHANNELS, LARGE_SAMPLES))
 
 
 def default_policy(host: str, path: str) -> tuple[str, str | None]:
