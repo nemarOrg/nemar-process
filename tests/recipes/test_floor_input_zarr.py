@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 import zarr_support as z
+from floor_replay_support import resigned
 from nemar_process import sj
 from nemar_process.common import records, width, zarr_input
 from recipe_support import PINNED_EEGPREP_TEXT, PINNED_RECIPE_VERSION, ROOT
@@ -571,6 +572,125 @@ def test_the_grant_does_not_change_the_zarr_load_plan(cli, routing, monkeypatch,
         assert params[0] == {"group": None}
         plans.append((nemar["plan_hash"], params))
     assert plans[0] == plans[1]
+
+
+@pytest.fixture
+def stored_zarr_floor(cli, tmp_path, monkeypatch, no_fence):  # noqa: F811
+    from nemar_process.nemar_floor import decisions
+
+    attrs = z.root_attributes(z.POSITIONS, "CapTrak", "mm")
+    stand_in = z.Served(tmp_path / "served", attributes={z.EEG_ONE: attrs})
+    monkeypatch.setattr(zarr_input, "fetch_https", z.StandIn(stand_in.port).fetch)
+    monkeypatch.setattr(width, "ROOT", z.job_root(tmp_path / "cgroup", 4096))
+    out = tmp_path / "floor"
+    try:
+        code, _, err = cli(
+            "run",
+            "nemar-floor",
+            "--input",
+            "zarr",
+            "--out",
+            out,
+            *ATTESTED,
+            "--recording",
+            z.EEG_ONE,
+        )
+        assert code == 0, err
+        found = decisions.read_dataset(out / "desc-nemarfloor_decisions.json")
+        (document,) = found["recordings"]
+        source = zarr_input.ZarrSource(
+            z.ORIGIN,
+            z.DATASET,
+            z.VERSION,
+            zarr_input.attest(z.SOURCE_COMMIT),
+            max_bytes=100_000_000,
+        )
+        source.open()
+        yield found, document, source
+    finally:
+        stand_in.close()
+
+
+def set_stored_zarr_load(document, version, group):
+    from nemar_process.common import plan
+    from nemar_process.nemar_floor import decisions
+
+    document["recipe"]["version"] = version
+    load = document["steps"][0]
+    assert load["step_id"] == "load"
+    load["parameters"] = {"group": group, "max_bytes": 2147483648}
+    document["plan_hash"] = plan.plan_hash(decisions.plan_of(document))
+    resigned(document)
+
+
+@pytest.mark.parametrize("version", ["1.0.0-b5", "1.0.0-b6"])
+def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, tmp_path):
+    from nemar_process.nemar_floor import decisions
+
+    found, document, source = stored_zarr_floor
+    if version == "1.0.0-b5":  # b5 did not export a signal or read its ancillary objects
+        assert document["steps"].pop()["step_id"] == "signal"
+        document["inputs"] = source.load(z.EEG_ONE).inputs
+    found["recipe"]["version"] = version
+    set_stored_zarr_load(document, version, None)
+    stored = tmp_path / "decisions.json"
+    stored.write_text(decisions.dataset_text(found), encoding="utf-8")
+    out = tmp_path / "ica"
+    code, _, err = cli(
+        "run",
+        "nemar-ica",
+        "--input",
+        "zarr",
+        "--out",
+        out,
+        *ATTESTED,
+        "--recording",
+        z.EEG_ONE,
+        "--floor-decisions",
+        stored,
+        "--ica-device",
+        "cpu",
+        "--ica-max-iter",
+        "5",
+    )
+    assert code == 0, err
+    (path,) = out.glob("sub-*/eeg/*_desc-nemarica_signalJourney.json")
+    record = json.loads(path.read_text())
+    assert record["processingSteps"][0]["parameters"] == {"group": None, "max_bytes": 2147483648}
+    assert record["extensions"]["nemar"]["ica"]["floor"]["plan_hash"] == document["plan_hash"]
+
+
+@pytest.mark.parametrize(
+    ("version", "step_id", "key", "value"),
+    [
+        ("1.0.0-b6", "load", "group", "another_group"),
+        ("1.0.0-b7", "load", "max_bytes", 2147483648),
+        ("1.0.0-b6", "signal", "dtype", "float32"),
+    ],
+)
+def test_ica_refuses_other_zarr_plan_changes(stored_zarr_floor, version, step_id, key, value):
+    from nemar_process.common import determinism, plan
+    from nemar_process.common.errors import RecordingError
+    from nemar_process.nemar_floor import decisions
+    from nemar_process.nemar_floor.replay import ReplayMismatch
+    from nemar_process.nemar_ica import floor_source
+
+    _, document, source = stored_zarr_floor
+    if version == "1.0.0-b6":
+        set_stored_zarr_load(document, version, None)
+    changed = next(step for step in document["steps"] if step["step_id"] == step_id)
+    changed["parameters"][key] = value
+    document["plan_hash"] = plan.plan_hash(decisions.plan_of(document))
+    with determinism.pinned_threads(), pytest.raises(RecordingError) as caught:
+        floor_source.replayed(source.load(z.EEG_ONE, signal=True), document)
+    error = caught.value
+    assert (error.code, error.step, error.detail) == (
+        "floor_refused",
+        "floor_decisions",
+        "replay_mismatch",
+    )
+    assert isinstance(error.__cause__, ReplayMismatch)
+    assert (error.__cause__.step, error.__cause__.detail) == (step_id, "parameters")
 
 
 # ---- what is refused --------------------------------------------------------------------------

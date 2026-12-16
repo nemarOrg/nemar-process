@@ -19,7 +19,7 @@ import pytest
 from nemar_process.common import contract, naming, plugins
 from nemar_process.common import plan as plans
 from nemar_process.nemar_floor import outputs
-from recipe_support import DATASET, PINNED_ICA_RECIPE_VERSION, make_context
+from recipe_support import DATASET, PINNED_ICA_RECIPE_VERSION, TEST_LOAD_BOUND, make_context
 from views_support import make_host
 
 PINS = [
@@ -693,7 +693,7 @@ def test_plugin_steps_are_recorded_with_their_software_and_metrics(
         make_context(),
         tmp_path,
         replace(fixture_result, plan=made),
-        recipe_io.load(recording).inputs,
+        recipe_io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
         info=ICA_INFO,
         summary_extra=quality.summary_metrics,
     )
@@ -747,7 +747,7 @@ def test_a_caller_cannot_give_the_plugins_entries(loaded, fixture_result, record
             make_context(),
             tmp_path,
             fixture_result,
-            recipe_io.load(recording).inputs,
+            recipe_io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
             info=ICA_INFO,
             nemar_extra={"plugins": []},
         )

@@ -95,7 +95,7 @@ def refused_and_never_loaded(root, path, monkeypatch, expected=UNREADABLE):
     monkeypatch.setattr(io, "pop_loadset", never_called)
     recording = next(found for found in io.discover(root) if found.extension == ".set")
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == expected[1:]
 
 
@@ -805,7 +805,7 @@ def test_a_set_with_the_empty_members_matlab_writes_is_read_and_loads(tmp_path, 
     assert headers.read(path, LIMIT).values == 4 * 2000
     headers.check(path, LIMIT, EVERYWHERE)
     (recording,) = io.discover(root)
-    assert np.asarray(io.load(recording).eeg["data"]).shape == (4, 2000)
+    assert np.asarray(io.load(recording, max_channel_samples=LIMIT).eeg["data"]).shape == (4, 2000)
 
 
 def test_a_matrix_of_no_bytes_is_not_a_variable_at_the_top_level(tmp_path):

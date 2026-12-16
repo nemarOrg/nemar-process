@@ -392,7 +392,8 @@ def row_for(
 def with_facts(recipe: Recipe, row: dict[str, Any], error: BaseException) -> dict[str, Any]:
     """``row`` with the numbers a recording's error measured (``RecordingError.facts``) that are columns
     of the recipe's table and not one of the row's own words; anything else is left out, and a value
-    that is not a finite number (or is a bool) is too, so the row stays one the table writes."""
+    that is not a finite number (or is a bool) is too, so the row stays one the table writes.
+    When an over-bound recording has no rate or duration, the existing detail carries its size."""
     facts = getattr(error, "facts", None) or {}
     columns = {column.name for column in recipe.columns} - set(row)
     for name, value in facts.items():
@@ -401,6 +402,14 @@ def with_facts(recipe: Recipe, row: dict[str, Any], error: BaseException) -> dic
         if isinstance(value, float) and not math.isfinite(value):
             continue
         row[name] = value
+    if (
+        "channel_samples" in facts
+        and row["detail"] == "exceeds_job_memory"
+        and not {"n_channels", "srate_hz", "duration_s"} <= row.keys()
+    ):
+        detail = f"exceeds_job_memory_channel_samples_{facts['channel_samples']}"
+        if DETAIL_RE.fullmatch(detail):
+            row["detail"] = detail
     return row
 
 
@@ -885,8 +894,8 @@ def zarr_items(
 def zarr_counts(rows: list[dict[str, Any]], discovered: int) -> dict[str, int]:
     """What the final line of a zarr recipe adds: every store is in exactly one of these counts.
 
-    ``processed`` succeeded; ``too_large`` was skipped before any read, or failed at ``record`` because its
-    record would be over ``records.RECORDING_RECORD_BYTES_LIMIT``; ``read_failed`` could not be
+    ``processed`` succeeded; ``too_large`` failed at ``record`` because its record would be over
+    ``records.RECORDING_RECORD_BYTES_LIMIT``; ``read_failed`` could not be
     read; ``convert_failed`` was read and could not be turned into the floor's input; ``other`` is
     everything else (the floor's own failures and skips, running out of memory), so that the five
     add up to ``discovered``.
@@ -983,11 +992,7 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         physical = width_rules.physical_memory_bytes() or 0
         memory_mib = width_rules.job_memory_mib(physical=physical)
         memory_bytes = width_rules.job_memory_bytes(physical=physical, memory_mib=memory_mib)
-        bound = (
-            recipe.admitted(options, memory_mib)
-            if memory_mib is not None
-            else memory_bytes // io.PEAK_BYTES_PER_CHANNEL_SAMPLE
-        )
+        bound = recipe.admitted(options, memory_bytes // width_rules.MIB)
         memory_label = "unknown" if memory_mib is None else memory_mib
         print(f"load bound channel_samples={bound} memory_mib={memory_label}", file=sys.stderr)
         source = None
@@ -1198,7 +1203,7 @@ class WorkerSetup:
     out: Path
     parent: int
     width: int
-    max_channel_samples: int | None
+    max_channel_samples: int
     source: zarr_input.Handoff | None = None
     prepared: dict[str, Any] = field(default_factory=dict)
 
@@ -1945,6 +1950,7 @@ def aggregate_command(args: argparse.Namespace, parser: argparse.ArgumentParser)
                 seeds,
                 validator,
                 merged=carried,
+                max_channel_samples=0,
             )
             staging.mkdir(parents=True)
             for relative, source in sorted(targets.items()):

@@ -17,7 +17,7 @@ import pytest
 from nemar_process.common import files, io, naming, records
 from nemar_process.common.errors import RecordingError
 from nemar_process.nemar_floor import outputs
-from recipe_support import DATASET, PINNED_ICA_RECIPE_VERSION, make_context
+from recipe_support import DATASET, PINNED_ICA_RECIPE_VERSION, TEST_LOAD_BOUND, make_context
 
 ICA_INFO = replace(
     outputs.INFO,
@@ -59,7 +59,7 @@ def matrix_product(name="sphere"):
 
 
 def test_the_defaults_write_what_the_floor_always_wrote(fixture_result, recording, tmp_path):
-    inputs = io.load(recording).inputs
+    inputs = io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs
     plain = outputs.write_product(recording, make_context(), tmp_path / "a", fixture_result, inputs)
     explicit = outputs.write_product(
         recording,
@@ -85,7 +85,11 @@ def test_the_default_identity_is_looked_up_when_called_not_when_defined(
     monkeypatch.setattr(outputs, "INFO", replace(outputs.INFO, pipeline_description=None))
     with pytest.raises(RecordingError) as caught:
         outputs.write_product(
-            recording, make_context(), tmp_path, fixture_result, io.load(recording).inputs
+            recording,
+            make_context(),
+            tmp_path,
+            fixture_result,
+            io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
         )
     assert caught.value.detail == "schema"
 
@@ -99,7 +103,7 @@ def test_another_recipe_gets_the_floors_files_under_its_own_label_and_name(
         make_context(),
         tmp_path,
         result,
-        io.load(recording).inputs,
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
         info=ICA_INFO,
         extra_products=(matrix_product(),),
     )
@@ -141,7 +145,7 @@ def test_an_extra_file_is_listed_with_its_checksum_and_what_its_writer_said_abou
         make_context(),
         tmp_path,
         result,
-        io.load(recording).inputs,
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
         info=ICA_INFO,
         extra_products=(matrix_product(),),
     )
@@ -172,7 +176,7 @@ def test_an_extra_file_of_a_step_that_is_not_in_the_plan_is_refused_and_nothing_
             make_context(),
             tmp_path,
             result,
-            io.load(recording).inputs,
+            io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
             info=ICA_INFO,
             extra_products=(stray,),
         )
@@ -191,7 +195,7 @@ def test_summary_metrics_of_the_recipe_join_the_floors(fixture_result, recording
         make_context(),
         tmp_path,
         result,
-        io.load(recording).inputs,
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
         info=ICA_INFO,
         summary_extra={"nComponents": 3},
     )
@@ -210,7 +214,7 @@ def test_a_summary_key_that_would_replace_one_of_the_floors_is_refused(
             make_context(),
             tmp_path,
             result,
-            io.load(recording).inputs,
+            io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
             info=ICA_INFO,
             summary_extra={"nSignalChannels": 0},
         )
@@ -233,7 +237,7 @@ def test_two_files_that_would_have_one_name_are_refused_before_any_is_written(
             make_context(),
             tmp_path,
             result,
-            io.load(recording).inputs,
+            io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
             info=ICA_INFO,
             extra_products=extras,
         )

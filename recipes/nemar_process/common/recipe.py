@@ -293,7 +293,7 @@ class RunContext:
     # What the recipe decided from the whole dataset before the first recording, ``Recipe.prepare``
     # (the floor's mains); empty for a recipe that prepares nothing, for a merge and outside a run.
     prepared: Mapping[str, Any] = field(default_factory=dict)
-    max_channel_samples: int | None = None
+    max_channel_samples: int = field(kw_only=True)
     granted_mib: int | None = None
 
 

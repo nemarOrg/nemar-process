@@ -12,9 +12,9 @@ Two checks run before ``io.load`` hands a recording to eegprep, because eegprep 
   companions and not the file that was read. The files the reader opens must also lead, every link
   followed, to a place within the dataset directory (``check`` takes it as ``root``), and so must
   the recording.
-* **Size.** The number of channel samples a recording declares or holds is compared with a limit
-  before anything is read, so a recording too large for one process fails as ``too_large`` and does
-  not take the process, and every recording after it, with it.
+* **Size.** The number of channel-samples a recording declares or holds is compared with the job's
+  load bound before the loader reads samples. An over-bound recording fails as ``out_of_memory``
+  and the job can continue with the other recordings.
 
 Only the header is read: the fixed block of an EDF or BDF file, the text of a BrainVision header and
 the size of its data file, the variables of an EEGLAB set that are not the samples. What is checked
@@ -143,6 +143,8 @@ class Header:
     values: int | None = None
     files: tuple[Path, ...] = ()
     n_channels: int | None = None
+    srate_hz: float | None = None
+    duration_s: float | None = None
 
 
 def inside(path: Path, root: Path) -> bool:
@@ -188,7 +190,18 @@ def _edf(path: Path) -> Header:
     samples = max(path.stat().st_size - 256 * (signals + 1), 0) // width
     held = samples // sum(rates) if sum(rates) else 0
     # the loader holds every signal at the highest rate of the file
-    return Header(values=signals * max(declared, held) * max(rates), n_channels=signals)
+    count, peak = max(declared, held), max(rates)
+    try:
+        record_s = float(fixed[244:252])
+    except ValueError:
+        record_s = 0.0
+    timed = math.isfinite(record_s) and record_s > 0
+    return Header(
+        values=signals * count * peak,
+        n_channels=signals,
+        srate_hz=peak / record_s if timed else None,
+        duration_s=count * record_s if timed else None,
+    )
 
 
 # ---- BrainVision ------------------------------------------------------------------------------
@@ -892,5 +905,7 @@ def check(path: Path, max_values: int, root: Path) -> Header:
         facts: dict[str, int | float] = {"channel_samples": header.values}
         if header.n_channels is not None:
             facts["n_channels"] = header.n_channels
+        if header.srate_hz is not None and header.duration_s is not None:
+            facts.update(srate_hz=header.srate_hz, duration_s=header.duration_s)
         raise RecordingError(OUT_OF_MEMORY, "load", "exceeds_job_memory", facts=facts)
     return header

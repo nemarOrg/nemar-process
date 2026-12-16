@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 from nemar_process.common import io
 from nemar_process.common.errors import RecordingError, RecordingSkipped
-from recipe_support import touch_tree
+from recipe_support import TEST_LOAD_BOUND, touch_tree
 
 
 def paths(found):
@@ -113,7 +113,7 @@ def test_a_dangling_link_is_a_recording_that_fails_and_not_one_that_vanishes(tmp
     (recording,) = io.discover(tmp_path)
     assert recording.path == "sub-01/eeg/sub-01_task-a_eeg.edf"
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert (caught.value.code, caught.value.step) == ("load_failed", "load")
 
 

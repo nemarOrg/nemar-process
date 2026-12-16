@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+TEST_LOAD_BOUND = 1_000_000_000
 REQUIRE = os.environ.get("NEMAR_REQUIRE_RUNTIME") == "1"
 RUNTIME = importlib.util.find_spec("eegprep") is not None
 NO_RUNTIME_REASON = (
@@ -339,7 +340,7 @@ def loaded_fixture():
     from nemar_process.common import io
 
     (recording,) = io.discover(DATASET)
-    return io.load(recording)
+    return io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
 
 
 def copy_fixture(destination: Path, *, without: tuple[str, ...] = ()) -> Path:
@@ -368,7 +369,14 @@ def make_context(**identity):
     values.update(identity)
     with determinism.pinned_threads():
         engine = determinism.engine_info()
-    return RunContext(DATASET, Identity(**values), engine, dict(determinism.SEEDS), sj.validator())
+    return RunContext(
+        DATASET,
+        Identity(**values),
+        engine,
+        dict(determinism.SEEDS),
+        sj.validator(),
+        max_channel_samples=TEST_LOAD_BOUND,
+    )
 
 
 def multi_dataset(destination: Path) -> Path:

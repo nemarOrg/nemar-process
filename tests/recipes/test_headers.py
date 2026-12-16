@@ -84,7 +84,10 @@ def test_an_edf_header_declares_the_signals_the_records_and_the_highest_rate(tmp
 def test_the_real_fixture_declares_what_the_loader_holds():
     header = headers.read(DATASET / "sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_eeg.edf", LIMIT)
     assert header.values == 22 * 56_400
-    assert header.values == io.load(io.discover(DATASET)[0]).eeg["data"].size
+    assert (
+        header.values
+        == io.load(io.discover(DATASET)[0], max_channel_samples=LIMIT).eeg["data"].size
+    )
 
 
 def test_a_bdf_header_is_read_the_same_way(tmp_path):
@@ -154,7 +157,7 @@ def test_a_set_that_cannot_be_parsed_is_never_handed_to_the_loader(tmp_path, mon
     monkeypatch.setattr(io, "pop_loadset", never_called)
     (recording,) = io.discover(tmp_path / "dataset")
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == UNREADABLE[1:]
 
 
@@ -184,7 +187,7 @@ def test_the_check_counts_the_larger_of_the_declared_and_held_records(tmp_path):
     (recording,) = io.discover(tmp_path)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        loaded = io.load(recording)
+        loaded = io.load(recording, max_channel_samples=LIMIT)
     assert loaded.eeg["data"].shape == (2, 100)  # the one record of 100 samples the header declares
     header = headers.read(target, LIMIT)
     assert header.values == 2 * 2 * 100 > loaded.eeg["data"].size
@@ -331,7 +334,7 @@ def test_a_dat_beside_a_header_is_a_companion_and_the_records_inputs_name_it(tmp
         "sub-01/eeg/" + STEM + ".dat",
         "sub-01/eeg/" + STEM + ".vmrk",
     )
-    loaded = io.load(recording)
+    loaded = io.load(recording, max_channel_samples=LIMIT)
     assert [item["path"] for item in loaded.inputs if item["role"] == "companion"] == [
         "sub-01/eeg/" + STEM + ".dat",
         "sub-01/eeg/" + STEM + ".vmrk",
@@ -396,7 +399,12 @@ def test_the_bdf_header_uses_the_jobs_load_bound(tmp_path):
         "load",
         "exceeds_job_memory",
     )
-    assert caught.value.facts == {"channel_samples": 201_046_500, "n_channels": 129}
+    assert caught.value.facts == {
+        "channel_samples": 201_046_500,
+        "n_channels": 129,
+        "srate_hz": 500,
+        "duration_s": 3117,
+    }
 
 
 def test_an_oversized_structured_set_is_caught_before_loadmat(tmp_path, monkeypatch):
@@ -628,7 +636,7 @@ def test_a_set_whose_eeg_is_not_one_structure_is_read_from_its_top_level_as_eegp
     monkeypatch.setattr(io, "pop_loadset", never_called)
     (recording,) = io.discover(tmp_path / "dataset")
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.detail) == ("load_failed", "external_reference")
 
 
@@ -775,7 +783,7 @@ def test_a_set_saved_as_matlab_7_3_is_refused_whatever_holds_its_samples(
     monkeypatch.setattr(io, "pop_loadset", never_called)
     (recording,) = io.discover(root)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == UNREADABLE[1:]
 
 
@@ -906,7 +914,7 @@ def test_a_link_that_leaves_the_dataset_is_refused_and_nothing_reaches_eegprep(
     monkeypatch.setattr(io, "pop_loadset", never_called)
     (recording,) = io.discover(root)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == (
         "load_failed",
         "load",
@@ -921,7 +929,7 @@ def test_the_same_link_inside_the_dataset_is_followed(tmp_path, kind, which):
     _, parts = tree_for(kind, root)
     linked_out(parts[which], root / ".git" / "annex")
     (recording,) = io.discover(root)
-    loaded = io.load(recording)
+    loaded = io.load(recording, max_channel_samples=LIMIT)
     assert loaded.eeg["data"].shape[1] > 0
 
 
@@ -975,7 +983,7 @@ def test_an_eeg_sidecar_that_is_a_link_out_of_the_dataset_is_refused_before_eegp
     assert SIDECAR not in str(report)  # and does not say that it did
     monkeypatch.setattr(io, "pop_load_frombids", never_called)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == EXTERNAL[1:]
 
 
@@ -995,7 +1003,7 @@ def test_a_link_to_a_directory_out_of_the_dataset_is_refused_because_pybids_walk
     monkeypatch.setattr(io, "pop_load_frombids", never_called)
     (recording,) = io.discover(root)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == EXTERNAL[1:]
 
 
@@ -1016,7 +1024,7 @@ def test_any_link_out_of_the_dataset_at_the_root_or_in_the_subject_is_refused(
     monkeypatch.setattr(io, "pop_load_frombids", never_called)
     (recording,) = io.discover(root)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == EXTERNAL[1:]
 
 
@@ -1043,7 +1051,7 @@ def test_a_link_to_a_directory_inside_the_dataset_is_followed_and_the_links_in_i
     assert eeg["etc"]["BIDS"]["PowerLineFrequency"] == 123  # eegprep alone reads it, two links away
     monkeypatch.setattr(io, "pop_load_frombids", never_called)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == EXTERNAL[1:]
 
 
@@ -1051,7 +1059,7 @@ def test_a_link_to_a_directory_inside_the_dataset_that_holds_clean_files_is_load
     root, eeg_dir = fixture_tree(tmp_path)
     moved_behind_a_link(root, eeg_dir)
     (recording,) = io.discover(root)
-    assert io.load(recording).power_line_hz_declared == 60
+    assert io.load(recording, max_channel_samples=LIMIT).power_line_hz_declared == 60
 
 
 @pytest.mark.parametrize("escape", [False, True], ids=["clean", "a link out of the dataset"])
@@ -1069,11 +1077,11 @@ def test_a_link_into_another_subjects_folder_is_followed_and_what_is_in_it_is_lo
         linked_out(other / "sub-OTHER_task-COVID_events.tsv", tmp_path / "elsewhere")
     (recording,) = io.discover(root)
     if not escape:
-        assert io.load(recording).power_line_hz_declared == 60
+        assert io.load(recording, max_channel_samples=LIMIT).power_line_hz_declared == 60
         return
     monkeypatch.setattr(io, "pop_load_frombids", never_called)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == EXTERNAL[1:]
 
 
@@ -1114,7 +1122,7 @@ def test_a_loop_of_links_that_cannot_be_followed_is_refused(tmp_path, monkeypatc
     (recording,) = io.discover(root)
     monkeypatch.setattr(io, "pop_load_frombids", never_called)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == (
         "load_failed",
         "load",
@@ -1127,7 +1135,7 @@ def test_a_sidecar_that_is_a_link_into_the_dataset_is_followed(tmp_path):
     root, eeg_dir = fixture_tree(tmp_path)
     linked_out(eeg_dir / SIDECAR, root / ".git" / "annex")
     (recording,) = io.discover(root)
-    assert io.load(recording).power_line_hz_declared == 60
+    assert io.load(recording, max_channel_samples=LIMIT).power_line_hz_declared == 60
 
 
 def test_a_stray_companion_that_is_a_link_out_of_the_dataset_is_refused_as_an_input(tmp_path):
@@ -1141,7 +1149,7 @@ def test_a_stray_companion_that_is_a_link_out_of_the_dataset_is_refused_as_an_in
     (recording,) = io.discover(root)
     assert [name.rsplit(".", 1)[1] for name in recording.companions] == ["fdt", "vmrk"]
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == EXTERNAL[1:]
 
 
@@ -1153,11 +1161,14 @@ def test_the_loader_refuses_a_brainvision_header_that_names_a_file_outside_the_d
     outside = write_brainvision(tmp_path / "elsewhere", "secret", fill=10)
     write_brainvision(eeg_dir, STEM)
     (recording,) = io.discover(tmp_path / "dataset")
-    assert io.load(recording).eeg["data"].shape == (4, 2000)  # its own companions: loaded
+    assert io.load(recording, max_channel_samples=LIMIT).eeg["data"].shape == (
+        4,
+        2000,
+    )  # its own companions: loaded
 
     write_brainvision(eeg_dir, STEM, data=str(outside.with_suffix(".eeg")))
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     error = caught.value
     assert (error.status, error.code, error.step, error.detail) == (
         "failed",
@@ -1175,11 +1186,14 @@ def test_the_loader_refuses_a_set_that_names_a_file_outside_the_dataset(tmp_path
     write_fdt(eeg_dir / (STEM + ".fdt"))
     write_raw_set(eeg_dir / (STEM + ".set"), data=STEM + ".fdt", struct=struct)
     (recording,) = io.discover(tmp_path / "dataset")
-    assert io.load(recording).eeg["data"].shape == (4, 2000)  # its own companion: loaded
+    assert io.load(recording, max_channel_samples=LIMIT).eeg["data"].shape == (
+        4,
+        2000,
+    )  # its own companion: loaded
 
     write_raw_set(eeg_dir / (STEM + ".set"), data=str(outside), struct=struct)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=LIMIT)
     assert (caught.value.code, caught.value.step, caught.value.detail) == (
         "load_failed",
         "load",

@@ -44,6 +44,7 @@ from recipe_support import (
     DATASET_ID,
     ROOT,
     SOURCE_COMMIT,
+    TEST_LOAD_BOUND,
     copy_fixture,
     loaded_fixture,
     make_context,
@@ -945,7 +946,7 @@ def test_the_positions_block_says_what_the_dataset_stated(tmp_path, coordsystem,
         rows.append("\t".join(cells))
     electrodes.write_text("\n".join(rows) + "\n")
     (found,) = io.discover(tree)
-    loaded = io.load(found)
+    loaded = io.load(found, max_channel_samples=TEST_LOAD_BOUND)
     assert pipeline.position_facts(loaded) == expected
     # eegprep holds the positions in millimeters whatever unit the dataset states (or it guessed)
     fp1 = next(entry for entry in loaded.eeg["chanlocs"] if entry["labels"] == "Fp1")
@@ -965,7 +966,7 @@ def test_positions_embedded_in_a_set_state_no_frame(tmp_path):
     )
     (found,) = io.discover(tmp_path)
     assert found.abs_path == path
-    facts = pipeline.position_facts(io.load(found))
+    facts = pipeline.position_facts(io.load(found, max_channel_samples=TEST_LOAD_BOUND))
     assert facts == {
         "source": "embedded",
         "coordinate_system": None,
@@ -1583,9 +1584,13 @@ def test_the_floor_writes_its_tables_as_the_texts_it_names(tmp_path, recording):
     """The floor's own product: its tables are exactly ``channels_text`` and ``segment_texts``."""
     from nemar_process.nemar_floor.pipeline import process
 
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     product = floor_outputs.write_product(
-        recording, make_context(), tmp_path, result, io.load(recording).inputs
+        recording,
+        make_context(),
+        tmp_path,
+        result,
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
     )
     (channels,) = [name for name in product.files if name.endswith("_channels.tsv")]
     assert (tmp_path / channels).read_text(encoding="utf-8") == floor_outputs.channels_text(result)
@@ -1757,7 +1762,7 @@ def test_positions_in_the_frames_bids_defines_as_als_are_read_as_stated(
     that fix it was held at (32, -77, 19), turned by 90 degrees (sccn/eegprep#692), and nemar-ica
     withheld such positions (nemarOrg/nemar-process#94); the record now states the frame as any other."""
     (found,) = io.discover(als_copy(tmp_path / "dataset", system, description))
-    loaded = io.load(found)
+    loaded = io.load(found, max_channel_samples=TEST_LOAD_BOUND)
     fp1 = next(entry for entry in loaded.eeg["chanlocs"] if entry["labels"] == "Fp1")
     assert (fp1["X"], fp1["Y"], fp1["Z"]) == (77.0, 32.0, 19.0)
     assert fp1["theta"] < 0  # the left frontal pole, left of the nose
@@ -1775,7 +1780,7 @@ def test_positions_in_a_frame_with_no_orientation_are_not_applied(tmp_path, syst
     positions, so the recording has none; the block says the electrodes file was not their source and
     keeps the frame the dataset stated, the reason."""
     (found,) = io.discover(als_copy(tmp_path / "dataset", system))
-    loaded = io.load(found)
+    loaded = io.load(found, max_channel_samples=TEST_LOAD_BOUND)
     assert loaded.n_channels_with_locations == 0
     assert pipeline.frame_unoriented(loaded) is True
     assert pipeline.position_facts(loaded) == {
@@ -1787,10 +1792,10 @@ def test_positions_in_a_frame_with_no_orientation_are_not_applied(tmp_path, syst
 
 def test_a_frame_eegprep_orients_and_a_recording_without_a_coordsystem_are_not_unoriented(tmp_path):
     (found,) = io.discover(als_copy(tmp_path / "ctf", "CTF"))
-    assert pipeline.frame_unoriented(io.load(found)) is False
+    assert pipeline.frame_unoriented(io.load(found, max_channel_samples=TEST_LOAD_BOUND)) is False
     plain = copy_fixture(tmp_path / "plain", without=("sub-CUCOV076_coordsystem.json",))
     (found,) = io.discover(plain)
-    assert pipeline.frame_unoriented(io.load(found)) is False
+    assert pipeline.frame_unoriented(io.load(found, max_channel_samples=TEST_LOAD_BOUND)) is False
 
 
 def cut(loaded):
@@ -1811,7 +1816,11 @@ def test_a_recording_in_a_frame_with_no_orientation_fails_closed(tmp_path):
     (found,) = io.discover(als_copy(tmp_path / "dataset", "Other"))
     settings = Settings.from_options(RECIPE.option_values({"ica_max_iter": 5}))
     with pytest.raises(RecordingError) as failed, determinism.pinned_threads(1), command.quiet():
-        pipeline.process(cut(io.load(found)), settings, device.resolve("cpu"))
+        pipeline.process(
+            cut(io.load(found, max_channel_samples=TEST_LOAD_BOUND)),
+            settings,
+            device.resolve("cpu"),
+        )
     assert (failed.value.code, failed.value.step, failed.value.detail) == (
         "step_failed",
         "iclabel_locations",
@@ -1927,7 +1936,7 @@ def ctf(recording, tmp_path_factory):
     written with the serving copy's group named."""
     tree = als_copy(tmp_path_factory.mktemp("ctf") / "dataset", "CTF")
     (found,) = io.discover(tree)
-    loaded = io.load(found)
+    loaded = io.load(found, max_channel_samples=TEST_LOAD_BOUND)
     eeg = loaded.eeg
     samples = round(CUT_SECONDS * eeg["srate"])
     eeg["data"] = np.ascontiguousarray(eeg["data"][CUT_CHANNELS, :samples])

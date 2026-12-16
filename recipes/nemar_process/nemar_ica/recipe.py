@@ -196,7 +196,16 @@ def zarr_run_recording(
 ) -> RecordingProduct:
     """Read the store whole (unless a loaded recording is handed in, as tests do), process, write."""
     source = context.source
-    loaded = loaded if loaded is not None else source.load(recording.path)
+    stored = context.options.get(options.FLOOR_DECISIONS.name)
+    if loaded is None:
+        # From b6 the floor also reads objects for its signal output. Replay must read the same
+        # inputs so the recorded store's byte count agrees.
+        signal_inputs = bool(
+            stored
+            and stored.found
+            and stored.found["recipe"]["version"] in {"1.0.0-b6", "1.0.0-b7"}
+        )
+        loaded = source.load(recording.path, signal=signal_inputs)
     return outputs.produce(
         recording,
         context,
@@ -204,7 +213,7 @@ def zarr_run_recording(
         loaded,
         profile=steps.INPUT_PROFILES["zarr"],
         nemar_extra=source.recording_extras(recording.path),
-        stored=context.options.get(options.FLOOR_DECISIONS.name),
+        stored=stored,
     )
 
 

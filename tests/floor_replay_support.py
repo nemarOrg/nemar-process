@@ -23,6 +23,7 @@ import numpy as np
 from recipe_support import (
     DATASET,
     SMOKE_SET,
+    TEST_LOAD_BOUND,
     correlated_channels,
     loaded_fixture,
     make_context,
@@ -332,7 +333,11 @@ def loader(case: Case, root: Path) -> tuple[Any, Callable[[], Any]]:
     (recording,) = io.discover(dataset)
 
     def load() -> Any:
-        loaded = loaded_fixture() if case.make is None else io.load(recording)
+        loaded = (
+            loaded_fixture()
+            if case.make is None
+            else io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
+        )
         return loaded if case.change is None else case.change(loaded)
 
     return recording, load

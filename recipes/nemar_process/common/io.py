@@ -394,7 +394,7 @@ def _inputs(recording: Recording, report: dict[str, Any]) -> list[dict[str, Any]
     return items
 
 
-def load(recording: Recording, max_channel_samples: int | None = None) -> Loaded:
+def load(recording: Recording, max_channel_samples: int) -> Loaded:
     """Load a supported recording. Failures are ``RecordingError`` with a word and a class name.
 
     The header is read first (``headers.check``): a recording that names a file other than its own
@@ -404,10 +404,6 @@ def load(recording: Recording, max_channel_samples: int | None = None) -> Loaded
     back without a sampling rate fails there, and the float64 cast needs a second copy of the samples,
     so running out of memory there is ``out_of_memory`` in this step like anywhere else in it.
     """
-    if max_channel_samples is None:
-        from nemar_process.common.width import job_memory_bytes
-
-        max_channel_samples = job_memory_bytes() // PEAK_BYTES_PER_CHANNEL_SAMPLE
     try:
         headers.check(recording.abs_path, max_channel_samples, recording.root)
         if recording.extension != ".set":  # a set is read by pop_loadset, which reads no sidecar

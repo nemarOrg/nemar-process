@@ -28,6 +28,7 @@ from nemar_process.nemar_floor.mains import Mains
 from recipe_support import (
     PINNED_RECIPE_VERSION,
     SMOKE_SET,
+    TEST_LOAD_BOUND,
     correlated_channels,
     floor_literals,
     loaded_fixture,
@@ -206,7 +207,7 @@ def smoke_loaded(tmp_path):
     target.parent.mkdir(parents=True)
     target.write_bytes(SMOKE_SET.read_bytes())
     (recording,) = io.discover(tmp_path)
-    return io.load(recording)
+    return io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
 
 
 def test_a_short_all_eeg_recording_skips_the_signal_channels_and_the_two_window_steps(tmp_path):
@@ -249,7 +250,7 @@ def test_a_set_saved_with_an_empty_etc_runs_the_whole_floor(tmp_path):
     data[7, 10 * 250 : 20 * 250] = 0.0  # a flat stretch of 10 s
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
-    loaded = io.load(recording)
+    loaded = io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert isinstance(loaded.eeg["etc"], dict)
     result = process(loaded)
     plan = result.plan
@@ -271,7 +272,7 @@ def test_few_channels_skip_the_channel_step_but_not_the_window_step(tmp_path):
         tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", rng.standard_normal((3, 250 * 70))
     )
     (recording,) = io.discover(tmp_path)
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     assert {(s["step_id"], s["reason"]) for s in result.plan.skipped} >= {
         ("bad_channels", "few_channels")
     }
@@ -287,7 +288,7 @@ def test_a_flat_channel_can_take_a_recording_below_the_channel_minimum(tmp_path)
     data[3, :] = 5.0
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     assert step_of(result.plan, "flatline").quality["removedChannels"] == ["Ch4"]
     assert ("bad_channels", "few_channels") in {
         (s["step_id"], s["reason"]) for s in result.plan.skipped
@@ -302,7 +303,7 @@ def test_a_low_sampling_rate_without_locations_cannot_use_the_nolocs_criterion(t
         srate=100.0,
     )
     (recording,) = io.discover(tmp_path)
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     assert ("bad_channels", "sampling_rate_too_low") in {
         (s["step_id"], s["reason"]) for s in result.plan.skipped
     }
@@ -315,7 +316,7 @@ def flat_failure(tmp_path, data):
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
     with pytest.raises(RecordingError) as caught:
-        process(io.load(recording))
+        process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     return caught.value
 
 
@@ -343,7 +344,7 @@ def test_a_pause_shared_by_all_channels_no_longer_fails_the_recording(tmp_path):
     data[:, 20 * 250 : 30 * 250] = 0.0
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     assert result.flat_stretches == [(20 * 250, 30 * 250)]
     assert result.kept_after_flatline.all()
 
@@ -363,7 +364,7 @@ def test_a_pause_in_some_channels_only_is_still_annotated_not_failed(tmp_path):
     data[:3, 20 * 250 : 30 * 250] = 0.0  # three channels pause, three do not
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     assert step_of(result.plan, "flatline").quality["removedChannels"] == ["Ch1", "Ch2", "Ch3"]
 
 
@@ -376,7 +377,7 @@ def test_channels_that_share_nothing_are_all_flagged_and_the_recording_fails(tmp
     )
     (recording,) = io.discover(tmp_path)
     with pytest.raises(RecordingError) as caught:
-        process(io.load(recording))
+        process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     error = caught.value
     assert (error.status, error.code, error.step, error.detail) == (
         "failed",
@@ -391,7 +392,7 @@ def test_one_channel_that_shares_nothing_is_removed_and_the_others_are_kept(tmp_
     data[7] = np.random.default_rng(15).standard_normal(250 * 70)
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     quality = step_of(result.plan, "bad_channels").quality
     assert quality["branch"] == "nolocs"
     assert quality["removedChannels"] == ["Ch8"]
@@ -404,7 +405,7 @@ def synthetic_floor(directory):
     data = correlated_channels(np.random.default_rng(30), 6, 250 * 70)
     write_set(directory / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(directory)
-    return process(io.load(recording), Mains(50, "line"))
+    return process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND), Mains(50, "line"))
 
 
 @pytest.mark.parametrize(
@@ -491,7 +492,7 @@ def test_a_recording_with_no_eeg_channel_is_skipped_not_failed(tmp_path):
     )
     (recording,) = io.discover(tmp_path)
     with pytest.raises(RecordingSkipped) as caught:
-        process(io.load(recording))
+        process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     assert caught.value.code == "no_signal_channels"
 
 
@@ -501,7 +502,7 @@ def test_a_step_eegprep_cannot_run_is_a_step_failure_with_only_the_error_class(t
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data, srate=1.0)
     (recording,) = io.discover(tmp_path)
     with pytest.raises(RecordingError) as caught:
-        process(io.load(recording))
+        process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     error = caught.value
     assert (error.status, error.code, error.step, error.detail) == (
         "failed",

@@ -183,7 +183,9 @@ Two things are decided from it.
   Rows of text, which eegprep does not make a name of, are refused with them rather than modeled.
 - **How much the recording declares and holds.**
   The header's channel-samples are compared with the job's load bound before the loader reads the signal.
-  A recording above it has a failed row with `out_of_memory`, step `load`, detail `exceeds_job_memory` and the channel count when the header states it.
+  A recording above it has a failed row with `out_of_memory` at `load` and the channel count when the header states it.
+  The row has detail `exceeds_job_memory` and carries the rate and duration when the header supplies them.
+  Otherwise its detail is `exceeds_job_memory_channel_samples_<count>`.
   The number is what the reader consumes, which is not always what the header says.
   For EDF and BDF it is signals times records times the highest rate, with the larger of two record counts: the one in the header and the one the size of the file gives, because MNE ignores a header count that disagrees with the file (`_read_edf_header`).
   A value is two bytes in an EDF file and three in a BDF file.
@@ -218,8 +220,8 @@ Two things are decided from it.
 
 The command reads the job's cgroup memory limit in whole MiB once before it opens the input.
 Each recipe derives the channel-samples one worker can hold beside the command's own process.
-Without a cgroup limit, the command uses the machine's physical memory divided by 24 bytes per channel-sample and keeps automatic width at one.
-When neither the cgroup nor physical memory can be read, it uses 2 GiB for that fallback calculation.
+Without a cgroup limit, the command uses the machine's physical memory in the same one-worker model and keeps automatic width at one.
+When neither the cgroup nor physical memory can be read, it gives the model 2 GiB.
 The bound is shared by the width rule, the directory header guard, the serving input and its eegprep-lean read, and is passed to each worker.
 The command logs it once as `load bound channel_samples=N memory_mib=M` (or `memory_mib=unknown`).
 Zarr load parameters record only `{"group": null}`, so a grant change alone leaves the load parameters and plan hash identical.
@@ -1171,6 +1173,11 @@ A refusal ends the run with exit 2 and one line, `run_refused: <word>`, on stand
 | `floor_input_differs` | the floor read another input (`bids` or `zarr`) than the run reads |
 
 Each recording then takes its own document from the file (by its path, the floor's row's) and the floor is replayed on it (`nemar_floor/replay.py`, above): the same step functions as the floor's own run, given the floor's decisions.
+On the Zarr input, floors stored at `1.0.0-b5` and `1.0.0-b6` recorded the fixed `max_bytes` read limit in their load step.
+Replay uses that stored parameter when comparing and hashing the plan, and the current job's load bound governs the read.
+Every other load parameter and replayed step must still match.
+For a Zarr floor from b6 onward, ICA reads the same ancillary objects as the floor and checks the stored signal export's plan and its inclusion in the floor's full hash.
+ICA replays the preprocessing steps without rewriting the signal file.
 A floor from a declared-equivalent engine is replayed the same way, under the run's engine: the equivalence lifts the run's refusal only, and the replay stays the guard of every recording ([ADR 0002](decisions/0002-floor-from-an-equivalent-eegprep-engine.md)).
 A recording the floor failed or skipped ends as the floor's row says, with the floor's status, code, step and detail, and writes nothing.
 Any other refusal ends the recording `failed` with the code `floor_refused` at the step `floor_decisions`, and nothing of it is written:

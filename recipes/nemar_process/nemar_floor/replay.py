@@ -27,6 +27,8 @@ by the same eegprep calls in the same order (docs/recipes.md, "The floor's decis
 Whatever is recomputed is held to what the decisions state, and at the end every step's function,
 parameters and measurements, the skipped steps, the rules and the plan hash are held to them too: a
 difference raises ``ReplayMismatch`` naming the step and what differed, never a silent fallback.
+For a Zarr floor with a recorded signal export, replay checks the export's plan and includes it in
+the stored floor's hash. The export is outside the decision steps that ICA runs again.
 A recording the floor failed or skipped is not replayed: it ends as the floor's row says, with the
 floor's status, code and step (``RecordingError`` or ``RecordingSkipped``).
 
@@ -49,7 +51,7 @@ from typing import Any
 import numpy as np
 
 from nemar_process.common import plan as plans
-from nemar_process.common import qc
+from nemar_process.common import qc, signal
 from nemar_process.common.determinism import canonical_json
 from nemar_process.common.errors import INTERNAL_ERROR, RecordingError, RecordingSkipped
 from nemar_process.common.io import Loaded
@@ -314,9 +316,41 @@ def _hold_plan(recipe: plans.Plan, document: Mapping[str, Any]) -> None:
     """Every step as the decisions state it (function, parameters, description, measurements), the
     skipped steps, the rules and, named as the decisions' recipe, the plan hash."""
     stored = document["steps"]
+    skipped = document["skipped_steps"]
+    named = document["recipe"]
+    # Since b6 the Zarr floor can end with a signal export. Check its recorded plan without
+    # rerunning the export, which writes a product and does not change the samples ICA takes.
+    has_signal = False
+    if document["mask_grid"]["profile"] == "serving" and named["version"] in {
+        "1.0.0-b6",
+        "1.0.0-b7",
+    }:
+        if stored and stored[-1]["step_id"] == signal.STEP_ID:
+            export, stored = stored[-1], stored[:-1]
+            if export["function"] != signal.FUNCTION:
+                raise ReplayMismatch(signal.STEP_ID, "function")
+            if not _same(export["parameters"], signal.parameters()):
+                raise ReplayMismatch(signal.STEP_ID, "parameters")
+            if export["description"] != signal.DESCRIPTION:
+                raise ReplayMismatch(signal.STEP_ID, "description")
+            has_signal = True
+        elif skipped and skipped[-1]["step_id"] == signal.STEP_ID:
+            export, skipped = skipped[-1], skipped[:-1]
+            if export["function"] != signal.FUNCTION or export["reason"] not in signal.SKIPS:
+                raise ReplayMismatch(signal.STEP_ID, "skipped_steps")
+            has_signal = True
     if [step.step_id for step in recipe.steps] != [step["step_id"] for step in stored]:
         raise ReplayMismatch("plan", "steps")
     for step, kept in zip(recipe.steps, stored, strict=True):
+        # The old Zarr load recorded its fixed read limit. Carry it into the replayed plan without
+        # using it to load samples or taking any other parameter from the stored plan.
+        if (
+            named["version"] in {"1.0.0-b5", "1.0.0-b6"}
+            and step.step_id == "load"
+            and step.function == "eegprep_lean.load_recording"
+            and "max_bytes" in kept["parameters"]
+        ):
+            step.parameters = {**step.parameters, "max_bytes": kept["parameters"]["max_bytes"]}
         for name, value in (
             ("function", step.function),
             ("parameters", step.parameters),
@@ -325,10 +359,14 @@ def _hold_plan(recipe: plans.Plan, document: Mapping[str, Any]) -> None:
         ):
             if not _same(value, kept[name]):
                 raise ReplayMismatch(step.step_id, name)
-    if not _same(recipe.skipped, document["skipped_steps"]):
+    if not _same(recipe.skipped, skipped):
         raise ReplayMismatch("plan", "skipped_steps")
     if not _same(recipe.rules, document["rules"]):
         raise ReplayMismatch("plan", "rules")
-    named = document["recipe"]
-    if recipe.hash_as(named["id"], named["version"], "qc") != document["plan_hash"]:
+    rebuilt_hash = (
+        plans.plan_hash(decisions.plan_of(document))
+        if has_signal
+        else recipe.hash_as(named["id"], named["version"], "qc")
+    )
+    if rebuilt_hash != document["plan_hash"]:
         raise ReplayMismatch("plan", "plan_hash")
