@@ -114,8 +114,8 @@ SERVING_INDEX_DELTA_PATH = Option(
     "--serving-index-delta-path",
     serving_index.delta_path,
     (),
-    "a path changed between --source-commit and --serving-index-commit, NEMAR-owned metadata only: "
-    "under .nemar/ or .github/, or a .gitattributes file at any depth; repeatable, at most 32 values "
+    "a NEMAR-owned or signal-neutral path changed between --source-commit and "
+    "--serving-index-commit; repeatable, at most 32 values "
     "(counted as given, a path given twice then kept once), none when "
     "the commits change no file; requires --serving-index-commit",
     repeatable=True,

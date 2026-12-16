@@ -285,17 +285,27 @@ ON007823_DELTA = (  # on007823's own delta between its tag and its index (nemar-
 @pytest.mark.parametrize(
     "path",
     [
-        ".nemar/metadata.json",
+        ".nemar/x",
         ".github/workflows/ci.yml",
+        ".datalad/config",
         ".gitattributes",
         "sub-01/.gitattributes",
         ".datalad/.gitattributes",
         "sub-01/ses-01/eeg/.gitattributes",
         ".nemar/a b/c.json",  # a space is a plain path
+        "dataset_description.json",
+        "README",
+        "README.md",
+        "README.rst",
+        "README.txt",
+        "CHANGES",
+        "LICENSE",
+        ".bidsignore",
     ],
 )
-def test_a_delta_path_is_nemar_owned_metadata(path):
-    assert serving_index.delta_path(path) == path
+@pytest.mark.parametrize("entry", [zarr_input, serving_index], ids=["zarr_input", "serving_index"])
+def test_admits_signal_neutral_delta_path(entry, path):
+    assert entry.delta_path(path) == path
 
 
 @pytest.mark.parametrize(
@@ -305,9 +315,16 @@ def test_a_delta_path_is_nemar_owned_metadata(path):
         "participants.tsv",
         "sub-01/eeg/sub-01_task-rest_events.tsv",
         "sub-01/eeg/sub-01_task-rest_eeg.set",
-        ".bidsignore",
-        "README",
-        ".datalad/config",
+        "sub-01/eeg/sub-01_task-x_eeg.edf",
+        "sub-01/eeg/sub-01_task-x_eeg.json",
+        "task-x_events.json",
+        "derivatives/README",
+        "sub-01/README",
+        "readme",
+        "dataset_description.JSON",
+        "code/x.py",
+        ".datalad",
+        "../.nemar/x",
         ".nemar",
         ".github",
         ".nemar/",
@@ -335,9 +352,10 @@ def test_a_delta_path_is_nemar_owned_metadata(path):
         ".nemar/" + "a" * 506,  # 513 characters
     ],
 )
-def test_anything_else_is_not_a_delta_path(path):
-    with pytest.raises(ValueError, match="not a path under"):
-        serving_index.delta_path(path)
+@pytest.mark.parametrize("entry", [zarr_input, serving_index], ids=["zarr_input", "serving_index"])
+def test_refuses_other_delta_path(entry, path):
+    with pytest.raises(ValueError, match="not a NEMAR-owned or signal-neutral path"):
+        entry.delta_path(path)
 
 
 def test_the_longest_delta_path_is_512_characters():
@@ -346,27 +364,9 @@ def test_the_longest_delta_path_is_512_characters():
     assert serving_index.delta_path(longest) == longest
 
 
-def test_the_zarr_inputs_rule_is_unchanged_and_admits_no_gitattributes():
-    """The two rules share the path's shape (``zarr_input.plain_path``) and its roots; only the serving
-    index admits a .gitattributes file (the owner's ruling for it; the Zarr input's was not widened)."""
+def test_the_serving_index_reexports_the_original_delta_constants():
     assert serving_index.DELTA_ROOTS == zarr_input.DELTA_ROOTS == (".nemar/", ".github/")
-    for path in (".nemar/metadata.json", ".github/workflows/ci.yml"):
-        assert zarr_input.delta_path(path) == serving_index.delta_path(path)
-    for path in (".gitattributes", "sub-01/.gitattributes"):
-        assert serving_index.delta_path(path) == path
-        with pytest.raises(ValueError):
-            zarr_input.delta_path(path)
-    for path in (
-        "./.nemar/x",
-        ".nemar/../x",
-        ".nemar//x",
-        ".nemar/a\nb",
-        ".nemar/a\udcffb",
-        ".nemar/" + "a" * 506,
-    ):
-        assert not zarr_input.plain_path(path)
-        with pytest.raises(ValueError):
-            zarr_input.delta_path(path)
+    assert serving_index.GITATTRIBUTES == zarr_input.GITATTRIBUTES == ".gitattributes"
 
 
 def test_an_attestation_names_the_tag_the_index_and_what_changed():
@@ -394,8 +394,8 @@ def test_an_attestation_names_the_tag_the_index_and_what_changed():
         (TAG, "B" * 40, (), "--serving-index-commit is not a 40-digit"),
         (TAG, "b" * 39, (), "--serving-index-commit is not a 40-digit"),
         ("a" * 41, AHEAD, (), "--source-commit is not a 40-digit"),
-        (TAG, AHEAD, ("participants.tsv",), "not a path under"),
-        (TAG, AHEAD, (".nemar/../participants.tsv",), "not a path under"),
+        (TAG, AHEAD, ("participants.tsv",), "not a NEMAR-owned or signal-neutral path"),
+        (TAG, AHEAD, (".nemar/../participants.tsv",), "not a NEMAR-owned or signal-neutral path"),
         (TAG, AHEAD, ["{}/{}".format(".nemar", n) for n in range(33)], "at most 32"),
         (TAG, AHEAD, [".gitattributes"] * 33, "at most 32"),  # counted as given
     ],
@@ -420,8 +420,8 @@ def test_an_attestation_made_by_hand_is_checked_the_same():
         serving_index.Attestation(TAG, AHEAD, (".nemar/b", ".nemar/a"))
     with pytest.raises(ValueError, match="sorted"):
         serving_index.Attestation(TAG, AHEAD, (".nemar/a", ".nemar/a"))
-    with pytest.raises(ValueError, match="not a path under"):
-        serving_index.Attestation(TAG, AHEAD, ("README",))
+    with pytest.raises(ValueError, match="not a NEMAR-owned or signal-neutral path"):
+        serving_index.Attestation(TAG, AHEAD, ("sub-01/README",))
     with pytest.raises(ValueError, match="own commit"):
         serving_index.Attestation(TAG, TAG, ())
     index = parsed(source_commit=AHEAD)

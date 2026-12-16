@@ -84,7 +84,7 @@ OPTIONS = (
         str,
         None,
         "exact (the default: the index was built from the tagged commit) or metadata_only "
-        "(only .nemar/ and .github/ changed between the tag and --source-commit)",
+        "(only NEMAR-owned or signal-neutral paths changed between the tag and --source-commit)",
         choices=zarr_input.EQUIVALENCES,
     ),
     Option(
@@ -92,7 +92,7 @@ OPTIONS = (
         "--commit-delta-path",
         zarr_input.delta_path,
         (),
-        "a path changed between the tag and --source-commit, under .nemar/ or .github/; repeatable",
+        "a NEMAR-owned or signal-neutral path changed between the tag and --source-commit; repeatable",
         repeatable=True,
     ),
 )

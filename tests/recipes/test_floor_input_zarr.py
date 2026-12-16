@@ -61,7 +61,7 @@ PRODUCT_SUFFIXES = (
     "eeg.bzx",  # the cleaned EEG, written on this input only (nemar-cli ADR 0176)
 )
 BOTH_HOSTS = sorted([z.ZARR_HOST, z.DATA_HOST])
-DELTA = [".nemar/availability-report.json", ".nemar/metadata.json"]
+DELTA = [".nemar/availability-report.json", ".nemar/metadata.json", "dataset_description.json"]
 ATTESTED = [
     *ARGS,
     "--tag-commit",
