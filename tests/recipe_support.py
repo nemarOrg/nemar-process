@@ -37,9 +37,9 @@ DATASET_VERSION = "v1.0.0"
 SOURCE_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 # The versions the tests pin. A bump of the recipe, of the common layer or of eegprep is an edit of
 # these lines (and of the places that declare them), not a search through the tests.
-PINNED_RECIPE_VERSION = "1.0.0-b6"
-PINNED_COMMON_VERSION = "1.0.0-b3"
-PINNED_ICA_RECIPE_VERSION = "1.0.0-b6"
+PINNED_RECIPE_VERSION = "1.0.0-b7"
+PINNED_COMMON_VERSION = "1.0.0-b4"
+PINNED_ICA_RECIPE_VERSION = "1.0.0-b7"
 # eegprep is taken from one commit of sccn/eegprep `develop`, which says 0.6.0, a version no PyPI
 # release is: the distribution's own version is `0.6.0`, and every record, stamp and
 # `nemar-recipe version` names the commit too (`0.6.0+<commit>`, common/versions.py).

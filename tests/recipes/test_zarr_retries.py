@@ -57,7 +57,12 @@ def source_over(served, policy):  # noqa: F811
     fetch = z.StandIn(served.port)
     served.policy = z.default_policy
     source = zarr_input.ZarrSource(
-        z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT), fetch=fetch.fetch
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        fetch=fetch.fetch,
+        max_bytes=z.TEST_MAX_BYTES,
     )
     source.open()
     source.select([z.EEG_ONE])

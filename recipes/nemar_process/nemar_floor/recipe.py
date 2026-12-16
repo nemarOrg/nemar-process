@@ -149,11 +149,16 @@ def survey_directory(context: RunContext) -> dict[str, Any]:
     from nemar_process.common import io
 
     readers = [
-        (lambda recording=recording: io.load(recording), ())
+        (
+            lambda recording=recording: io.load(
+                recording, max_channel_samples=context.max_channel_samples
+            ),
+            (),
+        )
         for recording in io.discover(context.dataset_dir)
         if recording.supported
     ]
-    block = mains.survey(readers)
+    block = mains.survey(readers, granted_mib=context.granted_mib)
     del readers
     parallel.release_memory()  # before the first recording or the workers start
     return {outputs.MAINS_KEY: block}
@@ -228,6 +233,7 @@ BIDS_RECIPE = Recipe(
     options=(INPUT_OPTION, parallel.PARALLEL),
     checkpoints=steps.CHECKPOINTS,
     dataset_documents=(DECISIONS,),
+    admitted=parallel.admitted,
     width=parallel.width,
     prepare=prepare_directory,
     dataset_extras=mains_block,

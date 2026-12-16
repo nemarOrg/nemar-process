@@ -197,7 +197,12 @@ def opened(stand_in, *recordings) -> zarr_input.ZarrSource:
     stand_in.requested.clear()
     stand_in.policy = z.default_policy
     source = zarr_input.ZarrSource(
-        z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT), fetch=fetch.fetch
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        fetch=fetch.fetch,
+        max_bytes=z.TEST_MAX_BYTES,
     )
     source.open()
     source.select(list(recordings))

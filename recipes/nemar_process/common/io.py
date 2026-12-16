@@ -39,11 +39,8 @@ if TYPE_CHECKING:
     from nemar_process.common.zarr_input import ServingStore, SignalSource
 
 SUPPORTED = (".edf", ".bdf", ".vhdr", ".set")
-# The most channels times samples a recording may declare or hold and still be loaded. A float64
-# copy takes 8 bytes a value, so this is 8 GB a copy and about 24 GB at the peak of three copies
-# (docs/recipes.md). PROVISIONAL: the arithmetic of the peak, to be replaced by the scale
-# measurement (docs/unverified.md).
-MAX_CHANNEL_SAMPLES = 1_000_000_000
+# The loader's peak, pinned to eegprep-lean's admission rule for a Zarr recording.
+PEAK_BYTES_PER_CHANNEL_SAMPLE = 24
 COMPANION_EXTENSIONS = (".eeg", ".vmrk", ".fdt", ".json", ".tsv")
 # The files beside a recording that carry part of its data and are read through it. eegprep opens a
 # BrainVision header's ``.dat`` when its ``.eeg`` is not there, so the ``.dat`` is one of them, and
@@ -397,7 +394,7 @@ def _inputs(recording: Recording, report: dict[str, Any]) -> list[dict[str, Any]
     return items
 
 
-def load(recording: Recording, max_channel_samples: int = MAX_CHANNEL_SAMPLES) -> Loaded:
+def load(recording: Recording, max_channel_samples: int | None = None) -> Loaded:
     """Load a supported recording. Failures are ``RecordingError`` with a word and a class name.
 
     The header is read first (``headers.check``): a recording that names a file other than its own
@@ -407,6 +404,10 @@ def load(recording: Recording, max_channel_samples: int = MAX_CHANNEL_SAMPLES) -
     back without a sampling rate fails there, and the float64 cast needs a second copy of the samples,
     so running out of memory there is ``out_of_memory`` in this step like anywhere else in it.
     """
+    if max_channel_samples is None:
+        from nemar_process.common.width import job_memory_bytes
+
+        max_channel_samples = job_memory_bytes() // PEAK_BYTES_PER_CHANNEL_SAMPLE
     try:
         headers.check(recording.abs_path, max_channel_samples, recording.root)
         if recording.extension != ".set":  # a set is read by pop_loadset, which reads no sidecar

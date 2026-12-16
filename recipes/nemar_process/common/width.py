@@ -35,7 +35,7 @@ import re
 import stat
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nemar_process.common import headers, io
 
@@ -44,8 +44,7 @@ MIB = 1 << 20
 AUTO = "auto"
 MAX_REQUESTED = 8
 WHOLE = re.compile(r"[1-9][0-9]{0,2}")
-# The header check's own limit: a recording above it fails at its load, and does not size a rule.
-MAX_VALUES = io.MAX_CHANNEL_SAMPLES
+FALLBACK_MEMORY_BYTES = 2 * 1024**3
 # Where ``/proc`` and ``/sys`` are read from.
 ROOT = Path("/")
 # cgroup v1 writes a number near 2**63 (rounded to a page) for "no limit".
@@ -173,7 +172,8 @@ def job_cores(root: Path | None = None) -> int | None:
 
 def physical_memory_bytes() -> int | None:
     try:
-        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        pages, size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
+        return pages * size if pages > 0 and size > 0 else None
     except (AttributeError, OSError, ValueError):
         return None
 
@@ -189,43 +189,25 @@ def job_memory_mib(root: Path | None = None, physical: int | None = None) -> int
     return min(limit, physical or limit) // MIB
 
 
+def job_memory_bytes(
+    root: Path | None = None,
+    physical: int | None = None,
+    *,
+    memory_mib: int | Literal[False] | None = False,
+) -> int:
+    """Memory for the load guard, with the job's grant first.
+
+    A caller that already read the grant can pass it, including None for an unlimited job.
+    """
+    physical = physical_memory_bytes() if physical is None else physical
+    if memory_mib is False:
+        memory_mib = job_memory_mib(root, physical)
+    if memory_mib is None:
+        return physical or FALLBACK_MEMORY_BYTES
+    return memory_mib * MIB
+
+
 # ---- each recording's size ---------------------------------------------------------------------
-
-
-def _channels(recording: io.Recording) -> int:
-    """The channel count a recording's header declares (``ValueError`` when it declares none)."""
-    path = recording.abs_path
-    extension = recording.extension.lower()
-    if extension in (".edf", ".bdf"):
-        with path.open("rb") as handle:
-            fixed = handle.read(256)
-        if len(fixed) < 256:
-            raise ValueError("an EDF or BDF file starts with a header of 256 bytes")
-        return int(fixed[252:256].decode("ascii").strip())
-    if extension == ".vhdr":
-        text = path.read_bytes().decode("utf-8-sig", errors="replace")
-        section = None
-        for raw in text.splitlines():
-            line = raw.strip()
-            if line.startswith("[") and line.endswith("]"):
-                section = line[1:-1].strip().casefold()
-            elif section == "common infos" and "=" in line:
-                key, value = line.split("=", 1)
-                if key.strip().casefold() == "numberofchannels":
-                    return int(value.strip())
-        raise ValueError("a BrainVision header declares NumberOfChannels")
-    if extension == ".set":
-        import numpy as np
-        import scipy.io
-
-        found = scipy.io.loadmat(str(path), variable_names=["nbchan"], appendmat=False)
-        if "nbchan" not in found:
-            eeg = scipy.io.loadmat(
-                str(path), variable_names=["EEG"], struct_as_record=False, appendmat=False
-            )["EEG"][0, 0]
-            found = {"nbchan": eeg.nbchan}
-        return int(np.asarray(found["nbchan"]).reshape(-1)[0])
-    raise ValueError("no header reader for this format")
 
 
 def store_dimensions(store: Any) -> tuple[int, int] | None:
@@ -237,7 +219,7 @@ def store_dimensions(store: Any) -> tuple[int, int] | None:
     return int(groups[0].n_channels), int(groups[0].n_samples)
 
 
-def dimensions(recording: Any, max_values: int = MAX_VALUES) -> tuple[int, int] | None:
+def dimensions(recording: Any, max_values: int) -> tuple[int, int] | None:
     """A recording's channel count and sample count before any sample is read, or None when they are
     not known: for a store of the serving copy's index, what the index lists (``store_dimensions``);
     for a recording of a dataset directory, the count of values the header check works out
@@ -255,10 +237,12 @@ def dimensions(recording: Any, max_values: int = MAX_VALUES) -> tuple[int, int] 
         # directory; its header must name only its own companions inside it (the loader's check)
         if not headers.inside(path, recording.root) or not stat.S_ISREG(path.stat().st_mode):
             return None
-        values = headers.vetted(path, max_values, recording.root).values
-        channels = _channels(recording)
+        header = headers.vetted(path, max_values, recording.root)
     except Exception:  # noqa: BLE001  an unread size only keeps the run at width one
         return None
-    if values is None or channels < 1:
+    values, channels = header.values, header.n_channels
+    if values is None:
         return None
-    return channels, values // channels
+    if channels is None:
+        return (1, values) if values > max_values else None
+    return channels, (values + channels - 1) // channels

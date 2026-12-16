@@ -377,7 +377,18 @@ def test_a_recording_that_names_a_file_outside_the_dataset_is_one_failed_row_at_
     assert not [name for name in product_files(out) if name.startswith("sub-01")]
 
 
-def test_a_recording_whose_header_declares_too_much_is_one_failed_row_at_load(tmp_path, cli):
+def test_a_recording_whose_header_declares_too_much_is_one_failed_row_at_load(
+    tmp_path, cli, monkeypatch
+):
+    from nemar_process.common import width
+
+    physical_reads = 0
+
+    def unavailable() -> None:
+        nonlocal physical_reads
+        physical_reads += 1
+
+    monkeypatch.setattr(width, "physical_memory_bytes", unavailable)
     dataset = tmp_path / "dataset"
     target = dataset / "sub-01" / "eeg" / "sub-01_task-x_eeg.edf"
     target.parent.mkdir(parents=True)
@@ -385,9 +396,15 @@ def test_a_recording_whose_header_declares_too_much_is_one_failed_row_at_load(tm
     out = tmp_path / "o"
     code, _, err = cli("run", "nemar-floor", "--dataset-dir", dataset, "--out", out)
     assert code == 4
+    assert physical_reads == 1
     (row,) = table_rows(out)
-    assert (row["status"], row["code"], row["step"]) == ("failed", "too_large", "load")
-    assert "status=failed code=too_large step=load" in err
+    assert (row["status"], row["code"], row["step"], row["detail"]) == (
+        "failed",
+        "out_of_memory",
+        "load",
+        "exceeds_job_memory",
+    )
+    assert "status=failed code=out_of_memory step=load error=exceeds_job_memory" in err
 
 
 def test_a_requested_path_that_is_not_a_file_is_one_failed_row_and_the_run_goes_on(tmp_path, cli):

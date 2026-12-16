@@ -147,9 +147,7 @@ def dataset_steps() -> list[DatasetStep]:
 
 def zarr_dataset_steps() -> list[DatasetStep]:
     """The recipe's steps on the Zarr serving copy (eegprep-lean's whole-recording read loads it)."""
-    return dataset_steps_with_load(
-        zarr_input.LOAD_FUNCTION, zarr_input.load_parameters(zarr_input.DEFAULT_MAX_BYTES)
-    )
+    return dataset_steps_with_load(zarr_input.LOAD_FUNCTION, zarr_input.load_parameters())
 
 
 def threads(given: Mapping[str, Any]) -> int:
@@ -173,7 +171,11 @@ def run_recording(
     """Load (unless a loaded recording is handed in, as tests do), process and write the product, with
     the serving index the run was given, if any (``--serving-index``), bound to the caller's attestation
     of its commit when there is one (``options.bind``)."""
-    loaded = loaded if loaded is not None else io.load(recording)
+    loaded = (
+        loaded
+        if loaded is not None
+        else io.load(recording, max_channel_samples=context.max_channel_samples)
+    )
     return outputs.produce(
         recording,
         context,
@@ -297,6 +299,7 @@ BIDS_RECIPE = Recipe(
     merge_inputs=gate.merge_inputs,
     checkpoints=steps.CHECKPOINTS,
     bind_options=options.binder("bids"),
+    admitted=parallel.admitted,
     width=parallel.width,
     prepare=prepare,
 )

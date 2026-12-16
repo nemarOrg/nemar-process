@@ -30,8 +30,7 @@ width is the smallest of the GPU rule above, the number of recordings, and the l
   container runtime's ``--memory`` under Docker, Podman and Apptainer alike);
 * ``H = ceil(MARGIN * (HOST_BASE_MIB + HOST_BYTES_PER_CHANNEL_SAMPLE * c / 2**20)) + S`` is one
   worker's estimated peak for ``c``, the most channel-samples of any recording the input will load
-  (a recording above ``nemar_floor.parallel.largest`` is refused by its loader before it is read and
-  sizes nothing). ``HOST_BYTES_PER_CHANNEL_SAMPLE`` is the floor's own figure, because a worker runs
+  (a recording above ``largest`` fails at load before its samples are read and sizes nothing). ``HOST_BYTES_PER_CHANNEL_SAMPLE`` is the floor's own figure, because a worker runs
   the floor's steps on the whole recording; ``HOST_BASE_MIB``, the part of a worker that does not
   grow with the recording (the interpreter, eegprep, torch with its CUDA libraries, the labeling
   runtime), is measured on a 24 GiB GPU workstation, 2026-12-05: the smallest whole value at which
@@ -49,17 +48,13 @@ width is the smallest of the GPU rule above, the number of recordings, and the l
 
 ``H`` is rounded up and ``M_job`` and the width down, so every rounding is toward fewer fits. A job
 whose limit cannot be read (no control group sets one) runs one recording at a time, and so does a
-run with a recording, or a stored floor, whose size is not known; none of them is refused. When
-the limit and every size are known and not even one fit is held, the run is refused before
-anything is fit
-(``RunRefused(REFUSAL)``: ``run_refused: job_memory_short``, exit 2), never left to the kernel's
-out-of-memory kill. The bound does not model a fit moved to the CPU, whose working arrays (at most
-``R``) are then on the host: the margin holds that at the sizes measured so far.
+run with a recording, or a stored floor, whose size is not known. A recording above the admission
+bound gets its own ``out_of_memory`` row. The model does not include the working arrays (at most
+``R``) of a fit moved to the CPU: the margin holds that at the sizes measured so far.
 
-On the CPU, and whenever the rule gives one, the run is today's run of one recording at a time: no
-size and no limit is read there, and nothing is refused. ``--ica-parallel N`` (1 to 8) takes ``N``
-as asked, on the CPU too, with no memory bound and no refusal, for tests and manual runs; the
-registry never passes it. Every run states its plan in one line on standard error (``Plan.line``).
+On the CPU, auto runs one recording at a time. ``--ica-parallel N`` (1 to 8) takes ``N`` as
+asked, on the CPU too, for tests and manual runs; the registry never passes it.
+Every run states its plan in one line on standard error (``Plan.line``).
 The width is the job's at its start; an out-of-memory error lowers it, and
 contention moves the job to the CPU (``tally.py``). The serving copy's input (``--input zarr``)
 runs at width W too: its recordings are the index's stores, whose channel and sample counts the
@@ -76,10 +71,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from nemar_process.common import device, io
+from nemar_process.common import device
 from nemar_process.common import width as width_rules
-from nemar_process.common.recipe import Option, RunRefused
-from nemar_process.nemar_floor import parallel as floor_parallel
+from nemar_process.common.recipe import Option
 
 # The most recordings a job decomposes at once on one GPU.
 K = 5
@@ -102,8 +96,6 @@ HOST_BYTES_PER_CHANNEL_SAMPLE = 88
 PARENT_MIB = 256
 # What each process holds of a stored floor, in hundredths of the file's size.
 STORED_FLOOR_PERCENT = 420
-# The word of a run whose job memory cannot hold one fit (``run_refused: <word>``, exit 2).
-REFUSAL = "job_memory_short"
 # What ``--ica-parallel`` takes (``width.requested_width``): ``auto`` or a width from 1 to 8.
 AUTO = width_rules.AUTO
 MAX_REQUESTED = width_rules.MAX_REQUESTED
@@ -172,6 +164,25 @@ def host_width(memory_mib: int, channel_samples: int, stored_bytes: int = 0) -> 
     return max(0, (memory_mib - parent) // host_mib(channel_samples, stored_bytes))
 
 
+def largest(memory_mib: int, stored_bytes: int) -> int:
+    """The most channel-samples one fit holds beside the command's own process."""
+    numerator, denominator = MARGIN.as_integer_ratio()
+    available = (memory_mib - PARENT_MIB - 2 * stored_mib(stored_bytes)) * denominator
+    available -= HOST_BASE_MIB * numerator
+    return max(0, available * width_rules.MIB // (HOST_BYTES_PER_CHANNEL_SAMPLE * numerator))
+
+
+def stored_size(options: Mapping[str, Any]) -> int | None:
+    from nemar_process.nemar_ica.options import FLOOR_DECISIONS
+
+    floor = options.get(FLOOR_DECISIONS.name)
+    return 0 if floor is None else floor.size
+
+
+def admitted(options: Mapping[str, Any], memory_mib: int) -> int:
+    return largest(memory_mib, stored_size(options) or 0)
+
+
 def unknown(value: int | None) -> str:
     return "unknown" if value is None else str(value)
 
@@ -221,15 +232,6 @@ class Plan:
         )
 
 
-class JobMemoryShort(RunRefused):
-    """The refusal of a run whose job memory cannot hold one fit, with the plan it was refused at
-    (width zero), so that the hook states its numbers before the command reports the word."""
-
-    def __init__(self, plan: Plan) -> None:
-        super().__init__(REFUSAL)
-        self.plan = plan
-
-
 def plan_for(
     requested: str | int,
     on_gpu: bool,
@@ -238,29 +240,25 @@ def plan_for(
     count: int | None = None,
     *,
     memory_mib: int | None = None,
-    input_kind: str = "bids",
+    most_loaded: int | None = None,
     stored_bytes: int | None = 0,
 ) -> Plan:
-    """The run's plan from what was asked, the device, the job's GPU memory ``M`` (None: not known)
-    and each recording's (channels, samples); and, for ``auto`` on the GPU, the job's memory limit
-    ``memory_mib`` (None: no limit could be read), the input (``bids`` or ``zarr``) and the size of
-    the stored floor's file (zero without one, None when its size is not known).
+    """Size the GPU and host for recordings the shared load bound admits.
 
-    On the CPU ``auto`` is one and a number is taken as asked. On the GPU a number is taken as
-    asked, and ``auto`` is the smaller of the GPU rule (``width_for``; one when the GPU's memory is
-    not known) and the memory bound (``host_width`` for the largest recording the input will load;
-    not applied when it will load none). ``auto`` is one when a recording's size, the job's
-    memory limit or the stored floor's size is not known, and nothing is refused then. When all
-    are known and the memory holds not even one fit, the run is refused (``JobMemoryShort``, a
-    ``RunRefused``). Either way
-    the width is at most ``count``, the recordings the run will run (at least one), so that a run
-    of fewer recordings than the width gives each fit the larger share and states the width it ran
-    at. The allocator limit is stated when the run splits the GPU between fits and its memory is
-    known (each worker works out its own share, ``tally.allocator_cap_mb``)."""
+    Auto uses one fit at a time when the job's memory, a recording's size or the stored
+    floor's size is unknown. A requested width is taken as asked, up to the recording count.
+    """
     most = max(1, len(dimensions) if count is None else count)
-    known = [found for found in dimensions if found is not None]
+    if most_loaded is None and memory_mib is not None:
+        most_loaded = largest(memory_mib, stored_bytes or 0)
+    loaded = [
+        found
+        for found in dimensions
+        if most_loaded is None or found is None or found[0] * found[1] <= most_loaded
+    ]
+    known = [found for found in loaded if found is not None]
     rank = n_max = r = None
-    if known and len(known) == len(dimensions):
+    if known and len(known) == len(loaded):
         rank = r_bound(max(channels for channels, _ in known))
         n_max = max(samples for _, samples in known)
         r = r_mib(rank, n_max)
@@ -271,23 +269,12 @@ def plan_for(
         chosen = int(requested)
     else:
         gpu = None if r is None or cap_mb is None else width_for(r, cap_mb)
-        most_loaded = floor_parallel.largest(input_kind)
-        sizes = (channels * samples for channels, samples in known)
-        loaded = [size for size in sizes if size <= most_loaded]
-        if r is not None and loaded and stored_bytes is not None:
-            worker = host_mib(max(loaded), stored_bytes)
+        if r is not None and stored_bytes is not None:
+            largest_fit = max(channels * samples for channels, samples in known)
+            worker = host_mib(largest_fit, stored_bytes)
             if memory_mib is not None:
-                fits = host_width(memory_mib, max(loaded), stored_bytes)
-        if r is None or memory_mib is None or stored_bytes is None:
-            chosen = 1  # a size or the job's limit is not known: one at a time, never refused
-        elif fits is None:
-            chosen = gpu or 1  # the input will load no recording: nothing to hold
-        elif fits < 1:
-            raise JobMemoryShort(
-                Plan(requested, 0, None, rank, r, "cuda", gpu, fits, memory_mib, worker)
-            )
-        else:
-            chosen = min(gpu or 1, fits)
+                fits = host_width(memory_mib, largest_fit, stored_bytes)
+        chosen = min(gpu or 1, max(1, fits or 0))
     chosen = min(most, chosen)
     limit = device.share_limit_mb(cap_mb, chosen) if chosen > 1 and cap_mb is not None else None
     return Plan(requested, chosen, limit, rank, r, "cuda", gpu, fits, memory_mib, worker)
@@ -323,14 +310,15 @@ def probed_gpu_memory_mib() -> int | None:
 _PLAN: Plan | None = None
 
 
-def width(options: Mapping[str, Any], environ: Mapping[str, str], recordings: Sequence[Any]) -> int:
-    """The recipe's ``width`` hook: the run's width from ``--ica-parallel``, the device the run
-    resolves to, its recordings' headers and, for ``auto`` on the GPU, the job's memory limit (read
-    once, here, in the command's own process, which shares its control group with its workers) and
-    the stored floor's size. The plan is stated on standard error and kept for the dataset record
-    (``facts``); a run whose memory cannot hold one fit states its plan and is refused
-    (``RunRefused``)."""
-    from nemar_process.nemar_ica.options import FLOOR_DECISIONS, Settings
+def width(
+    options: Mapping[str, Any],
+    environ: Mapping[str, str],
+    recordings: Sequence[Any],
+    memory_mib: int | None,
+    bound: int,
+) -> int:
+    """Plan the run from its options, GPU and the memory grant read by the command."""
+    from nemar_process.nemar_ica.options import Settings
 
     global _PLAN
     _PLAN = None
@@ -346,29 +334,17 @@ def width(options: Mapping[str, Any], environ: Mapping[str, str], recordings: Se
             total = probed_gpu_memory_mib()
             cap = None if total is None else max(1, total - GPU_RESERVE_MIB)
     if on_gpu or requested != AUTO:
-        found = [dimensions(recording) for recording in recordings]
-    memory = None
-    stored: int | None = 0
-    if on_gpu and requested == AUTO:
-        memory = width_rules.job_memory_mib()
-        floor = options.get(FLOOR_DECISIONS.name)
-        if floor is not None:
-            stored = floor.size  # None for a file that could not be read: the run is one at a time
-    zarr = bool(recordings) and not isinstance(recordings[0], io.Recording)
-    try:
-        plan = plan_for(
-            requested,
-            on_gpu,
-            cap,
-            found,
-            count=len(recordings),
-            memory_mib=memory,
-            input_kind="zarr" if zarr else "bids",
-            stored_bytes=stored,
-        )
-    except JobMemoryShort as refusal:
-        state(refusal.plan)
-        raise
+        found = [dimensions(recording, bound) for recording in recordings]
+    plan = plan_for(
+        requested,
+        on_gpu,
+        cap,
+        found,
+        count=len(recordings),
+        memory_mib=memory_mib,
+        most_loaded=bound,
+        stored_bytes=stored_size(options),
+    )
     state(plan)
     _PLAN = plan
     return plan.width

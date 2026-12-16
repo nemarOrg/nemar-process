@@ -38,10 +38,8 @@ numbers 10 to 16 are not used here):
        DatasetDocumentRefused <file> <word>`` and no dataset record is written
     2  usage; a run the recipe's options cannot serve is ``run_refused: <word>`` (nemar-ica's stored
        floor that does not match the run: ``floor_decisions_unusable``, ``floor_version_refused``,
-       ``floor_engine_differs``, ``floor_dataset_differs``, ``floor_input_differs``; and a nemar-ica
-       job on the GPU whose memory limit cannot hold one fit of its largest recording:
-       ``job_memory_short``, decided once the recordings are known, so an empty ``--out`` may
-       remain), and nothing is written
+       ``floor_engine_differs``, ``floor_dataset_differs``, ``floor_input_differs``), and nothing is
+       written
     3  no_recordings: no EEG recording was found (the dataset record is still written)
     4  no_recording_succeeded: recordings were found, at least one was not skipped for its format
        (it failed, or was skipped for another reason), and none succeeded (the record is written);
@@ -116,6 +114,9 @@ from nemar_process.common import (
     versions,
     zarr_hosts,
     zarr_input,
+)
+from nemar_process.common import (
+    width as width_rules,
 )
 from nemar_process.common.errors import (
     CONVERT_FAILED,
@@ -847,11 +848,18 @@ def zarr_arguments(
 
 
 def open_source(
-    args: argparse.Namespace, options: Mapping[str, Any], attestation: zarr_input.Attestation
+    args: argparse.Namespace,
+    options: Mapping[str, Any],
+    attestation: zarr_input.Attestation,
+    bound: int,
 ) -> zarr_input.ZarrSource:
     """Read the index and check it against the attestation, or raise ``SourceRefused``."""
     source = zarr_input.ZarrSource(
-        options["zarr_base"], args.dataset_id, args.dataset_version, attestation
+        options["zarr_base"],
+        args.dataset_id,
+        args.dataset_version,
+        attestation,
+        max_bytes=bound * io.PEAK_BYTES_PER_CHANNEL_SAMPLE,
     )
     source.open()
     return source
@@ -972,12 +980,22 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         except Exception as error:  # noqa: BLE001
             print("engine_extra refused: {}".format(type(error).__name__), file=sys.stderr)
             return EXIT_INTERNAL
+        physical = width_rules.physical_memory_bytes() or 0
+        memory_mib = width_rules.job_memory_mib(physical=physical)
+        memory_bytes = width_rules.job_memory_bytes(physical=physical, memory_mib=memory_mib)
+        bound = (
+            recipe.admitted(options, memory_mib)
+            if memory_mib is not None
+            else memory_bytes // io.PEAK_BYTES_PER_CHANNEL_SAMPLE
+        )
+        memory_label = "unknown" if memory_mib is None else memory_mib
+        print(f"load bound channel_samples={bound} memory_mib={memory_label}", file=sys.stderr)
         source = None
         if attestation is not None:
             # the one request that is not a recording's: a serving copy that does not match what the
             # caller attests is refused here, before anything is created
             try:
-                source = open_source(args, options, attestation)
+                source = open_source(args, options, attestation, bound)
             except zarr_input.SourceRefused as error:
                 print("the Zarr serving copy was refused: {}".format(error), file=sys.stderr)
                 return EXIT_DATASET_UNREADABLE
@@ -991,7 +1009,15 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             return EXIT_OUTPUT_UNUSABLE
         started = determinism.utc_now()
         context = RunContext(
-            dataset_dir, identity, engine, seeds, validator, frozen(options), source=source
+            dataset_dir,
+            identity,
+            engine,
+            seeds,
+            validator,
+            frozen(options),
+            source=source,
+            max_channel_samples=bound,
+            granted_mib=memory_mib,
         )
         if source is None:
             try:
@@ -1011,13 +1037,13 @@ def run_command(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             target for _, target in items if isinstance(target, io.Recording) and target.supported
         ]
         # the serving copy's recordings are its index's stores, whose sizes the index lists
-        # a run the job cannot hold at any width is refused here by its word (nemar-ica's
-        # ``job_memory_short``), before the table, the progress file or any recording's file exists
         try:
             width = recipe.width(
                 context.options,
                 os.environ,
                 runnable if source is None else [source.index.store(r.path) for r in runnable],
+                memory_mib,
+                bound,
             )
         except RunRefused as error:
             print("run_refused: {}".format(error.word), file=sys.stderr)
@@ -1172,6 +1198,7 @@ class WorkerSetup:
     out: Path
     parent: int
     width: int
+    max_channel_samples: int | None
     source: zarr_input.Handoff | None = None
     prepared: dict[str, Any] = field(default_factory=dict)
 
@@ -1231,6 +1258,7 @@ def worker_main(task_fd: str, result_fd: str) -> None:
                 frozen(options),
                 source=source,
                 prepared=frozen(setup.prepared),
+                max_channel_samples=setup.max_channel_samples,
             )
             results.send(("ready",))
             while True:
@@ -1475,6 +1503,7 @@ def run_at_once(
         out=out,
         parent=os.getpid(),
         width=width,
+        max_channel_samples=context.max_channel_samples,
         source=None if source is None else source.handoff(),
         prepared=copy.deepcopy(dict(context.prepared)),
     )

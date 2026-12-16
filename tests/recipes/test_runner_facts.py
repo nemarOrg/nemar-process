@@ -87,6 +87,8 @@ NOT_RUNNER_FACTS: dict[tuple[str | None, str], str] = {
     ("devices", "cuda"): "a device fact: the recordings that ran on a GPU (nemar-cli D6)",
     ("*", "torch_cuda"): "the CUDA version torch was built for: a software version",
     ("parameters", "max_bytes"): "the Zarr reader's cap on one read, a recipe constant",
+    ("platform", "out_of_memory"): "the public reason a job's grant left recordings unopened",
+    ("out_of_memory", "granted_mib"): "the job's disclosed grant for that reason",
     # an accepted disclosure (the lead's ruling on card NP2): a reproducibility statement, true only
     # for pAMICA on the CPU at one thread, so it reveals at most that the pin was one thread
     ("*", "bit_reproducible"): "a reproducibility statement, public by ruling",
@@ -659,12 +661,13 @@ def zarr_floor(served, tmp_path_factory) -> Path:  # noqa: F811
 
     import zarr_support as z
     from nemar_process import cli as command
-    from nemar_process.common import zarr_hosts, zarr_input
+    from nemar_process.common import width, zarr_hosts, zarr_input
 
     out = tmp_path_factory.mktemp("zarr-runner-facts") / "product"
     stand_in = z.StandIn(served.port)
     served.policy = z.default_policy
     patch = pytest.MonkeyPatch()
+    patch.setattr(width, "ROOT", z.job_root(tmp_path_factory.mktemp("runner-grant"), 4096))
     patch.setattr(zarr_input, "fetch_https", stand_in.fetch)
     patch.setattr(zarr_hosts, "fence", contextlib.nullcontext)
     arguments = [
@@ -674,11 +677,21 @@ def zarr_floor(served, tmp_path_factory) -> Path:  # noqa: F811
     try:
         with contextlib.redirect_stdout(stdlib_io.StringIO()):
             code = command.main(
-                ["run", "nemar-floor", "--input", "zarr", "--out", str(out), *arguments]
+                [
+                    "run",
+                    "nemar-floor",
+                    "--input",
+                    "zarr",
+                    "--floor-parallel",
+                    "1",
+                    "--out",
+                    str(out),
+                    *arguments,
+                ]
             )
     finally:
         patch.undo()
-    assert code in (0, 4)  # the stand-in serves stores that fail on purpose
+    assert code == 0
     return out
 
 
@@ -693,6 +706,14 @@ def test_the_floor_on_the_serving_copy_names_no_machine_but_the_public_hosts(zar
     # the signal files' store attributes are held to the same rule
     assert any(name.endswith("_eeg.bzx!/zarr.json") for name in files)
     assert problems(files, "nemarfloor") == {}
+    unopened = read_json(files["desc-nemarfloor_signalJourney.json"])["extensions"]["nemar"][
+        "mains"
+    ]["unopened"]
+    assert unopened["platform"] == {
+        "out_of_memory": {"channel_samples": [3_000_000_000], "granted_mib": 4096}
+    }
+    assert "out_of_memory" not in unopened
+    assert unopened["read_failed"] == 1
     # every host the product names: the values under a member whose name says host
     # (``hosts_contacted``, ``store_hosts``) and the host of every URL in any text it holds
     hosts: set[str] = set()

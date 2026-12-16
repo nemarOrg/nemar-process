@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 import zarr_support as z
 from nemar_process import sj
-from nemar_process.common import records, zarr_input
+from nemar_process.common import records, width, zarr_input
 from recipe_support import PINNED_EEGPREP_TEXT, PINNED_RECIPE_VERSION, ROOT
 from zarr_support import no_fence, routing, served  # noqa: F401  fixtures
 
@@ -82,13 +82,24 @@ def ran(served, tmp_path_factory):  # noqa: F811
     served.requested.clear()
     served.policy = z.default_policy
     patch = pytest.MonkeyPatch()
+    patch.setattr(width, "ROOT", z.job_root(tmp_path_factory.mktemp("cgroup"), 4096))
     patch.setattr(zarr_input, "fetch_https", stand_in.fetch)
     patch.setattr(zarr_hosts, "fence", contextlib.nullcontext)
     try:
         captured = stdlib_io.StringIO()
         with z.Watch() as watch, contextlib.redirect_stdout(captured):
             code = command.main(
-                ["run", "nemar-floor", "--input", "zarr", "--out", str(out), *ATTESTED]
+                [
+                    "run",
+                    "nemar-floor",
+                    "--input",
+                    "zarr",
+                    "--floor-parallel",
+                    "1",
+                    "--out",
+                    str(out),
+                    *ATTESTED,
+                ]
             )
         requested = list(served.requested)
     finally:
@@ -118,19 +129,26 @@ def test_every_eeg_store_is_processed_or_counted(ran):
     code, line, out, *_ = ran
     assert code == 0  # the run fails only when nothing was processed
     assert line["recipe"] == "nemar-floor"
-    assert line["counts"] == {"discovered": 8, "failed": 4, "skipped": 1, "succeeded": 3}
+    assert line["counts"] == {"discovered": 8, "failed": 5, "skipped": 0, "succeeded": 3}
     rows = table(out)
     assert list(rows) == IN_INDEX_ORDER  # index order; the EMG store is not an EEG store
     assert [(r["status"], r["code"]) for r in rows.values()] == [
         ("succeeded", "n/a"),
         ("succeeded", "n/a"),
         ("succeeded", "n/a"),
-        ("skipped", "too_large"),
+        ("failed", "out_of_memory"),
         ("failed", "read_failed"),
         ("failed", "convert_failed"),
         ("failed", "all_channels_flat"),
         ("failed", "convert_failed"),
     ]
+    huge = rows[z.HUGE]
+    assert (huge["step"], huge["detail"]) == ("load", "exceeds_job_memory")
+    assert (int(huge["n_channels"]), float(huge["srate_hz"]), float(huge["duration_s"])) == (
+        z.HUGE_CHANNELS,
+        z.RATE,
+        z.HUGE_SAMPLES / z.RATE,
+    )
     assert rows[z.MISSING]["step"] == "load"
     # a class name, never the address; the reader asks for the store root (its electrode attributes)
     # before the signal, so a store with no files fails there, as a transport error
@@ -196,7 +214,7 @@ def test_the_decisions_file_holds_every_store_of_the_table_failed_and_skipped_on
 def test_every_store_is_in_exactly_one_count(ran):
     _, line, *_ = ran
     keys = ("processed", "too_large", "read_failed", "convert_failed", "other")
-    assert [line[key] for key in keys] == [3, 1, 1, 2, 1]
+    assert [line[key] for key in keys] == [3, 0, 1, 2, 2]
     assert sum(line[key] for key in keys) == line["counts"]["discovered"]
 
 
@@ -350,7 +368,7 @@ GROUP = "eeg_250hz"
 # row carries: skipped before any read, a read that failed (a store with no files), and a store whose
 # values have no digest
 UNREAD_ROWS = [
-    {"path": z.HUGE, "group": GROUP, "code": "too_large"},
+    {"path": z.HUGE, "group": GROUP, "code": "out_of_memory"},
     {"path": z.MISSING, "group": GROUP, "code": "read_failed"},
     {"path": z.NON_FINITE, "group": GROUP, "code": "convert_failed"},
 ]
@@ -448,7 +466,11 @@ def test_the_loaded_recording_holds_the_physical_values_whatever_the_microvolt_s
 ):
     """``uV``, the micro sign and the Greek mu all give the stored counts times the scale."""
     source = zarr_input.ZarrSource(
-        z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT)
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        max_bytes=z.TEST_MAX_BYTES,
     )
     source.open()
     for path, seed in ((z.EEG_ONE, 1), (z.EEG_TWO, 2), (z.EEG_MU, 3)):
@@ -482,6 +504,73 @@ def test_the_reader_is_named_with_the_commit_the_lock_pins():
     )
     assert pin
     assert zarr_input.reader_string() == "eegprep-lean@0.5.0+" + pin.group(1)
+
+
+def test_the_nm000145_shape_fits_its_job_grant(cli, monkeypatch, tmp_path):
+    from nemar_process.common import io, zarr_hosts
+    from nemar_process.nemar_floor import parallel
+
+    assert z.LARGE_VALUES * io.PEAK_BYTES_PER_CHANNEL_SAMPLE == 2_393_856_000
+    assert parallel.PARENT_MIB + parallel.worker_mib(z.LARGE_VALUES) == 11_040
+    stand_in = z.Served(tmp_path / "served")
+    try:
+        z.add_large_store(stand_in)
+        monkeypatch.setattr(zarr_hosts, "fence", contextlib.nullcontext)
+        for mib, expected in ((8192, "failed"), (12288, "succeeded")):
+            fetcher = z.StandIn(stand_in.port)
+            monkeypatch.setattr(zarr_input, "fetch_https", fetcher.fetch)
+            monkeypatch.setattr(width, "ROOT", z.job_root(tmp_path / "cg", mib))
+            out = tmp_path / str(mib)
+            code, _, stderr = cli(
+                "run",
+                "nemar-floor",
+                "--input",
+                "zarr",
+                "--out",
+                out,
+                *ARGS,
+                "--recording",
+                z.LARGE,
+            )
+            assert code == (4 if expected == "failed" else 0), stderr
+            row = table(out)[z.LARGE]
+            assert row["status"] == expected, (row, stderr)
+            if expected == "failed":
+                assert code == 4
+                assert (row["code"], row["step"], row["detail"]) == (
+                    "out_of_memory",
+                    "load",
+                    "exceeds_job_memory",
+                )
+                assert (
+                    int(row["n_channels"]),
+                    float(row["srate_hz"]),
+                    float(row["duration_s"]),
+                ) == (128, 250, 3117)
+                assert not any(z.zarr_name(z.LARGE) in url for url in fetcher.urls)
+            else:
+                assert code == 0
+                assert any(z.zarr_name(z.LARGE) in url and "/0/c/" in url for url in fetcher.urls)
+    finally:
+        stand_in.close()
+
+
+def test_the_grant_does_not_change_the_zarr_load_plan(cli, routing, monkeypatch, tmp_path):  # noqa: F811
+    plans = []
+    for mib in (4096, 12288):
+        monkeypatch.setattr(width, "ROOT", z.job_root(tmp_path / "cg", mib))
+        out = tmp_path / str(mib)
+        code, _, stderr = cli(
+            "run", "nemar-floor", "--input", "zarr", "--out", out, *ARGS, "--recording", z.EEG_ONE
+        )
+        assert code == 0, stderr
+        assert stderr.count("load bound channel_samples=") == 1
+        record = json.loads(product(out, z.EEG_ONE, "signalJourney.json").read_text())
+        nemar = record["extensions"]["nemar"]
+        params = [step["parameters"] for step in record["processingSteps"]]
+        assert params[0] == {"group": None}
+        plans.append((nemar["plan_hash"], params))
+    assert plans[0] == plans[1]
 
 
 # ---- what is refused --------------------------------------------------------------------------
@@ -637,7 +726,7 @@ def test_a_store_the_index_does_not_have_as_an_eeg_store_is_a_usage_error(
 @pytest.mark.parametrize(
     ("store", "code_word"),
     [
-        (z.HUGE, "too_large"),
+        (z.HUGE, "out_of_memory"),
         (z.MISSING, "read_failed"),
         (z.BAD_UNIT, "convert_failed"),
         (z.FLAT, "all_channels_flat"),
@@ -651,7 +740,9 @@ def test_the_run_fails_when_nothing_was_processed(
     tmp_path,
     store,
     code_word,
+    monkeypatch,
 ):
+    monkeypatch.setattr(width, "ROOT", z.job_root(tmp_path / "cg", 4096))
     out = tmp_path / "o"
     code, stdout, _ = cli(
         "run", "nemar-floor", "--input", "zarr", "--out", out, *ARGS, "--recording", store
@@ -662,7 +753,7 @@ def test_the_run_fails_when_nothing_was_processed(
     assert sum(line[k] for k in ("too_large", "read_failed", "convert_failed", "other")) == 1
     assert table(out)[store]["code"] == code_word
     assert (out / "desc-nemarfloor_signalJourney.json").is_file()  # the record is still written
-    if code_word == "too_large":  # refused before any of its signal was requested
+    if code_word == "out_of_memory":  # refused before any of its signal was requested
         # (the survey for the dataset's mains reads the other stores' signals, never this one's)
         huge = store.rsplit(".", 1)[0] + ".zarr"
         assert [u for u in routing.urls if "/eeg_250hz/" in u]
@@ -681,7 +772,7 @@ def test_zarr_counts_put_every_outcome_in_one_count():
 
     rows = [
         row("succeeded", None),
-        row("skipped", "too_large"),
+        row("failed", "too_large"),
         row("failed", "read_failed"),
         row("failed", "convert_failed"),
         row("failed", "convert_failed"),
@@ -710,7 +801,11 @@ class Dies(str):
 
 def opened(served, routing):  # noqa: F811
     source = zarr_input.ZarrSource(
-        z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT)
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        max_bytes=z.TEST_MAX_BYTES,
     )
     source.open()
     return source

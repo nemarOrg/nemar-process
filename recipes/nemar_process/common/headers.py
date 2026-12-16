@@ -47,7 +47,7 @@ import numpy as np
 import scipy.io
 from scipy.io.matlab import MatReadError
 
-from nemar_process.common.errors import LOAD_FAILED, TOO_LARGE, RecordingError
+from nemar_process.common.errors import LOAD_FAILED, OUT_OF_MEMORY, TOO_LARGE, RecordingError
 
 EXTERNAL_REFERENCE = "external_reference"
 UNREADABLE_HEADER = "unreadable_header"
@@ -142,6 +142,7 @@ class Header:
     references: tuple[tuple[str, str], ...] = ()
     values: int | None = None
     files: tuple[Path, ...] = ()
+    n_channels: int | None = None
 
 
 def inside(path: Path, root: Path) -> bool:
@@ -187,7 +188,7 @@ def _edf(path: Path) -> Header:
     samples = max(path.stat().st_size - 256 * (signals + 1), 0) // width
     held = samples // sum(rates) if sum(rates) else 0
     # the loader holds every signal at the highest rate of the file
-    return Header(values=signals * max(declared, held) * max(rates))
+    return Header(values=signals * max(declared, held) * max(rates), n_channels=signals)
 
 
 # ---- BrainVision ------------------------------------------------------------------------------
@@ -257,6 +258,7 @@ def _vhdr(path: Path) -> Header:
         references,
         _vhdr_values(data, common, sections.get("binary infos", {})),
         (*data, *markers),
+        _channel_count(common.get("numberofchannels", [None])[0]),
     )
 
 
@@ -377,6 +379,16 @@ def _scalar(value: Any) -> float:
     return float(array.reshape(-1)[0])
 
 
+def _channel_count(value: Any) -> int | None:
+    """A positive whole channel count when the header states one."""
+    try:
+        number = float(value) if isinstance(value, str) else _scalar(value)
+        count = int(number)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return count if count > 0 and count == number else None
+
+
 def _dimensions(variables: dict[str, Any]) -> int | None:
     """Channels times points times trials, when the set says all three."""
     try:
@@ -386,7 +398,10 @@ def _dimensions(variables: dict[str, Any]) -> int | None:
 
 
 def _with_sidecar(
-    path: Path, references: tuple[tuple[str, str], ...], declared: int | None
+    path: Path,
+    references: tuple[tuple[str, str], ...],
+    declared: int | None,
+    n_channels: int | None,
 ) -> Header:
     """A set's header, sized by the larger of what it declares and the ``.fdt`` it names.
 
@@ -401,7 +416,7 @@ def _with_sidecar(
             held = sidecar.stat().st_size // SET_ITEM_BYTES
             opened.append(sidecar)
     known = [size for size in (declared, held) if size is not None]
-    return Header(references, max(known) if known else None, tuple(opened))
+    return Header(references, max(known) if known else None, tuple(opened), n_channels)
 
 
 class TooManyValues(Exception):
@@ -419,6 +434,7 @@ class Variable:
     name: str
     mclass: int
     dims: tuple[int, ...]
+    signal: tuple[int, ...] = ()
 
     @property
     def numel(self) -> int:
@@ -609,9 +625,27 @@ def _matrix(stream: _Stream, order: str, counts: _Counts, depth: int) -> Variabl
         kind, count, inline = _tag(stream, order)
         if kind != MAT_INT8 or length <= 0 or count % length:
             raise ValueError("no field names")
-        _pass(stream, count, inline)
-        for _ in range(numel * (count // length)):
-            _matrix(stream, order, counts, depth + 1)
+        data_index = None
+        fields = count // length
+        if depth == 0 and name == b"EEG" and dims == (1, 1) and length <= MAT_NAME_LIMIT:
+            # A scalar EEG structure is the loader's dataset. Keep the shape of its data
+            # member so an oversized signal never reaches loadmat.
+            for index in range(fields):
+                field = (
+                    stream.take(length)
+                    if inline is None
+                    else inline[index * length : (index + 1) * length]
+                )
+                if field.split(b"\x00", 1)[0] == b"data":
+                    data_index = index
+            if inline is None:
+                stream.skip(-count % 8)
+        else:
+            _pass(stream, count, inline)
+        for index in range(numel * fields):
+            member = _matrix(stream, order, counts, depth + 1)
+            if index == data_index and member.mclass != MX_CHAR:
+                variable = Variable(variable.name, mclass, dims, member.dims)
     else:
         raise ValueError("a kind of variable that this check does not follow")
     if stream.position != end:
@@ -672,7 +706,9 @@ def _set_struct(path: Path) -> Header:
     # sized by its shape whatever its kind, text excepted: text is a name and not samples
     samples = isinstance(data, np.ndarray) and data.dtype.kind != "U"
     declared = int(data.size) if samples else _dimensions(fields)
-    return _with_sidecar(path, _set_references(data, fields["datfile"]), declared)
+    return _with_sidecar(
+        path, _set_references(data, fields["datfile"]), declared, _channel_count(fields["nbchan"])
+    )
 
 
 def _load(path: Path, name: str) -> Any:
@@ -693,12 +729,20 @@ def _set_flat(path: Path, listed: dict[str, Variable]) -> Header:
     references = _set_references(data, datfile)
     if samples is not None and samples.mclass != MX_CHAR:
         # sized by its shape whatever its kind (a logical array is not nbchan times pnts)
-        return _with_sidecar(path, references, samples.numel)
+        channel = listed.get("nbchan")
+        count = (
+            _channel_count(_load(path, "nbchan"))
+            if channel is not None and channel.numel == 1
+            else None
+        )
+        return _with_sidecar(path, references, samples.numel, count)
     names = [name for name in ("nbchan", "pnts", "trials") if name in listed]
     dimensions = scipy.io.loadmat(
         str(path), variable_names=names, squeeze_me=False, appendmat=False
     )
-    return _with_sidecar(path, references, _dimensions(dimensions))
+    return _with_sidecar(
+        path, references, _dimensions(dimensions), _channel_count(dimensions.get("nbchan"))
+    )
 
 
 def _set(path: Path, max_values: int) -> Header:
@@ -736,6 +780,8 @@ def _set(path: Path, max_values: int) -> Header:
     listed = {variable.name: variable for variable in variables}
     eeg = listed.get("EEG")
     if eeg is not None and eeg.mclass == MX_STRUCT and eeg.dims == (1, 1):
+        if eeg.signal and math.prod(eeg.signal) > max_values:
+            return Header(values=math.prod(eeg.signal), n_channels=eeg.signal[0])
         return _set_struct(path)
     if eeg is not None and eeg.mclass not in PLAIN_CLASSES:
         raise ValueError("an EEG that is neither one structure nor a plain value is not read")
@@ -843,5 +889,8 @@ def check(path: Path, max_values: int, root: Path) -> Header:
     if header.values is None:
         raise RecordingError(LOAD_FAILED, "load", SIZE_UNKNOWN)
     if header.values > max_values:
-        raise RecordingError(TOO_LARGE, "load")
+        facts: dict[str, int | float] = {"channel_samples": header.values}
+        if header.n_channels is not None:
+            facts["n_channels"] = header.n_channels
+        raise RecordingError(OUT_OF_MEMORY, "load", "exceeds_job_memory", facts=facts)
     return header

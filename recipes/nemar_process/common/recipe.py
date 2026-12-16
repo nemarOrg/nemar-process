@@ -293,6 +293,8 @@ class RunContext:
     # What the recipe decided from the whole dataset before the first recording, ``Recipe.prepare``
     # (the floor's mains); empty for a recipe that prepares nothing, for a merge and outside a run.
     prepared: Mapping[str, Any] = field(default_factory=dict)
+    max_channel_samples: int | None = None
+    granted_mib: int | None = None
 
 
 @dataclass
@@ -423,7 +425,11 @@ def _options_as_given(options: Mapping[str, Any], identity: Identity) -> dict[st
 
 
 def _one_at_a_time(
-    options: Mapping[str, Any], environ: Mapping[str, str], recordings: Sequence[Any]
+    options: Mapping[str, Any],
+    environ: Mapping[str, str],
+    recordings: Sequence[Any],
+    memory_mib: int | None,
+    bound: int,
 ) -> int:
     return 1
 
@@ -485,6 +491,8 @@ class Recipe:
     * ``table_extras``: keys added to ``extensions.nemar`` of the dataset record, computed from the
       typed rows of the recordings table (a count of the recordings by a column's word), in a run
       and in a merge alike; none by default.
+    * ``admitted``: the most channel-samples one worker fits beside the command at the job's
+      memory grant in MiB. The command passes that grant and the bound to ``width``.
     * ``width``: how many recordings the run processes at once, from the options, the environment
       and the recordings it will run, in discovery order (``io.Recording``s of a dataset directory;
       for the serving copy, its index's store entries, which list each store's size), decided once
@@ -498,6 +506,7 @@ class Recipe:
     distributions: tuple[Distribution, ...]
     dataset_steps: Callable[[], list[DatasetStep]]
     run_recording: RunRecording
+    admitted: Callable[[Mapping[str, Any], int], int]
     threads: int | Callable[[Mapping[str, Any]], int] = 1
     seeds: tuple[tuple[str, int], ...] = ()
     engine_extra: Callable[[Mapping[str, Any]], dict[str, Any]] = _nothing_extra
@@ -513,7 +522,9 @@ class Recipe:
     variants: tuple[Recipe, ...] = ()
     checkpoints: Checkpoints = ()
     bind_options: Callable[[Mapping[str, Any], Identity], dict[str, Any]] = _options_as_given
-    width: Callable[[Mapping[str, Any], Mapping[str, str], Sequence[Any]], int] = _one_at_a_time
+    width: Callable[[Mapping[str, Any], Mapping[str, str], Sequence[Any], int | None, int], int] = (
+        _one_at_a_time
+    )
     prepare: Callable[[RunContext], Mapping[str, Any]] = _nothing_prepared
     table_extras: Callable[[Sequence[Mapping[str, Any]]], dict[str, Any]] = _no_table_extras
 

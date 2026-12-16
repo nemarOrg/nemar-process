@@ -64,7 +64,7 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "numeric_null": "floats",
     },
     "eegprep.pop_loadset": {"dtype": "str", "loadmode": "str", "memmap": "any"},
-    "eegprep_lean.load_recording": {"group": "any", "max_bytes": "int"},
+    "eegprep_lean.load_recording": {"group": "any"},
     "eegprep.pop_select": {"channel_types": "strs"},
     "eegprep.clean_flatlines": {
         "max_flatline_duration": "float",

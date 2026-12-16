@@ -24,10 +24,8 @@ for such a result.
   window every third offset: its windows are ``window_len`` long and start every
   ``window_len * (1 - window_overlap)`` (1 s and 0.34 s), removed windows two offsets apart overlap and
   merge, and three apart leave a gap, so a maximal run starts every 1.02 s. The longest recording the Zarr
-  input reads is ``DEFAULT_MAX_BYTES / PEAK_BYTES_PER_SAMPLE`` channel-samples (2 GiB at 24 bytes,
-  89,478,485). At that length and that pattern the run count is the samples over three steps, so the
-  record grows as the channels times the rate shrink: at 250 Hz it fits with four channels and is
-  refused with three.
+  input reads in a 16 GiB job is ``parallel.largest(16384)``, or 150,689,903 channel-samples.
+  At that length the record grows as the channels times the rate shrink.
 """
 
 from __future__ import annotations
@@ -40,10 +38,9 @@ import itertools
 import numpy as np
 import pytest
 from eegprep import clean_windows
-from eegprep_lean.recording import PEAK_BYTES_PER_SAMPLE
-from nemar_process.common import files, records, zarr_input
+from nemar_process.common import files, records
 from nemar_process.common.errors import TOO_LARGE, RecordingError
-from nemar_process.nemar_floor import outputs, steps
+from nemar_process.nemar_floor import outputs, parallel, steps
 
 
 def widened(result, n_channels: int, mask: np.ndarray, rate_hz: float):
@@ -144,14 +141,14 @@ def worst_mask(n_samples: int, rate_hz: float) -> np.ndarray:
     return mask
 
 
-LONGEST = zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE
+LONGEST = parallel.largest(16384)
 
 
-def test_the_longest_zarr_read_is_the_read_limit_over_the_peak_bytes():
-    assert LONGEST == 89_478_485
+def test_the_longest_zarr_read_fits_one_worker_in_a_16_gib_job():
+    assert LONGEST == 150_689_903
 
 
-@pytest.mark.parametrize(("n_channels", "rate_hz"), [(4, 250.0), (8, 128.0)])
+@pytest.mark.parametrize(("n_channels", "rate_hz"), [(7, 250.0), (13, 128.0)])
 def test_the_worst_windows_at_the_longest_read_fit_within_the_limit(
     fixture_result, tmp_path, n_channels, rate_hz
 ):
@@ -160,10 +157,11 @@ def test_the_worst_windows_at_the_longest_read_fit_within_the_limit(
     size = records.size_of(product.record)
     assert size <= records.RECORDING_RECORD_BYTES_LIMIT, size
     runs = carried(product.record)["samplemask.tsv"].count("\n") - 1
+    print(f"{n_channels} channels, {rate_hz:g} Hz, {size} bytes, {runs} bad windows")
     assert runs == len(range(0, mask.size - int(rate_hz) + 1, 3 * window_geometry(rate_hz)[1]))
 
 
-@pytest.mark.parametrize(("n_channels", "rate_hz"), [(3, 250.0), (1, 100.0)])
+@pytest.mark.parametrize(("n_channels", "rate_hz"), [(6, 250.0), (12, 128.0), (1, 100.0)])
 def test_a_record_over_the_limit_fails_the_recording_and_leaves_nothing(
     fixture_result, tmp_path, n_channels, rate_hz
 ):

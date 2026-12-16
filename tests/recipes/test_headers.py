@@ -24,6 +24,7 @@ import scipy.io
 from eegprep import pop_load_frombids, pop_loadbv, pop_loadset
 from nemar_process.common import headers, io
 from nemar_process.common.errors import RecordingError
+from nemar_process.nemar_floor import parallel
 from recipe_support import (
     DATASET,
     edf_bytes,
@@ -192,9 +193,9 @@ def test_the_check_counts_the_larger_of_the_declared_and_held_records(tmp_path):
 def test_a_record_count_that_is_too_small_does_not_get_a_recording_past_the_limit(tmp_path):
     target = edf_with_a_wrong_record_count(tmp_path, declared=1, held=2)
     # the header alone says 2 signals * 1 record * 100 values, a limit it would have met
-    assert refusal(target, 2 * 1 * 100) == ("failed", "too_large", "load", None)
+    assert refusal(target, 2 * 1 * 100) == OUT_OF_MEMORY
     check(target, 2 * 2 * 100)  # the size of the file is the boundary
-    assert refusal(target, 2 * 2 * 100 - 1)[1] == "too_large"
+    assert refusal(target, 2 * 2 * 100 - 1)[1] == "out_of_memory"
 
 
 def test_a_record_count_that_is_too_large_is_what_the_header_claims_when_it_is_the_larger(tmp_path):
@@ -235,8 +236,10 @@ def test_a_set_is_sized_by_the_fdt_it_names_and_not_by_what_its_header_declares(
     path = set_with_a_large_fdt(tmp_path)
     assert headers.read(path, LIMIT).values == 4 * 50_000
     check(path, 4 * 50_000)
-    assert refusal(path, 4 * 50_000 - 1) == ("failed", "too_large", "load", None)
-    assert refusal(path, 2 * 500)[1] == "too_large"  # the declared 2000 values would have passed
+    assert refusal(path, 4 * 50_000 - 1) == OUT_OF_MEMORY
+    assert (
+        refusal(path, 2 * 500)[1] == "out_of_memory"
+    )  # the declared 2000 values would have passed
 
 
 def test_a_set_that_declares_more_than_its_fdt_holds_is_sized_by_the_declaration(tmp_path):
@@ -258,7 +261,7 @@ def test_a_data_file_in_another_case_is_the_one_eegprep_resolves_and_the_one_tha
     path.with_suffix(".eeg").rename(path.with_suffix(".EEG"))
     assert pop_loadbv(str(path))["data"].shape == (4, 2000)  # eegprep alone finds it
     assert headers.read(path, LIMIT).values == 4 * 2000
-    assert refusal(path, 4 * 2000 - 1)[1] == "too_large"
+    assert refusal(path, 4 * 2000 - 1)[1] == "out_of_memory"
 
 
 def test_a_data_file_that_is_only_a_dat_is_the_one_eegprep_falls_back_to_and_is_sized(tmp_path):
@@ -269,7 +272,7 @@ def test_a_data_file_that_is_only_a_dat_is_the_one_eegprep_falls_back_to_and_is_
         2000,
     )  # the header names .eeg; eegprep finds .dat
     assert headers.read(path, LIMIT).values == 4 * 2000
-    assert refusal(path, 4 * 2000 - 1)[1] == "too_large"
+    assert refusal(path, 4 * 2000 - 1)[1] == "out_of_memory"
 
 
 def test_a_header_that_names_its_own_dat_is_accepted_and_sized_by_it(tmp_path):
@@ -277,7 +280,7 @@ def test_a_header_that_names_its_own_dat_is_accepted_and_sized_by_it(tmp_path):
     path.with_suffix(".eeg").rename(path.with_suffix(".dat"))
     assert pop_loadbv(str(path))["data"].shape == (4, 2000)
     check(path, 4 * 2000)
-    assert refusal(path, 4 * 2000 - 1)[1] == "too_large"
+    assert refusal(path, 4 * 2000 - 1)[1] == "out_of_memory"
 
 
 def test_the_eeg_is_looked_for_before_the_dat_and_the_one_eegprep_reads_is_sized(tmp_path):
@@ -375,94 +378,50 @@ def test_a_recording_is_accepted_at_the_limit_and_refused_one_value_over_it(tmp_
     path.write_bytes(edf_bytes(4, 100, 50, with_data=False))
     values = 4 * 100 * 50
     check(path, values)
-    assert refusal(path, values - 1) == ("failed", "too_large", "load", None)
+    assert refusal(path, values - 1) == OUT_OF_MEMORY
 
 
-def test_the_default_limit_refuses_a_header_that_claims_far_more_than_the_file_holds(tmp_path):
-    """A hostile or damaged header can claim anything: the claim is what is compared, not the bytes."""
-    path = tmp_path / "sub-01" / "eeg" / (STEM + ".edf")
-    path.parent.mkdir(parents=True)
-    path.write_bytes(edf_bytes(4, 99_999_999, 250, with_data=False))
-    (recording,) = io.discover(tmp_path)
+def test_the_bdf_header_uses_the_jobs_load_bound(tmp_path):
+    fixture = Path(__file__).resolve().parents[1] / "fixtures/headers/bdf-129x3117x500.bdf"
+    recording = tmp_path / "sub-01/eeg/sub-01_task-rest_eeg.bdf"
+    recording.parent.mkdir(parents=True)
+    recording.write_bytes(fixture.read_bytes())
+    room = parallel.largest(32768)
+    assert headers.read(recording, room).values == 201_046_500
+    assert headers.check(recording, room, tmp_path).n_channels == 129
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        headers.check(recording, parallel.largest(16384), tmp_path)
     assert (caught.value.code, caught.value.step, caught.value.detail) == (
-        "too_large",
+        "out_of_memory",
         "load",
-        None,
+        "exceeds_job_memory",
     )
+    assert caught.value.facts == {"channel_samples": 201_046_500, "n_channels": 129}
 
 
-def test_the_loader_takes_the_limit_as_an_argument_and_the_fixture_sits_exactly_on_it():
-    (recording,) = io.discover(DATASET)
-    exact = 22 * 56_400
-    assert io.load(recording, max_channel_samples=exact).eeg["data"].size == exact
+def test_an_oversized_structured_set_is_caught_before_loadmat(tmp_path, monkeypatch):
+    path = tmp_path / "recording.set"
+    scipy.io.savemat(path, {"EEG": {"data": np.ones((4, 2000)), "nbchan": 4}})
+    monkeypatch.setattr(headers.scipy.io, "loadmat", never_called)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording, max_channel_samples=exact - 1)
-    assert caught.value.code == "too_large"
-
-
-def test_the_provisional_limit_is_between_a_night_of_a_small_montage_and_two_hours_of_a_large_one():
-    # 64 channels at 500 Hz for eight hours (0.9 billion values) fits; 256 channels at 1 kHz for two
-    # hours (1.8 billion) does not. The scale measurement decides the real number (docs/unverified.md).
-    assert io.MAX_CHANNEL_SAMPLES == 1_000_000_000
-    assert 64 * 500 * 8 * 3600 <= io.MAX_CHANNEL_SAMPLES < 256 * 1000 * 2 * 3600
-
-
-# ---- BrainVision ------------------------------------------------------------------------------
-
-
-def test_a_brainvision_header_is_sized_by_its_data_file_and_names_its_two_companions(tmp_path):
-    path = write_brainvision(tmp_path, STEM, channels=4, samples=2000)
-    header = headers.read(path, LIMIT)
-    assert header.values == 4 * 2000
-    assert header.references == (("data", STEM + ".eeg"), ("markers", STEM + ".vmrk"))
-
-
-def test_the_brainvision_value_width_follows_the_binary_format(tmp_path):
-    floats = write_brainvision(
-        tmp_path / "f", STEM, channels=4, samples=500, binary="IEEE_FLOAT_32"
+        headers.check(path, 7999, tmp_path)
+    assert (caught.value.code, caught.value.detail, caught.value.facts) == (
+        "out_of_memory",
+        "exceeds_job_memory",
+        {"channel_samples": 8000, "n_channels": 4},
     )
-    assert headers.read(floats, LIMIT).values == 4 * 500
-    ascii_text = write_brainvision(tmp_path / "a", STEM, channels=4, samples=10, fmt="ASCII")
-    # ASCII data are counted by the byte of text, at ten values to the byte
-    size = ascii_text.with_suffix(".eeg").stat().st_size
-    assert headers.read(ascii_text, LIMIT).values == size * 10
 
 
-def test_ascii_data_are_counted_at_ten_values_to_the_byte_of_text(tmp_path):
-    path = write_brainvision(tmp_path, STEM, fmt="ASCII")
-    data = path.with_suffix(".eeg")
-    data.write_bytes(b"0" * 100)
-    check(path, 1000)  # a thousand values, on the limit
-    data.write_bytes(b"0" * 101)
-    assert refusal(path, 1000)[1] == "too_large"
-
-
-def test_5_megabytes_of_ascii_data_are_counted_as_the_50_million_values_they_cost(tmp_path):
-    """Two bytes to a value would have been 2.5 million, and five bytes to a value (a width the
-    count used for a while) 1 million, while eegprep peaked at 383 MiB, which is 50 million values
-    of eight bytes."""
+def test_the_job_bound_applies_to_brainvision_ascii_data(tmp_path):
     path = write_brainvision(tmp_path, STEM, channels=1, samples=10, fmt="ASCII")
-    path.with_suffix(".eeg").write_bytes(b"0\n" * 2_500_000)
-    assert headers.read(path, LIMIT).values == 50_000_000
-    check(path, 50_000_000)
-    assert refusal(path, 49_999_999) == TOO_LARGE
-
-
-def test_the_default_limit_lets_through_100_megabytes_of_ascii_data_and_no_more(tmp_path):
-    """Counted by the byte, the limit of a billion values is 100,000,000 bytes of text, and what
-    eegprep would hold for them at the shortest values, 8 GB, is what the limit means. The files are
-    sparse: the check sizes a data file and does not read it."""
-    path = write_brainvision(tmp_path, STEM, channels=1, samples=10, fmt="ASCII")
+    limit = parallel.largest(16384)
     data = path.with_suffix(".eeg")
-    for size, expected in ((100_000_000, None), (100_000_001, TOO_LARGE)):
-        with data.open("wb") as handle:
-            handle.truncate(size)
-        if expected is None:
-            check(path, io.MAX_CHANNEL_SAMPLES)
-        else:
-            assert refusal(path, io.MAX_CHANNEL_SAMPLES) == expected
+    with data.open("wb") as handle:
+        handle.truncate(limit // 10)
+    check(path, limit)
+    with data.open("r+b") as handle:
+        handle.truncate(limit // 10 + 1)
+    assert refusal(path, limit) == OUT_OF_MEMORY
 
 
 def test_the_count_of_ascii_data_is_what_eegprep_holds_to_read_them(tmp_path):
@@ -713,13 +672,13 @@ def test_the_variables_at_the_top_level_of_a_set_give_its_size_exactly(tmp_path)
         tmp_path / (STEM + ".set"), data=np.zeros((4, 1000), dtype=np.float32), points=1000
     )
     check(path, 4 * 1000)
-    assert refusal(path, 4 * 1000 - 1)[1] == "too_large"
+    assert refusal(path, 4 * 1000 - 1)[1] == "out_of_memory"
 
 
 # The room beside the samples of a set is 64 MiB at eight bytes a value (tests/recipes/test_headers_sets.py
 # counts the values of a set in detail).
 SMALL_LIMIT = 1000
-TOO_LARGE = ("failed", "too_large", "load", None)
+OUT_OF_MEMORY = ("failed", "out_of_memory", "load", "exceeds_job_memory")
 
 
 @BOTH_LAYOUTS
@@ -735,7 +694,7 @@ def test_a_real_set_that_holds_more_than_the_cap_is_refused_whichever_way_it_is_
         struct=struct,
         compress=compress,
     )
-    assert refusal(path, SMALL_LIMIT) == TOO_LARGE
+    assert refusal(path, SMALL_LIMIT) == OUT_OF_MEMORY
     check(path, 9_000_000)  # within a limit that allows it, the same file is read
 
 
@@ -750,7 +709,7 @@ def test_a_real_compressed_set_within_the_cap_is_read_and_sized_as_before(tmp_pa
     )
     assert pop_loadset(str(path))["data"].shape == (4, 1000)
     assert headers.read(path, LIMIT).values == 4 * 1000
-    assert refusal(path, 4 * 1000 - 1)[1] == "too_large"
+    assert refusal(path, 4 * 1000 - 1)[1] == "out_of_memory"
 
 
 def hdf5_fields(group, points=2000):

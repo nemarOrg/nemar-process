@@ -348,7 +348,7 @@ def test_the_text_scipy_puts_for_a_variable_it_could_not_read_is_refused(tmp_pat
 
 SMALL = 8000  # a limit that 4 x 2000 samples sit on
 CAP_VALUES = SMALL + 64 * 2**20 // 8
-TOO_LARGE = ("failed", "too_large", "load", None)
+OUT_OF_MEMORY = ("failed", "out_of_memory", "load", "exceeds_job_memory")
 # What each element is charged beyond its values, and each element of a structure array (written
 # out, and not taken from the module, so that a change shows; the measure is at the end of the file).
 ELEMENT = 24
@@ -440,13 +440,13 @@ def test_a_variable_is_counted_by_its_dimensions_and_not_by_the_bytes_it_is_stor
     assert path.stat().st_size < 64 * 2**20  # the stored bytes sit far under the 64 MiB of room
     held = scipy.io.loadmat(str(path), variable_names=["junk"], mat_dtype=True)["junk"]
     assert (held.dtype, held.nbytes) == (np.float64, 8 * count)  # eegprep's call holds it so
-    assert refusal(path, SMALL) == TOO_LARGE
+    assert refusal(path, SMALL) == OUT_OF_MEMORY
 
 
 @pytest.mark.parametrize("order", ["<", ">"])
 def test_a_set_is_refused_the_value_after_the_cap_and_not_before(tmp_path, order):
     room = CAP_VALUES - BASE_VALUES - ELEMENT  # the variable is an element too
-    for count, expected in ((room, None), (room + 1, TOO_LARGE)):
+    for count, expected in ((room, None), (room + 1, OUT_OF_MEMORY)):
         variables = [*base_variables(order), whole_numbers(b"junk", count, order)]
         path = mat_file(tmp_path / f"{count}.set", variables, compress=True, order=order)
         if expected is None:
@@ -462,7 +462,7 @@ def test_the_variables_of_a_set_are_counted_together_and_not_one_at_a_time(tmp_p
     )
     headers.check(one, SMALL, EVERYWHERE)
     both = [*base_variables(), whole_numbers(b"a", half), whole_numbers(b"b", half)]
-    assert refusal(mat_file(tmp_path / "both.set", both, compress=True), SMALL) == TOO_LARGE
+    assert refusal(mat_file(tmp_path / "both.set", both, compress=True), SMALL) == OUT_OF_MEMORY
 
 
 def test_a_complex_value_is_counted_twice(tmp_path):
@@ -479,7 +479,7 @@ def test_a_complex_value_is_counted_twice(tmp_path):
     path = mat_file(tmp_path / "real.set", [*base_variables(), held_in_a_cell(real)])
     headers.check(path, SMALL, EVERYWHERE)
     path = mat_file(tmp_path / "complex.set", [*base_variables(), held_in_a_cell(complex_)])
-    assert refusal(path, SMALL) == TOO_LARGE
+    assert refusal(path, SMALL) == OUT_OF_MEMORY
 
 
 def test_a_member_of_the_eeg_structure_is_counted_before_the_structure_is_loaded(
@@ -498,7 +498,7 @@ def test_a_member_of_the_eeg_structure_is_counted_before_the_structure_is_loaded
     path = tmp_path / (STEM + ".set")
     scipy.io.savemat(str(path), {"EEG": eeg}, do_compression=True)
     monkeypatch.setattr(scipy.io, "loadmat", never_called)
-    assert refusal(path, SMALL) == TOO_LARGE
+    assert refusal(path, SMALL) == OUT_OF_MEMORY
 
 
 @pytest.mark.parametrize(
@@ -520,7 +520,7 @@ def test_samples_of_any_kind_are_sized_by_their_shape_and_not_by_nbchan_times_pn
         struct=struct,
         compress=True,
     )
-    assert refusal(path, SMALL) == TOO_LARGE
+    assert refusal(path, SMALL) == OUT_OF_MEMORY
     headers.check(path, 4 * 400_000, EVERYWHERE)
 
 
@@ -625,14 +625,14 @@ def test_a_set_over_the_cap_never_reaches_the_loader(tmp_path, monkeypatch):
     (recording,) = io.discover(root)
     with pytest.raises(RecordingError) as caught:
         io.load(recording, SMALL)
-    assert (caught.value.code, caught.value.step, caught.value.detail) == TOO_LARGE[1:]
+    assert (caught.value.code, caught.value.step, caught.value.detail) == OUT_OF_MEMORY[1:]
 
 
 def test_the_count_stops_at_the_header_that_passes_the_cap_and_does_not_read_on(tmp_path):
     """The dimensions are enough: a stream that is broken after them is not inflated to find out
     (refused for its size), where the same break inside the cap is reached and is the failure."""
     payload = 2 * 2**20  # whole numbers, valid, and then the stream is not one any more
-    for count, expected in ((CAP_VALUES, TOO_LARGE), (payload // 8, UNREADABLE)):
+    for count, expected in ((CAP_VALUES, OUT_OF_MEMORY), (payload // 8, UNREADABLE)):
         first = matrix(b"", MX_DOUBLE, (1, count), stored="uint8", payload=bytes(payload))
         second = matrix(b"", MX_DOUBLE, (1, 1), stored="double", payload=bytes(8))
         cell = matrix(b"junk", MX_CELL, (1, 2), parts=0, members=first + second)
@@ -702,7 +702,7 @@ def test_the_elements_of_a_set_are_limited_in_number(tmp_path, monkeypatch):
     scipy.io.savemat(str(path), {"cells": cells, "nbchan": 4.0, "pnts": 2000.0, "trials": 1.0})
     headers.check(path, SMALL, EVERYWHERE)  # the limit is far above 200 elements
     monkeypatch.setattr(headers, "MAT_ELEMENT_LIMIT", 100)
-    assert refusal(path, SMALL) == TOO_LARGE
+    assert refusal(path, SMALL) == OUT_OF_MEMORY
 
 
 def test_matrices_nested_deeper_than_the_limit_are_refused_and_not_followed(tmp_path):
@@ -899,7 +899,7 @@ def test_500000_empty_cells_are_refused_though_they_hold_no_values(tmp_path, mem
         compress=True,
     )
     assert path.stat().st_size < 300_000  # the file is small, and what it makes loadmat hold is not
-    assert refusal(path, SMALL) == TOO_LARGE
+    assert refusal(path, SMALL) == OUT_OF_MEMORY
 
 
 def test_an_element_is_charged_and_so_is_each_element_of_a_structure_array(tmp_path):
@@ -919,7 +919,7 @@ def test_500000_structures_of_no_fields_are_refused_though_they_hold_no_values(t
         compress=True,
     )
     assert path.stat().st_size < 1000
-    assert refusal(path, SMALL) == TOO_LARGE
+    assert refusal(path, SMALL) == OUT_OF_MEMORY
 
 
 @pytest.mark.parametrize(

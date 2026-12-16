@@ -7,8 +7,9 @@ value, then nothing (docs/recipes.md, "The dataset's mains"):
    excess ``L`` (``qc.line_noise_excess``) at 50 and at 60 Hz on every recording of the dataset, on
    the copy the line-noise step receives (after the drift filter), also in a run restricted to some
    recordings, so that a rerun of a sample gets the same mains. A recording that cannot be opened
-   for a permanent reason gives no vote and is counted by its failure code (``unopened``); one that
-   fails for a reason a rerun might not meet again ends the run (``survey``).
+   for a permanent reason gives no vote and is counted by its failure code (``unopened``).
+   A recording over the load bound is reported under ``unopened.platform``. Other transient
+   failures end the run (``survey``).
 2. Each recording votes at each of the two frequencies (``votes_of``): a notch vote where ``L`` is at
    most ``steps.MAINS_NOTCH_VOTE_DB`` (the source filtered that frequency out, which a site does to
    its own mains); a line vote where ``L`` is at least ``steps.MAINS_LINE_VOTE_DB``, plain when no
@@ -197,7 +198,7 @@ def block_of(
     or null, the basis, the six counts, the number surveyed, the declared value or null, whether the
     declared value differs from a mains the recordings decided, whether any recording declares a
     stimulation frequency with a whole multiple within 0.5 Hz of the mains, and ``unopened``: the
-    recordings that gave no vote because they could not be opened, counted by failure code."""
+    recordings that gave no vote because they could not be opened, counted by permanent failure code."""
     listed = list(recordings)
     votes = empty_votes()
     surveyed = 0
@@ -224,6 +225,22 @@ def block_of(
         and any(harmonic_at(recording.stimulation_hz, mains.hz) for recording in listed),
         "unopened": dict(sorted((unopened or {}).items())),
     }
+
+
+def valid_platform_reasons(platform: Any) -> bool:
+    if not isinstance(platform, Mapping) or set(platform) != {errors.OUT_OF_MEMORY}:
+        return False
+    memory = platform[errors.OUT_OF_MEMORY]
+    if not isinstance(memory, Mapping) or set(memory) != {"channel_samples", "granted_mib"}:
+        return False
+    sizes = memory["channel_samples"]
+    grant = memory["granted_mib"]
+    return (
+        isinstance(sizes, list)
+        and bool(sizes)
+        and all(type(size) is int and size > 0 for size in sizes)
+        and (grant is None or (type(grant) is int and grant >= 0))
+    )
 
 
 def held(block: Any) -> dict[str, Any]:
@@ -257,11 +274,19 @@ def held(block: Any) -> dict[str, Any]:
     ):
         raise ValueError("the mains block is not of its format")
     unopened = block["unopened"]
-    if not isinstance(unopened, Mapping) or not all(
-        isinstance(code, str) and isinstance(n, int) and not isinstance(n, bool) and n >= 1
-        for code, n in unopened.items()
-    ):
+    if not isinstance(unopened, Mapping):
         raise ValueError("the mains block is not of its format")
+    for code, value in unopened.items():
+        valid = (
+            valid_platform_reasons(value)
+            if code == "platform"
+            else isinstance(code, str)
+            and code not in TRANSIENT_CODES
+            and type(value) is int
+            and value >= 1
+        )
+        if not valid:
+            raise ValueError("the mains block is not of its format")
     return dict(block)
 
 
@@ -308,6 +333,8 @@ TRANSIENT_CODES = frozenset(
 
 def survey(
     readers: Iterable[tuple[Callable[[], Loaded], Sequence[float]]],
+    *,
+    granted_mib: int | None = None,
 ) -> dict[str, Any]:
     """The mains block of a dataset from its recordings: each is a function that loads it and the
     stimulation frequencies it declares.
@@ -316,12 +343,14 @@ def survey(
     is too); anything else ends the run, as it would while a recording is processed. A recording that
     cannot be opened for a permanent reason gives no vote and is counted under its code
     (``unopened``); one that fails for a transient reason (``TRANSIENT_CODES``) ends the run with
-    that code (``PrepareRefused``). The declared power-line frequency is metadata: it is read from
+    that code (``PrepareRefused``). A recording over the load bound gives no vote and gets its
+    own failed row in the run. The declared power-line frequency is metadata: it is read from
     every recording that loads, whether or not its signal passes the floor's first steps (a recording
     whose channels are all flat still states one). Nothing of a recording is kept beyond its numbers.
     """
     found: list[Surveyed] = []
     unopened: dict[str, int] = {}
+    over_bound: list[int] = []
     began = time.monotonic()
     for read, stimulation_hz in readers:
         declared: float | int | None = None
@@ -330,18 +359,28 @@ def survey(
             declared = loaded.power_line_hz_declared
             excess = excess_of(loaded)
         except RecordingError as error:
-            if error.code in TRANSIENT_CODES:
+            if error.code == errors.OUT_OF_MEMORY and error.detail == "exceeds_job_memory":
+                over_bound.append(int(error.facts["channel_samples"]))
+            elif error.code in TRANSIENT_CODES:
                 raise PrepareRefused(error.code) from error
-            unopened[error.code] = unopened.get(error.code, 0) + 1
+            else:
+                unopened[error.code] = unopened.get(error.code, 0) + 1
             excess = dict.fromkeys(qc.LINE_FREQUENCIES)
         found.append(Surveyed(excess, tuple(stimulation_hz), declared))
     block = block_of(found, unopened)
+    if over_bound:
+        block["unopened"]["platform"] = {
+            errors.OUT_OF_MEMORY: {
+                "channel_samples": sorted(over_bound),
+                "granted_mib": granted_mib,
+            }
+        }
     # the run's log says what the survey read and how long it took (the run is otherwise silent here)
     sys.stderr.write(
         "survey recordings={} surveyed={} unopened={} mains={} basis={} seconds={:.1f}\n".format(
             len(found),
             block["surveyed"],
-            sum(unopened.values()),
+            sum(unopened.values()) + len(over_bound),
             block["mains_hz"],
             block["basis"],
             time.monotonic() - began,
