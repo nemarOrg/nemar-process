@@ -281,6 +281,11 @@ def test_the_image_workflow_attaches_digest_records_only_on_tags_after_signing()
     assert release["needs"] == ["publish", "sign"]
 
 
+@pytest.mark.parametrize("job", ["publish", "sign"])
+def test_the_image_and_sif_upload_jobs_have_a_180_minute_timeout(job):
+    assert load(IMAGE_WORKFLOW.name)["jobs"][job]["timeout-minutes"] == 180
+
+
 # `runs-on` of the image legs: a condition, then the self-hosted label, else the hosted image.
 SELF_HOSTED_RUNS_ON = re.compile(
     r"\$\{\{ (?P<condition>.+) && fromJSON\('\[\"self-hosted\",\"nemar-process-gpu\"\]'\) "

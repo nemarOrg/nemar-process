@@ -310,7 +310,7 @@ def test_a_merge_with_a_dev_version_is_stripped_tagged_and_released(release_pr_m
     assert world.version("main") == "0.2.0"
     assert world.remote("log", "-1", "--format=%s", "main") == "chore: bump version to 0.2.0"
     assert world.remote("log", "-1", "--format=%ae", "main") == BOT_EMAIL
-    assert tags_of(world) == ["v0.2.0"]
+    assert tags_of(world) == ["image-nemar-python-v0.2.0", "v0.2.0"]
     assert world.remote("rev-parse", "v0.2.0^{commit}") == world.remote("rev-parse", "main")
     assert world.remote("cat-file", "-t", "v0.2.0") == "tag"  # annotated
     assert world.remote("for-each-ref", "--format=%(taggeremail)", "refs/tags/v0.2.0") == (
@@ -345,7 +345,7 @@ def test_a_version_without_a_suffix_is_tagged_as_it_is(world):
     outcome = release(world)
     assert outcome.failed is None, outcome.log
     assert world.remote("rev-parse", "main") == before  # no strip commit
-    assert tags_of(world) == ["v0.2.0"]
+    assert tags_of(world) == ["image-nemar-python-v0.2.0", "v0.2.0"]
     assert world.remote("rev-parse", "v0.2.0^{commit}") == before
     assert [c.split(" --")[0] for c in world.gh_calls()] == [
         "release view v0.2.0",
@@ -363,7 +363,7 @@ def test_an_unsuffixed_version_that_is_already_tagged_and_released_changes_nothi
     assert again.failed is None, again.log
     assert "no new tag" in again.log
     assert world.remote("rev-parse", "main") == head
-    assert tags_of(world) == ["v0.2.0"]
+    assert tags_of(world) == ["image-nemar-python-v0.2.0", "v0.2.0"]
     assert world.gh_calls() == ["release view v0.2.0"]  # it exists: nothing is created
 
 

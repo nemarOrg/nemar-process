@@ -574,7 +574,8 @@ jobs:
     # The self-hosted runner (the header); the expression is the test job's, and this job never runs
     # on a pull request.
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('["self-hosted","nemar-process-gpu"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 60
+    # The v0.1.14 CUDA publish job was cancelled at the 60-minute limit during the GHCR upload.
+    timeout-minutes: 180
     permissions:
       contents: read
       packages: write
@@ -724,7 +725,8 @@ jobs:
     needs: publish
     # The self-hosted runner (the header), as `publish`.
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON('["self-hosted","nemar-process-gpu"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 60
+    # Allow time for the SIF upload too, after the v0.1.14 CUDA publish cancellation at 60 minutes.
+    timeout-minutes: 180
     # One leg per flavor, each with the digest its own publish leg pushed. A leg that fails does not
     # stop the other.
     strategy:
