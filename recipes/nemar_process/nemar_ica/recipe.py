@@ -205,7 +205,11 @@ def zarr_run_recording(
             and stored.found
             and stored.found["recipe"]["version"] in {"1.0.0-b6", "1.0.0-b7"}
         )
-        loaded = source.load(recording.path, signal=signal_inputs)
+        loaded = (
+            source.load(recording.path, signal=True)
+            if signal_inputs
+            else source.load(recording.path)
+        )
     return outputs.produce(
         recording,
         context,
