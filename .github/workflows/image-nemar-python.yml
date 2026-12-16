@@ -46,7 +46,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Image version as MAJOR.MINOR.PATCH; the tags are <version>-cpu and <version>-cuda"
+        description: "Publish an existing source release from main (MAJOR.MINOR.PATCH) as <version>-cpu and <version>-cuda. Digest records stay with the run."
         required: true
         type: string
 

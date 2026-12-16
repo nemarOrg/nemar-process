@@ -11,7 +11,9 @@ The workflows are in [`.github/workflows/`](../.github/workflows/), the script t
 - A release is a pull request from `dev` into `main`, merged with a **merge commit**.
   A squash leaves `dev` and `main` with unrelated histories, so the sync below conflicts everywhere; a rebase makes the bot's own dev bump the head of `main`, so nothing is released (`auto-tag.yml` then fails loudly in its `bot-head` job instead of staying green).
   The `main` rules must therefore allow merge commits only.
-- The merge makes CI strip the suffix as the release bot, tag `vX.Y.Z`, create the GitHub release of the tag, and merge `main` back into `dev`, which then moves to the next patch at `-dev1`.
+- The merge makes CI strip the suffix as the release bot, tag `vX.Y.Z`, and create its GitHub release.
+  The bot then pushes `image-nemar-python-vX.Y.Z` on the same commit to start image publication.
+  The `vX.Y.Z` tag starts the sync of `main` back into `dev`, which then moves to the next patch at `-dev1`.
 - A pull request never changes the version.
   `bump-validator` fails one that does, except the release pull request itself, and it runs the base branch's copy of the checker, so a pull request cannot weaken its own check.
 
@@ -27,8 +29,9 @@ Bumping the launcher's version from here would change the zip and break its reco
 | Event | Workflow | What happens |
 |---|---|---|
 | A person pushes to `dev` | `auto-bump-dev.yml` | The bot bumps the pushed commit (`chore: bump version to X.Y.Z-dev(N+1)`) and pushes it. It does nothing when the head commit is the bot's, starts with `chore: bump version to`, or contains `[skip-bump]`, or when `vX.Y.Z` already exists (the release happened and `dev` is waiting for the sync, where a bump would only cause a conflict). |
-| A merge to `main` changes `pyproject.toml` | `auto-tag.yml` | The bot strips `-devN`, pushes to `main`, tags `vX.Y.Z` (annotated), and creates the release with generated notes and no assets; a re-run creates the release if only the tag exists. A version that already has no suffix is tagged as it is. The `tag` job is skipped when the head commit is the bot's; the `bot-head` job then fails if that commit leaves `main` at a `-devN` version. |
+| A merge to `main` changes `pyproject.toml` | `auto-tag.yml` | The bot strips `-devN`, pushes to `main`, tags `vX.Y.Z` (annotated), and creates the source release with generated notes and no assets. Then it pushes the annotated `image-nemar-python-vX.Y.Z` tag on the commit named by `vX.Y.Z`. A version that already has no suffix is tagged as it is. The `tag` job is skipped when the head commit is the bot's. The `bot-head` job then fails if that commit leaves `main` at a `-devN` version. |
 | A tag `vX.Y.Z` is pushed | `sync-dev.yml` | The bot checks that the tag is on `main` and names its commit's version, merges `main` into `dev` (`chore: sync dev with main after vX.Y.Z`; a conflict that is only the version lines is resolved to `main`'s side, any other is left to a person), then moves `dev` to `X.Y.(Z+1)-dev1` unless it is already past `X.Y.Z`. With no `dev` branch it logs a notice and stops. |
+| A tag `image-nemar-python-vX.Y.Z` is pushed | `image-nemar-python.yml` | One run publishes, signs and verifies both image and SIF flavors, then attaches both digest records to the GitHub release of the image tag. |
 | Any pull request (opened, updated, reopened, edited or retargeted) | `bump-validator.yml` | A release pull request (`dev` of this repository into `main`) must carry `X.Y.Z-devN` with `X.Y.Z` above the newest `vX.Y.Z` tag. Every other pull request must leave both version lines as they were where the branch left its base. |
 | A tag `nemar-runner-vX.Y.Z` is pushed | `runner-release.yml` | Three jobs. `build` refuses a commit that is not reachable from `main` and a tag whose `X.Y.Z` is not `nemar_runner.__version__` at that commit, checks that two builds are byte-identical, builds `nemar-runner-X.Y.Z.tar.gz`. `sign` (the only job with `id-token: write`, running no script of the repository) signs it with cosign keyless and verifies its own signature. `release` (the only job with `contents: write`) attaches the file and its `.sigstore.json` to the release of the tag, as a release that is not the repository's latest, and fails rather than replace a file that is already there. |
 | A pull request into `main` | `release-gate.yml` | `uv lock --check`, `actionlint` on every workflow, the `tests/release` suite, the test suite except `runner_stack` using `ci.yml`'s markers (everything but `tests/images`, then `tests/images`, then the unsharded recipes and the launch end to end in the `runtime` environment) with the Apptainer and runtime tests required, and the Docker end to end in a step of its own with `NEMAR_REQUIRE_DOCKER`, so it fails instead of skipping (`ci.yml`'s docker job is not a required check). The `runner_stack` test needs a nemar-cli checkout, bun and the tiny-recipe image, and is covered by `ci.yml`'s required `launcher (python 3.12)` leg, not by the gate. |
@@ -61,8 +64,11 @@ Version-only changes skip the expensive CI groups and both image builds.
 
 Release tags are exactly `vX.Y.Z`.
 They are disjoint from the image's tags (`image-nemar-python-v*`), the launcher's (`nemar-launch-v*`) and the runner's (`nemar-runner-vX.Y.Z`): the sync workflow's trigger does not match those, and `tests/release/test_workflows.py` pins that no trigger in the repository matches another artifact's tag.
-Publishing the runtime image stays a separate, deliberate dispatch of `image-nemar-python.yml`; a release here publishes nothing and attaches no files.
-An image tag or a dispatch from `main` builds and signs both image flavors.
+Every source release starts image publication with the image tag.
+The image workflow publishes, signs and verifies both CPU and CUDA images and their SIF artifacts, then attaches `nemar-python-X.Y.Z-cpu-digests.json` and `nemar-python-X.Y.Z-cuda-digests.json` to the release of `image-nemar-python-vX.Y.Z`.
+A manual dispatch from `main` can publish an existing source version if its registry tags are still available, with digest records stored as workflow run artifacts.
+Image 0.1.12 was published by dispatch, so its digest records are available from the run and its source release has no digest assets.
+The digests are recorded in nemar-cli's fixtures and [nemar-cli #3146](https://github.com/nemarOrg/nemar-cli/issues/3146).
 A push to `dev` with image inputs builds and smoke-tests CPU, and adds CUDA when its build inputs change.
 A version-only bump or an unrelated change builds neither.
 Several self-hosted runners on one machine can share the image workflow's runner label and Docker daemon.
@@ -102,7 +108,8 @@ Asking for the version already in place prints `already at <version>` and makes 
 
 - **`auto-tag.yml` failed after the strip commit.** `main` now holds `X.Y.Z` without a suffix.
   Re-run the failed run: it finds the version unsuffixed and untagged, and tags it as it is.
-- **`auto-tag.yml` failed after the tag.** Re-run it: the tag exists, so it makes no second tag, and it creates the release if that is missing.
+- **`auto-tag.yml` failed after the source tag.** Re-run it to create the source release if it is missing and push the image tag if absent.
+  An existing image tag on the release commit is left alone. If it points to a different commit, the job fails and reports both commits.
 - **`auto-tag.yml` says the tag already exists.** A tag is never moved or reused by this workflow.
   Find out how `main` came to carry a `-devN` version below a released one before doing anything else.
 - **`sync-dev.yml` reports a conflict.** A conflict in the version lines of `pyproject.toml` and `uv.lock` alone, which a push to `dev` after the release merge causes, is resolved by the job itself.
@@ -126,6 +133,7 @@ So the protection below is load-bearing, not tidiness: branch protection on `dev
 
 - The secret `AUTO_TAG_PAT`: a token with contents write on this repository, held by the single member of the `release-bot` team.
   That team is the only bypass actor on the three rulesets (`release-dev`, `release-main` and `release-tags` for `v*`), so the token's pushes do not need a person's approval.
+  The token must also be allowed to create `image-nemar-python-v*` tags so that the image workflow starts from the push.
   Its member is a person's account today; moving the token to a dedicated machine account is an owner item.
 - An environment named `release` that **holds the secret** (not the repository), with deployment branches and tags limited to `main`, `dev` and `v*` tags.
   The three bot jobs declare `environment: release`; a repository secret would be readable by any workflow on any branch a writer pushes, and a pushed `v*` tag runs that tag's own copy of `sync-dev.yml`.
@@ -140,4 +148,4 @@ Merging the pull request that introduced this automation does not tag anything, 
 The first release from `dev` is the first one that carries a version of its own (`v0.1.1` when `dev` starts at `0.1.1-dev1`).
 A push to `main` that edits `pyproject.toml` without changing the version, before then (merging an epic that adds a dependency, say), tags the version it finds, `v0.1.0`, as it is and creates its release.
 
-Nothing in this page or the workflows registers an application with Tapis or publishes an image.
+Tapis application registration is a separate operator step ([operator.md](operator.md)).

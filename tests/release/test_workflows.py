@@ -53,6 +53,7 @@ TAG_OWNERS = {
     "nemar-runner-v0.1.0": RUNNER_WORKFLOW,
 }
 RELEASE_STEP = "Create the GitHub release if it does not exist"
+IMAGE_TAG_STEP = "Tag the image release"
 LINT = "lint.yml"
 DRIFT = "nemar-cli-drift.yml"
 # The checks the rulesets `release-dev` and `release-main` require once the owner has added `static` and
@@ -272,6 +273,12 @@ def test_the_image_workflows_tag_trigger_is_unchanged():
     assert on["push"]["branches"] == ["dev"]
     for tag in ("v1.2.3", "nemar-launch-v0.1.0"):
         assert not matches("image-nemar-python-v*", tag)
+
+
+def test_the_image_workflow_attaches_digest_records_only_on_tags_after_signing():
+    release = load(IMAGE_WORKFLOW.name)["jobs"]["release"]
+    assert release["if"] == "startsWith(github.ref, 'refs/tags/')"
+    assert release["needs"] == ["publish", "sign"]
 
 
 # `runs-on` of the image legs: a condition, then the self-hosted label, else the hosted image.
@@ -1788,16 +1795,76 @@ def test_the_release_creates_a_tag_before_the_release_and_attaches_nothing():
     assert "gh release upload" not in text("auto-tag.yml")
 
 
-def test_the_tag_names_this_repository_makes_are_exactly_vX_Y_Z():
+def test_the_bot_pushes_the_source_tag_and_keeps_artifact_tags_in_their_own_steps():
     run = step_named("auto-tag.yml", "tag", "Tag the release commit")["run"]
     assert 'git push origin "refs/tags/v$RELEASE"' in run
-    # no command of the release workflows names another artifact's tag (comments may)
     for name in ("auto-tag.yml", "sync-dev.yml"):
         commands = "\n".join(
-            s.get("run", "") for j in load(name)["jobs"].values() for s in j["steps"]
+            s.get("run", "")
+            for j in load(name)["jobs"].values()
+            for s in j["steps"]
+            if s.get("name") != IMAGE_TAG_STEP
         )
         assert "image-nemar-python-v" not in commands
         assert "nemar-launch-v" not in commands
+    assert "nemar-launch-v" not in step_named("auto-tag.yml", "tag", IMAGE_TAG_STEP)["run"]
+
+
+def test_the_image_tag_step_runs_unconditionally_after_the_source_release_with_the_bot_token():
+    job_steps = steps("auto-tag.yml", "tag")
+    names = [step.get("name") for step in job_steps]
+    assert IMAGE_TAG_STEP in names
+    assert names.index(RELEASE_STEP) < names.index(IMAGE_TAG_STEP)
+    assert "if" not in step_named("auto-tag.yml", "tag", IMAGE_TAG_STEP)
+    assert job_steps[0]["with"]["token"] == "${{ secrets.AUTO_TAG_PAT }}"
+    assert job_steps[0]["with"].get("persist-credentials", True) is True
+
+
+@pytest.fixture
+def image_tag_release(tmp_path) -> tuple[World, str, Path]:
+    world = World(tmp_path)
+    release_commit = world.commit("main", version="0.2.0")
+    world.remote("tag", "-a", "v0.2.0", release_commit, "-m", "Release v0.2.0")
+    world.commit("main", text="main moved after v0.2.0\n")
+    return world, release_commit, world.clone("main")
+
+
+def test_the_bot_pushes_an_annotated_image_tag_on_the_source_tag_commit(image_tag_release):
+    world, release_commit, checkout = image_tag_release
+    tag = "refs/tags/image-nemar-python-v0.2.0"
+    outcome = run_steps(load("auto-tag.yml"), "tag", checkout, {}, world.env())
+    assert outcome.failed is None, outcome.log
+    assert outcome.ran(IMAGE_TAG_STEP)
+    assert world.remote("cat-file", "-t", tag) == "tag"
+    assert world.remote("rev-parse", f"{tag}^{{commit}}") == release_commit
+    assert (
+        world.remote("for-each-ref", "--format=%(contents:subject)", tag) == "Image release v0.2.0"
+    )
+    assert world.gh_calls()[-1].startswith("release create v0.2.0 --verify-tag ")
+
+
+def test_an_existing_image_tag_on_the_release_commit_is_left_alone(image_tag_release):
+    world, release_commit, checkout = image_tag_release
+    tag = "image-nemar-python-v0.2.0"
+    world.remote("tag", "-a", tag, release_commit, "-m", "Existing image release")
+    existing = world.remote("rev-parse", f"refs/tags/{tag}")
+    outcome = run_steps(load("auto-tag.yml"), "tag", checkout, {}, world.env())
+    assert outcome.failed is None, outcome.log
+    assert outcome.ran(IMAGE_TAG_STEP)
+    assert world.remote("rev-parse", f"refs/tags/{tag}") == existing
+    assert not world.git("tag", "--list", tag, cwd=checkout)
+
+
+def test_an_existing_image_tag_on_another_commit_fails_without_moving_it(image_tag_release):
+    world, _, checkout = image_tag_release
+    tag = "image-nemar-python-v0.2.0"
+    other_commit = world.remote("rev-parse", "main")
+    world.remote("tag", tag, other_commit)
+    outcome = run_steps(load("auto-tag.yml"), "tag", checkout, {}, world.env())
+    assert outcome.failed is not None, outcome.log
+    assert outcome.failed.name == IMAGE_TAG_STEP
+    assert f"{tag} points to {other_commit}, but v0.2.0 points to" in outcome.failed.output
+    assert world.remote("rev-parse", f"refs/tags/{tag}") == other_commit
 
 
 def test_the_sync_checks_the_tag_name_again_and_never_creates_dev():
