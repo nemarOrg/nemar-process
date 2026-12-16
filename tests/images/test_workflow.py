@@ -25,6 +25,7 @@ HOSTED = "runner.environment == 'github-hosted'"
 SELF_HOSTED = "runner.environment == 'self-hosted'"
 SHA_PIN = re.compile(r"^\s*(?:-\s+)?uses:\s+([\w./-]+)@([0-9a-f]{40})\s+#\s+v\d")
 PUBLISHING_JOBS = {"publish", "sign", "release"}
+ALL_CI_GROUPS = {"launcher", "recipes", "deploy", "images", "workflows", "recipe_docs"}
 
 
 def workflow(path=IMAGE_WORKFLOW) -> dict:
@@ -381,11 +382,15 @@ def classify_changes(tmp_path):
     git("commit", "-qm", "Base")
     base = git("rev-parse", "HEAD")
 
-    def classify(path=None, *, version_only=False, unknown_base=False):
+    def classify(path=None, *, version_only=False, unknown_base=False, change_checker=False):
         if version_only:
             for name, edit in (("pyproject.toml", edit_pyproject), ("uv.lock", edit_lock)):
                 file = tmp_path / name
                 file.write_text(edit(file.read_text(), Version.parse("9.9.9-dev1")))
+        if change_checker:
+            (tmp_path / "scripts/bump_version.py").write_text(
+                'raise RuntimeError("the head checker ran")\n', encoding="utf-8"
+            )
         if path:
             file = tmp_path / path
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -425,6 +430,13 @@ def test_a_version_only_diff_has_no_image_or_ci_inputs(classify_changes):
     assert classify_changes(version_only=True) == {"image-inputs": set(), "changes": set()}
 
 
+def test_classifiers_run_the_base_version_checker(classify_changes):
+    assert classify_changes(version_only=True, change_checker=True) == {
+        "image-inputs": set(),
+        "changes": {"launcher", "images"},
+    }
+
+
 @pytest.mark.parametrize("path", ["pyproject.toml", "uv.lock"])
 def test_a_non_version_edit_beside_the_version_change_is_an_image_input(classify_changes, path):
     found = classify_changes(path, version_only=True)
@@ -436,13 +448,19 @@ def test_a_non_version_edit_beside_the_version_change_is_an_image_input(classify
     ("path", "flavors", "groups"),
     [
         ("docs/images.md", set(), set()),
+        ("docs/recipes.md", set(), {"recipe_docs"}),
+        ("docs/schemas/qc-summary.v1.json", set(), {"recipe_docs"}),
         ("AGENTS.md", set(), set()),
         (".context/notes", set(), set()),
-        ("images/nemar-python/Dockerfile", {"cpu"}, {"images"}),
-        ("images/nemar-python/Dockerfile.cuda", {"cpu", "cuda"}, {"images"}),
-        ("images/nemar-python/Dockerfile.cuda.dockerignore", {"cpu", "cuda"}, {"images"}),
+        (".pre-commit-config.yaml", set(), {"launcher"}),
+        ("images/nemar-python/Dockerfile", {"cpu"}, {"images", "recipes"}),
+        ("images/nemar-python/Dockerfile.cuda", {"cpu", "cuda"}, {"images", "recipes"}),
+        ("images/nemar-python/Dockerfile.cuda.dockerignore", {"cpu"}, {"images", "recipes"}),
+        ("images/nemar-python/notes.md", set(), set()),
         ("images/nemar-python/smoke.py", {"cpu", "cuda"}, {"images"}),
         ("recipes/nemar_process/recipes.py", {"cpu", "cuda"}, {"recipes", "images"}),
+        ("recipes/nemar_process/common/contract/README.md", {"cpu", "cuda"}, {"recipes", "images"}),
+        ("tests/fixtures/smoke/subdir/README.md", {"cpu", "cuda"}, {"recipes", "images"}),
         ("launcher/nemar_launch/spec.py", {"cpu"}, {"launcher", "recipes", "deploy"}),
         ("runner/nemar_runner/cli.py", set(), {"launcher"}),
         ("scripts/build_launcher_zip.py", {"cpu"}, {"launcher", "recipes", "deploy"}),
@@ -450,13 +468,19 @@ def test_a_non_version_edit_beside_the_version_change_is_an_image_input(classify
         ("tests/fixtures/eeg/sample.dat", {"cpu"}, {"recipes"}),
         ("tests/recipes/test_recipe.py", set(), {"recipes"}),
         ("scripts/make_floor_golden.py", set(), {"recipes"}),
+        ("scripts/measure_ica_time.py", set(), {"recipes"}),
+        ("scripts/validate_signaljourney.py", set(), {"recipes"}),
         ("tests/contract/bzx-pack-fixtures/minimal.json", set(), {"launcher", "recipes"}),
         ("tests/fixtures/sj/simple_pipeline.json", set(), {"images"}),
         ("tests/images/test_workflow.py", set(), {"images"}),
-        ("scripts/check_image_build.py", {"cpu"}, {"images"}),
+        ("scripts/check_image_build.py", {"cpu", "cuda"}, {"images"}),
+        ("scripts/check_smoke_pins.py", {"cpu", "cuda"}, {"images"}),
+        ("deploy/runner/nemar-runner.service", set(), {"launcher", "deploy"}),
         ("deploy/tapis/example.env", set(), {"deploy"}),
         ("tests/fixtures/deploy/standin-values.env", set(), {"deploy"}),
-        (".github/workflows/ci.yml", set(), {"workflows"}),
+        (".github/workflows/ci.yml", set(), ALL_CI_GROUPS),
+        (".github/workflows/lint.yml", set(), ALL_CI_GROUPS),
+        (".github/workflows/image-nemar-python.yml", {"cpu", "cuda"}, ALL_CI_GROUPS),
     ],
 )
 def test_changed_files_route_to_the_groups_that_read_them(classify_changes, path, flavors, groups):
@@ -466,7 +490,7 @@ def test_changed_files_route_to_the_groups_that_read_them(classify_changes, path
 def test_an_unknown_push_base_runs_all_groups_and_both_flavors(classify_changes):
     assert classify_changes(unknown_base=True) == {
         "image-inputs": {"cpu", "cuda"},
-        "changes": {"launcher", "recipes", "deploy", "images", "workflows"},
+        "changes": ALL_CI_GROUPS,
     }
 
 
@@ -1475,9 +1499,7 @@ def test_the_self_hosted_legs_remove_what_they_made_last_and_whatever_happened(j
     step = cleanup(job)
     assert step["if"] == "always() && " + SELF_HOSTED
     run = step["run"]
-    assert (
-        "docker builder prune --builder default -f --filter until=24h --max-used-space 40GB" in run
-    )
+    assert "docker builder prune --builder default -f --max-used-space 40GB || status=1" in run
     # the production runners' images are on the same daemon: nothing wider than this job's own
     for other in workflow()["jobs"].values():
         assert "system prune" not in step_commands(other)

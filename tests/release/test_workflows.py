@@ -929,23 +929,19 @@ def test_contents_write_is_held_by_the_three_bot_jobs_and_no_other_job():
     assert holders == BOT_JOBS
 
 
-def test_only_dev_bot_jobs_can_also_read_pull_requests():
+def test_bot_jobs_grant_only_contents_write():
     for name, job in BOT_JOBS:
-        expected = {"contents": "write"}
-        if name in {"auto-bump-dev.yml", "sync-dev.yml"}:
-            expected["pull-requests"] = "read"
-        assert load(name)["jobs"][job]["permissions"] == expected, name
+        assert load(name)["jobs"][job]["permissions"] == {"contents": "write"}, name
 
 
-def test_no_release_workflow_grants_a_permission_beyond_contents_and_pr_discovery():
+def test_no_release_workflow_grants_a_permission_beyond_contents():
     for name in NEW:
         document = load(name)
         grants = [document.get("permissions", {})]
         grants += [job.get("permissions", {}) for job in document["jobs"].values()]
         for grant in grants:
             assert isinstance(grant, dict), (name, grant)  # never write-all or read-all
-            assert set(grant) <= {"contents", "pull-requests"}, (name, grant)
-            assert grant.get("pull-requests") in (None, "read"), (name, grant)
+            assert set(grant) <= {"contents"}, (name, grant)
             assert set(grant.values()) <= {"read", "write"}, (name, grant)
 
 
@@ -978,24 +974,11 @@ def test_every_bot_checkout_pushes_with_the_bot_token():
         assert checkout["with"]["token"] == "${{ secrets.AUTO_TAG_PAT }}", name
 
 
-def test_gh_creates_the_release_with_the_bot_token_and_reads_prs_with_the_job_token():
+def test_release_uses_the_bot_token_and_bot_jobs_never_list_pull_requests():
     release = step_named("auto-tag.yml", "tag", RELEASE_STEP)
     assert release["env"]["GH_TOKEN"] == "${{ secrets.AUTO_TAG_PAT }}"
-    queries = []
-    for name in NEW:
-        if name == "auto-tag.yml":
-            continue
-        for job in load(name)["jobs"].values():
-            for step in job["steps"]:
-                if re.search(r"\bgh\s", step.get("run", "")):
-                    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
-                    assert (
-                        "gh pr list --base main --head dev --state open --json isCrossRepository "
-                        "--jq 'any(.[]; .isCrossRepository | not)'"
-                    ) in step["run"]
-                    queries.append(name)
-    assert set(queries) == {"auto-bump-dev.yml", "sync-dev.yml"}
-    assert len(queries) == 2
+    for name, job in BOT_JOBS:
+        assert not any(re.search(r"\bgh\s+pr\s+list\b", s.get("run", "")) for s in steps(name, job))
 
 
 def test_the_validator_and_the_gate_run_untrusted_code_without_credentials():
@@ -1447,11 +1430,12 @@ def test_the_runner_stack_end_to_end_runs_in_the_launcher_leg_on_3_12_and_cannot
 def test_required_jobs_stay_present_and_ci_gates_their_expensive_steps():
     ci = load("ci.yml")
     assert not contains_key(ci, "continue-on-error")
-    # The unconditional status function lets a failed/skipped shard reach the required guard.
-    # Only optional jobs may conditionally skip the entire job.
+    # Explicit status functions let dependency failures reach the required checks.
     assert {name: job["if"] for name, job in ci["jobs"].items() if "if" in job} == {
+        "launcher": ALWAYS,
         "docker": LAUNCHER_CHANGED,
         "podman": LAUNCHER_CHANGED,
+        "static": ALWAYS,
         "recipe-shards": RECIPES_CHANGED,
         "recipes-e2e": RECIPES_CHANGED,
         "recipes": "${{ always() }}",
@@ -1471,13 +1455,32 @@ def test_required_jobs_stay_present_and_ci_gates_their_expensive_steps():
         "Gates": " && matrix.python == '3.12'",
         **dict.fromkeys(names_of_fold(), " && matrix.python == '3.12'"),
     }
-    for step in ci["jobs"]["launcher"]["steps"]:
+    for step in ci["jobs"]["launcher"]["steps"][1:]:
         suffix = launcher_suffixes.get(step.get("name", ""), "")
         assert step["if"] == "${{ " + LAUNCHER_CHANGED + suffix + " }}"
     recipes = ci["jobs"]["recipes"]["steps"]
     assert "if" not in recipes[0]
     for step in recipes[1:]:
         assert step["if"] == "${{ " + RECIPES_CHANGED + " }}"
+
+
+@pytest.mark.parametrize("job", ["launcher", "static", "recipes"])
+def test_required_checks_fail_when_change_classification_fails(job, tmp_path):
+    ci = load("ci.yml")
+    definition = ci["jobs"][job]
+    assert definition["if"] == ("${{ always() }}" if job == "recipes" else ALWAYS)
+    guard = definition["steps"][0]
+    assert "if" not in guard
+    assert "continue-on-error" not in guard
+    for result, code in (("failure", 1), ("skipped", 1), ("success", 0)):
+        command = render(guard["run"], {"needs.changes.result": result})
+        outcome = subprocess.run(
+            ["bash", "-e", "-c", command],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"]},
+            check=False,
+        )
+        assert outcome.returncode == code
 
 
 def test_recipes_checks_both_results_before_combining_coverage():
@@ -1580,7 +1583,8 @@ DEPLOY_GROUP_COMMANDS = (
 
 
 def test_static_runs_every_command_of_the_images_and_deploy_jobs_it_replaced():
-    lines = run_lines(load("ci.yml")["jobs"]["static"])
+    job = load("ci.yml")["jobs"]["static"]
+    lines = run_lines({"steps": job["steps"][4:]})
     assert lines == [*IMAGES_GROUP_COMMANDS, WORKFLOW_GROUP_COMMAND, *DEPLOY_GROUP_COMMANDS]
     # both groups sync the lock, so a group that lost its sync would fail here and not in a run
     assert lines.count("uv sync --frozen") == 2
@@ -1590,10 +1594,11 @@ def test_static_is_one_job_named_static_that_nothing_can_skip_or_soften():
     job = load("ci.yml")["jobs"]["static"]
     assert set(job) == {
         "needs",
+        "if",
         "runs-on",
         "env",
         "steps",
-    }  # no `name`, `if`, `continue-on-error`, `timeout-minutes`
+    }  # no `name`, `continue-on-error`, `timeout-minutes`
     assert job["needs"] == "changes"
     assert job["runs-on"] == "ubuntu-24.04"
     env = job["env"]
@@ -1611,16 +1616,34 @@ def test_static_is_one_job_named_static_that_nothing_can_skip_or_soften():
         assert "||" not in step.get("run", ""), step.get("name")  # a `|| true` would hide a failure
 
 
+def test_static_always_checks_hygiene_and_documentation():
+    _, checkout, setup, docs, *_ = steps("ci.yml", "static")
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert setup["uses"].startswith("astral-sh/setup-uv@")
+    assert all("if" not in step for step in (checkout, setup, docs))
+    assert docs["env"]["RECIPE_DOCS_CHANGED"] == "${{ needs.changes.outputs.recipe_docs }}"
+    run = docs["run"]
+    for path in (
+        "tests/test_hygiene.py",
+        "tests/deploy/test_tapis_docs.py",
+        "tests/images/test_workflow.py::test_the_documented_signing_identity_is_the_workflows",
+        "tests/images/test_workflow.py::test_the_size_gate_is_the_constant_the_docs_name",
+        "tests/images/test_workflow.py::test_the_docs_say_both_flavors_publish_a_signed_sif_and_no_host_builds_one",
+        "tests/images/test_workflow.py::test_the_docs_say_where_the_image_jobs_run",
+    ):
+        assert path in run.split('if [ "$RECIPE_DOCS_CHANGED" = true ]; then')[0].split()
+    assert 'if [ "$RECIPE_DOCS_CHANGED" = true ]; then' in run
+    assert "--group runtime --extra cpu pytest tests/recipes/test_decisions_size.py" in run
+    assert "tests/recipes/test_dataquality.py::test_no_product_holds_the_retired_qc_summary" in run
+
+
 def test_static_names_every_check_by_the_group_it_came_from_and_runs_the_deploy_group_after_a_failure():
     steps = load("ci.yml")["jobs"]["static"]["steps"]
     names = [s.get("name") for s in steps]
     assert names.count(DEPLOY_GROUP_START) == 1
     start = names.index(DEPLOY_GROUP_START)
-    # The shared setup runs for either group. Only the image steps also run for workflow edits alone.
-    for step in steps[:start]:
+    for step in steps[4:start]:
         condition = IMAGES_OR_WORKFLOWS_CHANGED
-        if "uses" in step:
-            condition += " || " + DEPLOY_CHANGED
         if step.get("run", "").strip() == WORKFLOW_GROUP_COMMAND:
             condition = "${{ !cancelled() && needs.changes.outputs.workflows == 'true' }}"
         assert step["if"] == condition, step.get("name") or step.get("uses")
@@ -1628,7 +1651,7 @@ def test_static_names_every_check_by_the_group_it_came_from_and_runs_the_deploy_
     for step in steps[start:]:
         assert step["if"] == "${{ !cancelled() && " + DEPLOY_CHANGED + " }}", step["name"]
     # every step that checks something says which former job it came from
-    checks = [s for s in steps if "pytest" in s.get("run", "") or "--check" in s.get("run", "")]
+    checks = [s for s in steps[4:] if "pytest" in s.get("run", "") or "--check" in s.get("run", "")]
     assert len(checks) == 4
     for step in checks:
         assert step["name"].startswith(("images: ", "workflows: ", "deploy: ")), step["name"]
@@ -1729,9 +1752,12 @@ def test_the_release_job_has_no_guard_but_the_author_so_a_strip_still_happens_fo
     assert condition == GUARD
 
 
-def test_the_release_tag_workflow_never_puts_a_skip_marker_in_a_command():
-    for step in steps("auto-tag.yml", "tag"):
-        assert SKIP_MARKERS.search(step.get("run", "")) is None, step.get("name")
+def test_no_workflow_pushes_commits_with_ci_skip_markers_to_dev_or_main():
+    for name in EVERY:
+        for job in load(name)["jobs"].values():
+            commands = "\n".join(run_lines(job))
+            if re.search(r"\bgit push\b.*(?:refs/heads/)?(?:dev|main)\b", commands):
+                assert SKIP_MARKERS.search(commands) is None, name
 
 
 def test_the_bot_jobs_commit_as_the_bot_and_never_force_a_push():
@@ -1958,7 +1984,5 @@ def test_the_dev_bump_checks_out_the_pushed_commit_and_pushes_it_to_dev():
 
 def test_the_sync_merge_goes_through_the_version_only_resolver():
     run = step_named("sync-dev.yml", "sync", "Merge main into dev")["run"]
-    assert (
-        'python3 scripts/sync_dev_merge.py "chore: sync dev with main after ${TAG}${marker}"' in run
-    )
+    assert 'python3 scripts/sync_dev_merge.py "chore: sync dev with main after $TAG"' in run
     assert "git merge" not in run

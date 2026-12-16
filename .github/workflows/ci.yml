@@ -47,6 +47,7 @@ jobs:
       deploy: ${{ steps.paths.outputs.deploy }}
       images: ${{ steps.paths.outputs.images }}
       workflows: ${{ steps.paths.outputs.workflows }}
+      recipe_docs: ${{ steps.paths.outputs.recipe_docs }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -61,30 +62,35 @@ jobs:
           python3 -B - <<'PY'
           import os
           import subprocess
+          import sys
           from fnmatch import fnmatch
-
-          from scripts.bump_version import Refusal, Version, edit_lock, edit_pyproject
+          from types import ModuleType
 
           # On a pull request HEAD is the test merge; compare it with the base it was merged into.
           base, head = os.environ["BASE"], os.environ["GITHUB_SHA"]
           known = subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], capture_output=True).returncode == 0
 
-          def version_only(path, edit):
+          def version_only(path, edit, checker):
               try:
                   old, new = (subprocess.check_output(["git", "show", rev + ":" + path], stderr=subprocess.DEVNULL).decode()
                               for rev in (base, head))
-                  version = Version.parse("0.0.0")
+                  version = checker.Version.parse("0.0.0")
                   return edit(old, version) == edit(new, version)
-              except (Refusal, subprocess.CalledProcessError):
+              except (checker.Refusal, subprocess.CalledProcessError):
                   return False
 
           paths = set()
           if known:
               changed = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, head, "--"])
               paths = set(os.fsdecode(changed).split("\0")) - {""}
-          for path, edit in (("pyproject.toml", edit_pyproject), ("uv.lock", edit_lock)):
-              if path in paths and not subprocess.check_output(["git", "diff", "--summary", base, head, "--", path]) and version_only(path, edit):
-                  paths.remove(path)
+          if paths & {"pyproject.toml", "uv.lock"}:
+              # Use the same trusted revision that provides the old version lines.
+              checker = sys.modules["bump_version"] = ModuleType("bump_version")
+              source = subprocess.check_output(["git", "show", base + ":scripts/bump_version.py"])
+              exec(compile(source, "scripts/bump_version.py", "exec"), vars(checker))
+              for path, edit in (("pyproject.toml", checker.edit_pyproject), ("uv.lock", checker.edit_lock)):
+                  if path in paths and not subprocess.check_output(["git", "diff", "--summary", base, head, "--", path]) and version_only(path, edit, checker):
+                      paths.remove(path)
 
           runtime = ("pyproject.toml", "uv.lock", ".python-version")
           shared = (*runtime, "tests/standin/*", "tests/fixtures/dataset/*", "scripts/build_launcher_zip.py")
@@ -93,14 +99,16 @@ jobs:
           groups = {
               "launcher": (*shared, *launch, *observer, "tests/e2e/*", "tests/release/*",
                            "tests/images/tiny-recipe/*", "scripts/gen_wire_cases.ts", "scripts/build_runner_bundle.py",
-                           "scripts/bump_version.py", "scripts/sync_dev_merge.py"),
+                           "scripts/bump_version.py", "scripts/sync_dev_merge.py", "deploy/runner/*",
+                           ".pre-commit-config.yaml"),
               "recipes": (*shared, "launcher/*", "recipes/*", "tests/recipes/*", "tests/e2e/*",
                           "tests/fixtures/eeg/*", "tests/fixtures/headers/*", "tests/fixtures/ica-views/*",
                           "tests/fixtures/floor-b5-released/*", "tests/fixtures/jcs/*", "tests/fixtures/smoke/*",
                           "tests/fixtures/derivatives-vectors.json", "tests/plugin_fixtures/*",
                           "tests/contract/*vectors.json", "tests/contract/bzx-pack-fixtures/*",
                           "tests/contract/neuroschema-views/*", "scripts/make_eeg_fixture_manifest.py",
-                          "scripts/make_floor_golden.py"),
+                          "scripts/make_floor_golden.py", "scripts/measure_ica_time.py", "scripts/validate_signaljourney.py",
+                          "images/nemar-python/Dockerfile*"),
               "deploy": (*shared, *observer, "launcher/*", "deploy/*", "tests/deploy/*", "tests/fixtures/deploy/*",
                          "tests/contract/*-tapis-pin.json", "tests/contract/*-observation-pin.json",
                          "scripts/derive_tapis_schemas.py", "scripts/register.py", "scripts/tapis_policy.py"),
@@ -110,18 +118,23 @@ jobs:
                          "scripts/make_image_digests.py"),
               "workflows": (".github/*",),
           }
-          paths = {path for path in paths if not path.endswith(".md") and not path.startswith(("docs/", ".context/"))}
+          workflow_changed = any(path.startswith(".github/workflows/") for path in paths)
+          recipe_docs = bool(paths & {"docs/recipes.md", "docs/schemas/qc-summary.v1.json"})
+          paths = {path for path in paths if path.startswith(("recipes/nemar_process/", "tests/fixtures/smoke/"))
+                   or (not path.endswith(".md") and not path.startswith(("docs/", ".context/")))}
           # Root-level Python helpers and conftest are shared; fnmatch's "*" also matches slashes.
           shared_tests = any(path.count("/") == 1 and fnmatch(path, "tests/*.py") for path in paths)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               for group, inputs in groups.items():
-                  changed = (not known or (shared_tests and group != "workflows")
+                  changed = (not known or workflow_changed or (shared_tests and group != "workflows")
                              or any(fnmatch(path, pattern) for path in paths for pattern in inputs))
                   print(f"{group}={str(changed).lower()}", file=output)
+              print(f"recipe_docs={str(not known or workflow_changed or recipe_docs).lower()}", file=output)
           PY
 
   launcher:
     needs: changes
+    if: ${{ !cancelled() }}
     name: launcher (python ${{ matrix.python }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -154,6 +167,9 @@ jobs:
       NEMAR_REQUIRE_RUNNER_FACTS_DRIFT: "1"
       NEMAR_CLI_RUNNER_FACTS_DIR: ${{ github.workspace }}/.nemar-cli-runner-facts
     steps:
+      - name: Change classification passed
+        run: test "${{ needs.changes.result }}" = success
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.outputs.launcher == 'true' }}
 
@@ -398,6 +414,7 @@ jobs:
 
   static:
     needs: changes
+    if: ${{ !cancelled() }}
     # The former `images` and `deploy` jobs as one required check, in this order: the images group (the
     # runtime image's declaration, lock, signalJourney schema digest, smoke fixture, Dockerfile and
     # workflows, which image-nemar-python.yml builds and smoke-tests), then the deploy group (the Tapis
@@ -406,8 +423,7 @@ jobs:
     # The workflow tests also run here when workflows change. Each group's checks have a step name
     # with its prefix. The deploy group also checks `!cancelled()`, so an
     # images failure does not hide a deploy failure; the condition only decides that a step runs, and a
-    # failed step fails the job, so nothing here can make the job pass. There is no job-level `if`, no
-    # `continue-on-error` and no `timeout-minutes`, as in the two jobs this one replaces.
+    # failed step fails the job. The job runs after a classifier failure so its first step reports it.
     runs-on: ubuntu-24.04
     env:
       # In CI the workflow linter may not be skipped unnoticed (the images group).
@@ -419,8 +435,38 @@ jobs:
       NEMAR_REQUIRE_OBSERVATION_DRIFT: "1"
       NEMAR_CLI_OBSERVATION_DIR: ${{ github.workspace }}/.nemar-cli-observation
     steps:
+      - name: Change classification passed
+        run: test "${{ needs.changes.result }}" = success
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true' || needs.changes.outputs.deploy == 'true'
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Check repository hygiene and documentation
+        env:
+          RECIPE_DOCS_CHANGED: ${{ needs.changes.outputs.recipe_docs }}
+        run: |
+          uv run --frozen pytest tests/test_hygiene.py tests/deploy/test_tapis_docs.py \
+            tests/images/test_dependencies.py::test_every_runtime_sync_names_a_flavor \
+            tests/images/test_dockerfile.py::test_the_libgomp1_pin_is_described_as_the_live_archives_version_not_a_snapshots \
+            tests/images/test_image_build_check.py::test_the_docs_name_the_check_and_say_what_it_catches_and_what_it_does_not \
+            tests/images/test_workflow.py::test_the_documented_signing_identity_is_the_workflows \
+            tests/images/test_workflow.py::test_the_size_gate_is_the_constant_the_docs_name \
+            tests/images/test_workflow.py::test_the_docs_say_both_flavors_publish_a_signed_sif_and_no_host_builds_one \
+            tests/images/test_workflow.py::test_the_docs_say_where_the_image_jobs_run \
+            tests/launcher/test_image_missing.py::test_every_reason_word_is_documented \
+            tests/launcher/test_upload.py::test_the_launcher_states_at_least_the_version_the_docs_name_as_the_checksum_floor \
+            tests/runner/test_runner_flow.py::test_the_boot_line_is_the_one_docs_launcher_gives_for_a_runner \
+            tests/runner/test_service.py::test_the_runner_page_shows_the_identity_the_priority_lines_and_the_tag_family \
+            tests/runner/test_verify_image.py::test_the_documentation_lists_every_reason
+          # The measured recipe examples need the runtime. Recipe edits already run them in the shards.
+          if [ "$RECIPE_DOCS_CHANGED" = true ]; then
+            NEMAR_REQUIRE_RUNTIME=1 uv run --frozen --group runtime --extra cpu pytest tests/recipes/test_decisions_size.py \
+              tests/recipes/test_dataquality.py::test_no_product_holds_the_retired_qc_summary \
+              tests/recipes/test_golden_decisions.py::test_the_hash_at_1_0_0_is_written_once_in_the_rule_and_in_the_script
+          fi
 
       - name: Install actionlint
         if: needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true'
@@ -432,11 +478,6 @@ jobs:
           tar -xzf actionlint.tar.gz actionlint
           sudo install -m 0755 actionlint /usr/local/bin/actionlint
           actionlint --version
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        if: needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true' || needs.changes.outputs.deploy == 'true'
-        with:
-          version: ${{ env.UV_VERSION }}
 
       - name: "images: the lock and the pins of the image workflow"
         if: needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true'

@@ -36,7 +36,6 @@ jobs:
     environment: release
     permissions:
       contents: write
-      pull-requests: read
     # Declared on the job, not the workflow: a run skipped by the `if:` above must not take the slot
     # and replace a waiting run that has a bump to make. Runs wait for each other, none is canceled.
     concurrency:
@@ -52,8 +51,6 @@ jobs:
           token: ${{ secrets.AUTO_TAG_PAT }}
 
       - name: Bump dev to the next -devN
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git config user.name "nemar-bot"
@@ -70,12 +67,7 @@ jobs:
             echo "::notice::v$base is already released; dev is waiting for the sync after it. Not bumping."
             exit 0
           fi
-          # A skip marker would leave the required checks on an open release PR pending.
-          release_pr=$(gh pr list --base main --head dev --state open --json isCrossRepository --jq 'any(.[]; .isCrossRepository | not)')
           python3 scripts/bump_version.py "dev$((BASH_REMATCH[1] + 1))"
-          if [ "$release_pr" != true ]; then
-            git commit --amend --no-edit -m "$(git log -1 --format=%s) [skip ci]"
-          fi
           if git push origin HEAD:refs/heads/dev; then
             echo "pushed $(git log -1 --format=%s)"
           else

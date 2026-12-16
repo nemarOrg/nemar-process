@@ -198,7 +198,8 @@ On the self-hosted runner:
   The steps with no GPU visible run there too.
 - The last step of `test` and of `sign` removes the image and files from that leg.
   The test cleanup also removes files `nemar-ica` wrote as the image's user by running the image as root on that directory only.
-  Cache cleanup uses `docker builder prune --builder default -f --filter until=24h --max-used-space 40GB` to preserve active and recent build cache entries used by concurrent jobs.
+  Cache cleanup uses `docker builder prune --builder default -f --max-used-space 40GB`.
+  BuildKit skips cache records that concurrent builds are using.
   It never runs `docker system prune -a`: the production runners' images are on the same daemon.
 
 `tests/images/test_workflow.py` pins the `runs-on` expression, the absence of a job-level concurrency group, the conditions of these steps and the cleanup, and runs the "Install Apptainer" step's shell with stand-ins for both kinds of runner.

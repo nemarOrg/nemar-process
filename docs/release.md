@@ -45,17 +45,17 @@ uv run --frozen --group runtime --extra cpu pytest tests/recipes --cov=recipes -
 Sharding assigns tests missing from the file the mean recorded duration and ignores node IDs for removed tests.
 The workflow deliberately has no refresh job.
 
-For docs-only changes, `ci.yml` reports its required checks without running their expensive steps.
+For docs-only changes, `ci.yml` reports its required checks and `static` runs hygiene and documentation tests.
+Changes to the recipe documentation inputs also run the measured documentation checks with the recipe runtime.
 `lint` still runs, and pull requests into `main` still run the separate release gate.
-Workflow edits run the CI routing and release bot tests in `static`.
-The `recipes` job deliberately uses an unconditional job guard so a failed shard reaches the required check.
+Workflow edits enable every CI group, including the CI routing and release bot tests in `static`.
+A failed classifier fails the required `launcher`, `static` and `recipes` checks.
+A failed shard also fails the required `recipes` check.
 
-The bot checks for an open pull request from `dev` into `main` before making its dev bump or sync commits.
-When there is no open release PR, those commit messages carry `[skip ci]` to suppress the push-triggered CI.
-With an open release PR, the bot omits the marker so the PR's required checks can report.
-
-The strip commit stays unmarked so its tag push starts `sync-dev.yml`.
-The job-level author check is what stops the bot's push from starting `auto-tag.yml` again.
+The bot's bump, sync and strip commits carry no `[skip ci]` marker.
+A release PR opened on a bot commit still gets its required checks, and the strip commit's tag push starts `sync-dev.yml`.
+The author checks stop the bump and tag jobs from repeating on the bot's pushes.
+Version-only changes skip the expensive CI groups and both image builds.
 
 ## Tags
 

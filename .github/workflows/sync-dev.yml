@@ -31,7 +31,6 @@ jobs:
     environment: release
     permissions:
       contents: write
-      pull-requests: read
     # Its own group, never shared with auto-bump-dev.yml: a waiting run is replaced by a newer one,
     # and a sync must not be replaced by a bump.
     concurrency:
@@ -74,10 +73,8 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
       - name: Merge main into dev
-        id: merge
         if: steps.guard.outputs.skip == 'false'
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -85,25 +82,15 @@ jobs:
           git config user.email "nemar-bot@users.noreply.github.com"
           git fetch origin dev main
           git checkout -B dev origin/dev
-          # A skip marker would leave the required checks on an open release PR pending.
-          release_pr=$(gh pr list --base main --head dev --state open --json isCrossRepository --jq 'any(.[]; .isCrossRepository | not)')
-          marker=
-          if [ "$release_pr" != true ]; then marker=' [skip ci]'; fi
-          echo "marker=$marker" >> "$GITHUB_OUTPUT"
-          python3 scripts/sync_dev_merge.py "chore: sync dev with main after ${TAG}${marker}"
+          python3 scripts/sync_dev_merge.py "chore: sync dev with main after $TAG"
 
       - name: Move dev to the patch after the release at -dev1
         if: steps.guard.outputs.skip == 'false'
         env:
-          MARKER: ${{ steps.merge.outputs.marker }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          before=$(git rev-parse HEAD)
           python3 scripts/bump_version.py "after:${TAG#v}"
-          if [ "$before" != "$(git rev-parse HEAD)" ] && [ -n "$MARKER" ]; then
-            git commit --amend --no-edit -m "$(git log -1 --format=%s)$MARKER"
-          fi
 
       - name: Push dev
         if: steps.guard.outputs.skip == 'false'

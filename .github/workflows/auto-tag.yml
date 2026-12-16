@@ -10,8 +10,9 @@ name: Auto Tag and Release
 # image-nemar-python.yml, and its tags (`image-nemar-python-v*`) are not these. The launcher's
 # release tags (`nemar-launch-v*`) are not these either. docs/release.md.
 #
-# Leave the strip commit unmarked: a [skip ci] marker would also suppress the tag-push workflows,
-# including sync-dev.yml. The job's `if:` is what stops the bot's push from starting this workflow
+# The strip commit is pushed WITHOUT a message marker that asks GitHub to skip workflows: GitHub
+# applies such a marker to every event of the commit, so it would also swallow the tag push that
+# starts sync-dev.yml. The job's `if:` is what stops the bot's push from starting this workflow
 # again: it is skipped when the head commit is the bot's. The job `bot-head` below is the one thing
 # that does run for a bot's head commit, and only to fail loudly when that commit is a dev bump that
 # reached main (a release pull request merged by rebase), which would otherwise release nothing and

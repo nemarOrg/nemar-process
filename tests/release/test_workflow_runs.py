@@ -178,7 +178,7 @@ def dev(world) -> World:
     return world
 
 
-def bump_dev(world: World, sha: str | None = None, *, open_release_pr=False):
+def bump_dev(world: World, sha: str | None = None):
     """The dev workflow for a push: the checkout is the pushed commit, not dev's tip."""
     sha = sha or world.remote("rev-parse", "dev")
     return run_steps(
@@ -186,20 +186,17 @@ def bump_dev(world: World, sha: str | None = None, *, open_release_pr=False):
         "bump",
         world.clone(detach=sha),
         PUSH_BY_A_PERSON,
-        world.env(GH_OPEN_RELEASE_PR=str(open_release_pr).lower()),
+        world.env(),
     )
 
 
-@pytest.mark.parametrize("open_release_pr", [False, True])
-def test_dev_bot_bump_marks_only_commits_outside_an_open_release_pr(dev, open_release_pr):
-    outcome = bump_dev(dev, open_release_pr=open_release_pr)
+def test_dev_bot_bump_pushes_an_unmarked_commit(dev):
+    outcome = bump_dev(dev)
     assert outcome.failed is None, outcome.log
     assert dev.version("dev") == "0.2.0-dev4"
-    marker = "" if open_release_pr else " [skip ci]"
-    assert (
-        dev.remote("log", "-1", "--format=%s", "dev")
-        == f"chore: bump version to 0.2.0-dev4{marker}"
-    )
+    assert dev.remote("log", "-1", "--format=%s", "dev") == "chore: bump version to 0.2.0-dev4"
+    assert not SKIP_MARKERS.search(dev.remote("log", "-1", "--format=%B", "dev"))
+    assert dev.gh_calls() == []
     assert dev.remote("log", "-1", "--format=%ae", "dev") == BOT_EMAIL
     assert dev.remote("rev-list", "--count", "dev..main") == "0"  # nothing was lost from main
     assert dev.version("main") == "0.1.0"  # main is not touched
@@ -492,7 +489,7 @@ def released(world) -> World:
     return world
 
 
-def sync(world: World, tag: str = "v0.2.0", sha: str | None = None, *, open_release_pr=False):
+def sync(world: World, tag: str = "v0.2.0", sha: str | None = None):
     sha = sha or world.remote("rev-parse", f"{tag}^{{commit}}")
     context = {"github.ref_name": tag, "secrets.AUTO_TAG_PAT": "not-a-token"}
     work = world.clone(detach=sha)
@@ -501,7 +498,7 @@ def sync(world: World, tag: str = "v0.2.0", sha: str | None = None, *, open_rele
         "sync",
         work,
         context,
-        world.env(GITHUB_SHA=sha, GH_OPEN_RELEASE_PR=str(open_release_pr).lower()),
+        world.env(GITHUB_SHA=sha),
     )
 
 
@@ -510,21 +507,19 @@ def dev_graph(world: World) -> tuple[str, str]:
     return world.version("dev"), merges[0] if merges else ""
 
 
-@pytest.mark.parametrize("open_release_pr", [False, True])
-def test_sync_bot_commits_mark_only_commits_outside_an_open_release_pr(released, open_release_pr):
-    outcome = sync(released, open_release_pr=open_release_pr)
+def test_sync_bot_pushes_two_unmarked_commits(released):
+    prior_calls = released.gh_calls()
+    outcome = sync(released)
     assert outcome.failed is None, outcome.log
     version, merge = dev_graph(released)
     assert version == "0.2.1-dev1"
-    marker = "" if open_release_pr else " [skip ci]"
-    assert merge == f"chore: sync dev with main after v0.2.0{marker}"
-    assert (
-        released.remote("log", "-1", "--format=%s", "dev")
-        == f"chore: bump version to 0.2.1-dev1{marker}"
-    )
+    assert merge == "chore: sync dev with main after v0.2.0"
+    assert released.remote("log", "-1", "--format=%s", "dev") == "chore: bump version to 0.2.1-dev1"
     assert released.remote("merge-base", "--is-ancestor", "main", "dev") == ""  # main is in dev
     for rev in ("dev", "dev~1"):
         assert released.remote("log", "-1", "--format=%ae", rev) == BOT_EMAIL
+        assert not SKIP_MARKERS.search(released.remote("log", "-1", "--format=%B", rev))
+    assert released.gh_calls() == prior_calls
     assert released.version("main") == "0.2.0"  # main is not touched
 
 

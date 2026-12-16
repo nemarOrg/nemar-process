@@ -160,7 +160,7 @@ def shim_bin(directory: Path) -> Path:
         'case "$1 $2" in\n'
         '  "release view") grep -qx "$3" "$GH_LOG.releases" 2> /dev/null ;;\n'
         '  "release create") echo "$3" >> "$GH_LOG.releases" ;;\n'
-        '  "pr list") printf "%s\\n" "${GH_OPEN_RELEASE_PR:-false}" ;;\n'
+        "  *) exit 2 ;;\n"
         "esac\n",
         encoding="utf-8",
     )
