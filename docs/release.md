@@ -32,7 +32,7 @@ Bumping the launcher's version from here would change the zip and break its reco
 | Any pull request (opened, updated, reopened, edited or retargeted) | `bump-validator.yml` | A release pull request (`dev` of this repository into `main`) must carry `X.Y.Z-devN` with `X.Y.Z` above the newest `vX.Y.Z` tag. Every other pull request must leave both version lines as they were where the branch left its base. |
 | A tag `nemar-runner-vX.Y.Z` is pushed | `runner-release.yml` | Three jobs. `build` refuses a commit that is not reachable from `main` and a tag whose `X.Y.Z` is not `nemar_runner.__version__` at that commit, checks that two builds are byte-identical, builds `nemar-runner-X.Y.Z.tar.gz`. `sign` (the only job with `id-token: write`, running no script of the repository) signs it with cosign keyless and verifies its own signature. `release` (the only job with `contents: write`) attaches the file and its `.sigstore.json` to the release of the tag, as a release that is not the repository's latest, and fails rather than replace a file that is already there. |
 | A pull request into `main` | `release-gate.yml` | `uv lock --check`, `actionlint` on every workflow, the `tests/release` suite, the test suite except `runner_stack` using `ci.yml`'s markers (everything but `tests/images`, then `tests/images`, then the unsharded recipes and the launch end to end in the `runtime` environment) with the Apptainer and runtime tests required, and the Docker end to end in a step of its own with `NEMAR_REQUIRE_DOCKER`, so it fails instead of skipping (`ci.yml`'s docker job is not a required check). The `runner_stack` test needs a nemar-cli checkout, bun and the tiny-recipe image, and is covered by `ci.yml`'s required `launcher (python 3.12)` leg, not by the gate. |
-| A push to `main` or `dev`, or any pull request | `ci.yml` | The launcher tests on Python 3.9 and 3.12 (the 3.12 leg also runs the runner against nemar-cli's local stack with a real Apptainer), the Docker end to end, and `static`. `recipe-shards` runs the recipe suite in four groups balanced by the recorded durations, and `recipes-e2e` runs the stand-in launch end to end. The required `recipes` job checks both results and requires at least 85% combined recipe coverage. `static` is one job, one required check, with two groups of steps in this order: the images group (the actionlint install, the lock check and the tests of the image declaration and workflows), then the deploy group (the derived Tapis schemas, the two zips, the Tapis and observer tests and the observer on Python 3.9, with the two nemar-cli checkouts they compare against). Each of the three steps that checks something is named with its group's prefix (`images: ...`, `deploy: ...`), so a failure says which group it came from; the steps of the second group have `if: ${{ !cancelled() }}`, so a failure in the first does not hide one in the second. A pull request has one run at a time: a newer head cancels the older run, and a push run is never canceled. |
+| A push to `main` or `dev`, or any pull request | `ci.yml` | The `changes` job selects checks by their inputs. Launcher changes run both Python legs and the Docker and Podman end-to-end jobs. Recipe changes run four duration-balanced shards and the stand-in end-to-end job. The required `recipes` check verifies those results and 85% combined coverage. The required `static` check runs the image lock and workflow tests for image or workflow changes and runs the derived schemas, zip checks, Tapis and observer tests for deploy changes. When both groups run, the deploy checks still run after an image-check failure. A newer head cancels an older pull request run. |
 | A push to any branch, or any pull request | `lint.yml` | `lint`, one job: ruff, ruff format, ty, ty on the Python 3.9 floor, and then actionlint over every workflow. A push gives a feature branch its checks before it has a pull request. A pull request, from this repository or from a fork and into any branch, runs it again, so a fork's pull request has it without a maintainer pushing its head commit anywhere; a pull request from this repository shows the check from two real runs, the push run of its head commit and its own, about 20 seconds each. A fork's run gets the read-only token GitHub gives a fork's pull request, and no secrets, which is all this job needs. Whether a fork's workflow run waits for a maintainer's approval is a repository setting (Actions settings), not a workflow matter. The workflow has no job `if`, because a skipped run of a required name counts as passing; the two actionlint steps have `if: ${{ !cancelled() }}`, so a failed ruff or ty step does not hide a workflow error. The tool pins of `lint.yml` are those of `ci.yml`, and a test compares them. |
 | A pull request that touches a pin or a copied contract, a push to `dev`, or a manual dispatch | `nemar-cli-drift.yml` | Three advisory jobs that say, without failing, when nemar-cli has moved past a pinned commit or a copied contract. No schedule: a scheduled run is the default branch's copy, which has none of this until a release. |
 
@@ -45,15 +45,29 @@ uv run --frozen --group runtime --extra cpu pytest tests/recipes --cov=recipes -
 Sharding assigns tests missing from the file the mean recorded duration and ignores node IDs for removed tests.
 The workflow deliberately has no refresh job.
 
-The strip commit is deliberately pushed without a message marker that tells GitHub to skip workflows.
-GitHub applies such a marker to every event of the commit, so it would also swallow the tag push that starts `sync-dev.yml`.
-The job-level author check is what stops the bot's push from starting `auto-tag.yml` again.
+For docs-only changes, `ci.yml` reports its required checks and `static` runs hygiene and documentation tests.
+Changes to the recipe documentation inputs also run the measured documentation checks with the recipe runtime.
+`lint` still runs, and pull requests into `main` still run the separate release gate.
+Workflow edits enable every CI group, including the CI routing and release bot tests in `static`.
+A failed classifier fails the required `launcher`, `static` and `recipes` checks.
+A failed shard also fails the required `recipes` check.
+
+The bot's bump, sync and strip commits carry no `[skip ci]` marker.
+A release PR opened on a bot commit still gets its required checks, and the strip commit's tag push starts `sync-dev.yml`.
+The author checks stop the bump and tag jobs from repeating on the bot's pushes.
+Version-only changes skip the expensive CI groups and both image builds.
 
 ## Tags
 
 Release tags are exactly `vX.Y.Z`.
 They are disjoint from the image's tags (`image-nemar-python-v*`), the launcher's (`nemar-launch-v*`) and the runner's (`nemar-runner-vX.Y.Z`): the sync workflow's trigger does not match those, and `tests/release/test_workflows.py` pins that no trigger in the repository matches another artifact's tag.
 Publishing the runtime image stays a separate, deliberate dispatch of `image-nemar-python.yml`; a release here publishes nothing and attaches no files.
+An image tag or a dispatch from `main` builds and signs both image flavors.
+A push to `dev` with image inputs builds and smoke-tests CPU, and adds CUDA when its build inputs change.
+A version-only bump or an unrelated change builds neither.
+Several self-hosted runners on one machine can share the image workflow's runner label and Docker daemon.
+Each runner has a separate workspace and temporary directory, and each test leg uses a distinct local image tag.
+See [Where the jobs run](images.md#where-the-jobs-run).
 
 The runner's tag is the exception to "versions are the bot's": its `X.Y.Z` is the runner's own version in `runner/nemar_runner/__init__.py`, which a person changes in a pull request (it is not the repository's version, and `bump-validator` does not look at it).
 The bundle ships `runner/`, `launcher/` and `deploy/runner/`, so a change to any of them that reaches `main` raises `__version__` before the next runner tag.
