@@ -108,15 +108,15 @@ def worker_mib(channel_samples: int) -> int:
     )
 
 
-def largest(input_kind: str) -> int:
-    """The most channel-samples the input loads: a larger recording is refused before its samples are
-    read (the header check's limit on a dataset directory; on the Zarr input the read's bound over
-    eegprep-lean's own peak bytes per channel-sample), so it sizes nothing."""
-    if input_kind == "zarr":
-        from eegprep_lean.recording import PEAK_BYTES_PER_SAMPLE
+def largest(memory_mib: int) -> int:
+    """The most channel-samples one worker holds beside the command's own process."""
+    numerator, denominator = MARGIN.as_integer_ratio()
+    available = (memory_mib - PARENT_MIB) * denominator - BASE_MIB * numerator
+    return max(0, available * width_rules.MIB // (BYTES_PER_CHANNEL_SAMPLE * numerator))
 
-        return zarr_input.DEFAULT_MAX_BYTES // PEAK_BYTES_PER_SAMPLE
-    return io.MAX_CHANNEL_SAMPLES
+
+def admitted(options: Mapping[str, Any], memory_mib: int) -> int:
+    return largest(memory_mib)
 
 
 def memory_width(memory_mib: int | None, r_mib: int | None) -> int:
@@ -190,13 +190,14 @@ def plan_for(
     sizes: Callable[[], Sequence[tuple[int, int] | None]],
     input_kind: str,
     count: int,
+    limit: int,
 ) -> Plan:
     """The run's plan from what was asked, the job's cores and memory (None: not limited), the
     recordings' (channels, samples) as ``sizes`` reads them, the input (``bids`` or ``zarr``) and the
     recordings the run will run. A number is taken as asked, at most ``MAX_WIDTH`` and ``count``.
     ``auto`` is the rule of the module's docstring; ``sizes`` is called only when the read budget,
     the cores and the count leave more than one and the memory is known, and a recording above
-    ``largest`` sizes nothing."""
+    the load limit sizes nothing."""
     most = max(1, count)
     if requested != width_rules.AUTO:
         return Plan(requested, min(MAX_WIDTH, int(requested), most), cores, memory_mib, None)
@@ -205,7 +206,6 @@ def plan_for(
     bound = min(MAX_WIDTH, cpu_width(cores, input_kind), most)
     if bound == 1:
         return Plan(requested, 1, cores, memory_mib, None)
-    limit = largest(input_kind)
     loaded = [
         None if found is None else found[0] * found[1]
         for found in sizes()
@@ -217,7 +217,13 @@ def plan_for(
     return Plan(requested, min(bound, memory_width(memory_mib, r)), cores, memory_mib, r)
 
 
-def width(options: Mapping[str, Any], environ: Mapping[str, str], recordings: Sequence[Any]) -> int:
+def width(
+    options: Mapping[str, Any],
+    environ: Mapping[str, str],
+    recordings: Sequence[Any],
+    memory_mib: int | None,
+    bound: int,
+) -> int:
     """The recipe's ``width`` hook: the run's width from ``--floor-parallel``, the job's cores and
     memory and its recordings' sizes (the index's for the serving copy, the headers' for a dataset
     directory), stated on standard error."""
@@ -226,10 +232,11 @@ def width(options: Mapping[str, Any], environ: Mapping[str, str], recordings: Se
     plan = plan_for(
         requested,
         width_rules.job_cores(),
-        width_rules.job_memory_mib(),
-        lambda: [width_rules.dimensions(recording) for recording in recordings],
+        memory_mib,
+        lambda: [width_rules.dimensions(recording, bound) for recording in recordings],
         "zarr" if zarr else "bids",
         len(recordings),
+        bound,
     )
     sys.stderr.write(plan.line() + "\n")
     sys.stderr.flush()

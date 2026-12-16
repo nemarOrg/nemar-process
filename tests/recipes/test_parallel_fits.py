@@ -165,7 +165,7 @@ def test_the_headers_give_each_recordings_channels_and_samples(tmp_path):
 
     write_set(tmp_path / "sub-01/eeg/sub-01_task-rest_eeg.set", np.zeros((8, 700)), srate=100.0)
     (recording,) = io.discover(tmp_path)
-    assert parallel.dimensions(recording) == (8, 700)
+    assert parallel.dimensions(recording, z.LARGE_VALUES) == (8, 700)
 
 
 # ---- the two device events, per width -----------------------------------------------------------
@@ -576,11 +576,15 @@ def test_the_index_gives_each_stores_channels_and_samples(served):  # noqa: F811
         z.DATASET,
         z.VERSION,
         zarr_input.attest(z.SOURCE_COMMIT),
+        max_bytes=z.TEST_MAX_BYTES,
         fetch=z.StandIn(served.port).fetch,
     )
     source.open()
-    assert parallel.dimensions(source.index.store(z.EEG_ONE)) == (z.N_CHANNELS, z.N_SAMPLES)
-    assert parallel.dimensions(source.index.store(z.EMG)) is None  # no EEG group
+    assert parallel.dimensions(source.index.store(z.EEG_ONE), z.LARGE_VALUES) == (
+        z.N_CHANNELS,
+        z.N_SAMPLES,
+    )
+    assert parallel.dimensions(source.index.store(z.EMG), z.LARGE_VALUES) is None  # no EEG group
 
 
 def test_a_workers_source_is_the_runs_index_unread_and_its_reads_are_capped(served):  # noqa: F811
@@ -588,7 +592,12 @@ def test_a_workers_source_is_the_runs_index_unread_and_its_reads_are_capped(serv
 
     stand_in = z.StandIn(served.port)
     source = zarr_input.ZarrSource(
-        z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT), fetch=stand_in.fetch
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        fetch=stand_in.fetch,
+        max_bytes=z.TEST_MAX_BYTES,
     )
     source.open()
     asked = len(stand_in.urls)
@@ -623,6 +632,7 @@ class Pool:
             out=tmp_path / "out",
             parent=os.getpid(),
             width=size,
+            max_channel_samples=z.LARGE_VALUES,
         )
         self.workers = command.Workers(self.setup, size)
 

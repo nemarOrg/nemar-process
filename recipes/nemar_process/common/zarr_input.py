@@ -71,9 +71,7 @@ from nemar_process.common.errors import (
     OUT_OF_MEMORY,
     READ_FAILED,
     READ_UNAVAILABLE,
-    TOO_LARGE,
     RecordingError,
-    RecordingSkipped,
 )
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -86,9 +84,6 @@ DELTA_ROOTS = (".nemar/", ".github/")
 MAX_DELTA_PATHS = 32
 MAX_DELTA_PATH_LENGTH = 512
 COMMIT_CHECK = "attested_by_caller"
-# Peak bytes per channel-sample of reading a recording and turning it into a dictionary (eegprep-lean
-# counts its ``max_bytes`` in this unit) and the default bound: 2 GiB of peak memory.
-DEFAULT_MAX_BYTES = 2 * 1024**3
 EEG = "EEG"
 # The index is read at most this far (64 MiB; the largest real one is well under 1 MiB). A ranged
 # read is read at most as far as its range is long; any other object (a metadata file, an unsharded
@@ -1208,7 +1203,7 @@ class ZarrSource:
         dataset_version: str,
         attestation: Attestation,
         *,
-        max_bytes: int = DEFAULT_MAX_BYTES,
+        max_bytes: int,
         fetch: Fetch | None = None,
         max_reads: int = MAX_CONCURRENT_READS,
     ) -> None:
@@ -1401,8 +1396,8 @@ class ZarrSource:
     def _load(self, path: str, signal: bool = False) -> io.Loaded:
         """Read one whole recording (level 0, physical units) as a loaded EEGLAB dictionary.
 
-        A store whose read would pass ``max_bytes`` is skipped as ``too_large`` before any signal
-        is requested. A failure of the read itself is ``read_failed`` (``read_unavailable`` when a
+        A store above the job's ``max_bytes`` fails as ``out_of_memory`` before any signal is requested.
+        A failure of the read itself is ``read_failed`` (``read_unavailable`` when a
         request of it ran out of retries or met an open breaker) and a failure of turning what was
         read into a dictionary (the unit, ``eeg_checkset``, the checks of the loader) is
         ``convert_failed``, each with a class name or a fixed word; running out of memory in either
@@ -1433,9 +1428,20 @@ class ZarrSource:
         store = self.index.store(path)
         groups = [group for group in store.groups if group.modality.upper() == EEG]
         if len(groups) == 1:
-            needed = groups[0].n_channels * groups[0].n_samples * PEAK_BYTES_PER_SAMPLE
-            if needed > self.max_bytes:
-                raise RecordingSkipped(TOO_LARGE, "load", "max_bytes")
+            group = groups[0]
+            channel_samples = group.n_channels * group.n_samples
+            if channel_samples * PEAK_BYTES_PER_SAMPLE > self.max_bytes:
+                raise RecordingError(
+                    OUT_OF_MEMORY,
+                    "load",
+                    "exceeds_job_memory",
+                    facts={
+                        "channel_samples": channel_samples,
+                        "n_channels": group.n_channels,
+                        "srate_hz": group.rate,
+                        "duration_s": group.duration_s,
+                    },
+                )
         before = self.transport.bytes_read
         before_hosts = dict(self.transport.requests_by_host)
         unavailable = self.transport.unavailable
@@ -1515,7 +1521,7 @@ class ZarrSource:
         return io.Loaded(
             eeg=eeg,
             function=LOAD_FUNCTION,
-            parameters=load_parameters(self.max_bytes),
+            parameters=load_parameters(),
             etc_normalized=notes.etc_normalized,
             etc_keys_dropped=notes.keys_dropped,
             location_source=location_source(located),
@@ -1869,6 +1875,6 @@ def reads_per_worker(width: int) -> int:
 LOAD_FUNCTION = "eegprep_lean.load_recording"
 
 
-def load_parameters(max_bytes: int) -> dict[str, Any]:
-    """The parameters of the load step: the group left to the store's one EEG group, and the bound."""
-    return {"group": None, "max_bytes": int(max_bytes)}
+def load_parameters() -> dict[str, Any]:
+    """The load selects the store's one EEG group."""
+    return {"group": None}

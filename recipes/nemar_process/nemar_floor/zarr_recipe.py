@@ -105,9 +105,7 @@ def dataset_steps() -> list[DatasetStep]:
     if tuple(step.step_id for step in own) != steps.ZARR_STEPS:
         raise ValueError("the Zarr input's own steps are not the recipe's ZARR_STEPS, in its order")
     return [
-        *floor.steps_with_load(
-            zarr_input.LOAD_FUNCTION, zarr_input.load_parameters(zarr_input.DEFAULT_MAX_BYTES)
-        ),
+        *floor.steps_with_load(zarr_input.LOAD_FUNCTION, zarr_input.load_parameters()),
         *own,
     ]
 
@@ -301,7 +299,7 @@ def survey_stores(context: RunContext) -> dict[str, Any]:
         if own.producible(store.path)
     ]
     try:
-        block = mains.survey(readers)
+        block = mains.survey(readers, granted_mib=context.granted_mib)
     finally:
         read = own.report("", mark)
         source.take(
@@ -337,6 +335,7 @@ ZARR_RECIPE = Recipe(
     dataset_extras=dataset_extras,
     checkpoints=steps.CHECKPOINTS,
     dataset_documents=(floor.DECISIONS,),
+    admitted=parallel.admitted,
     width=parallel.width,
     prepare=prepare_stores,
     table_extras=floor.line_steps,

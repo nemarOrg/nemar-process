@@ -25,7 +25,7 @@ from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_ica import pipeline, steps
 from nemar_process.nemar_ica.options import Settings
 from nemar_process.plugins import nemar_quality, nemar_spectrum
-from recipe_support import DATASET, ROOT, loaded_fixture, make_context
+from recipe_support import DATASET, ROOT, TEST_LOAD_BOUND, loaded_fixture, make_context
 from scipy.signal import get_window, welch
 from views_support import ICLABEL, check_view_files, layout, product_files, read_record
 
@@ -773,7 +773,7 @@ def written(decomposition, ran, recording, tmp_path_factory):
         make_context(),
         directory,
         replace(fit.floor_result, plan=plan),
-        io.load(recording).inputs,
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
         info=ICA_INFO,
         extra_products=[floor_outputs.Product.of_view_file(host.roles["layout"].file)],
         summary_extra=run.summary_metrics,

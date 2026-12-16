@@ -191,6 +191,10 @@ def test_a_block_that_is_not_one_is_refused_before_it_is_used():
         lambda b: b.update(declared_differs="no"),
         lambda b: b.pop("unopened"),
         lambda b: b.update(unopened={"load_failed": 0}),
+        lambda b: b.update(unopened={"out_of_memory": 1}),
+        lambda b: b.update(
+            unopened={"platform": {"out_of_memory": {"channel_samples": [True], "granted_mib": 8}}}
+        ),
     ):
         block = json.loads(json.dumps(good))
         change(block)

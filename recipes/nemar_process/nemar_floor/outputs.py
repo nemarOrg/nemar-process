@@ -782,6 +782,10 @@ def run_recording(
     loaded: Loaded | None = None,
 ) -> RecordingProduct:
     """Load (unless a loaded recording is handed in, as tests do), process and write the product."""
-    loaded = loaded if loaded is not None else io.load(recording)
+    loaded = (
+        loaded
+        if loaded is not None
+        else io.load(recording, max_channel_samples=context.max_channel_samples)
+    )
     inputs = loaded.inputs
     return write_product(recording, context, directory, process(loaded, mains_of(context)), inputs)

@@ -197,20 +197,19 @@ Abbreviations used here: European Data Format (EDF), BioSemi Data Format (BDF), 
 - **The text-file limit and the ASCII width are provisional.**
   A BrainVision header or marker file larger than 1 MiB (`MAX_TEXT_BYTES`) is refused as `too_large` before it is read, because eegprep reads both whole; 1 MiB is a starting value, and a long recording with a marker for every stimulus can have a larger marker file, which this refuses.
   ASCII data are counted at ten values to the byte of text (`ASCII_VALUES_PER_BYTE`), the cost of the worst case that was measured: eegprep peaked at 80 bytes to a byte of text for values of one digit, one to a line (CPython 3.12, `tracemalloc`), and at 8 to 26 bytes for the longer or wider rows that were tried.
-  A file of longer values is therefore counted at up to ten times what it holds and is refused sooner than it need be; the default limit lets through 100 MB of ASCII text.
+  A file of longer values is therefore counted at up to ten times what it holds and is refused sooner than it need be; the job's bound is applied to that conservative count.
   The measure is of the interpreter and the version of eegprep used here, and was not repeated on another.
   Neither this nor the text limit was set from the headers or the ASCII files of real datasets.
-- **The size limit is provisional.**
-  A recording that declares or holds more than 1,000,000,000 channel samples (8 GB as float64, about 24 GB at the peak) fails as `too_large` before it is read.
-  The number is arithmetic and not a measurement.
-  The check reads the fields of a set that keeps its variables in an `EEG` structure by loading that structure, once the count has shown that it holds no more than the cap, so a set just under the cap (about 8 GB at the provisional limit) costs the check as much memory as the loader needs for its first copy; the check frees it before eegprep reads the file, and nothing was measured at that size.
+- **The memory model needs a larger calibration run.**
+  The 88 bytes per channel-sample slope was measured below about 86 million channel-samples.
+  A run on a store of at least 400 million channel-samples is needed to recalibrate it.
+  For an admitted set that keeps its variables in an `EEG` structure, reading its dimensions can still cost as much memory as the loader's first copy.
   Counting a set that keeps its variables in an `EEG` structure inflates the structure once more before the loader inflates it again (a flat set is read only as far as the headers), so the check costs time as well as a step of memory; that time was not measured at the size of the limit.
   The count follows at most 5,000,000 elements (`MAT_ELEMENT_LIMIT`) and 32 levels of nesting (`MAT_DEPTH_LIMIT`), so that its own work is bounded; both numbers are estimates, and nothing was measured on how many elements a real set holds or how deep one nests.
   The element limit is acceptable only because every element is charged against the cap (24 values, `MAT_ELEMENT_VALUES`, and 44 more for an element of a structure array, `MAT_STRUCT_VALUES`): the limit alone let 500,000 empty cells, a file of 81,687 bytes, make `loadmat` hold 92 MiB.
   The charges were measured on CPython 3.12 with the NumPy and SciPy of the lock: about 190 bytes for an empty cell member, and 144 to 336 bytes for an element of a structure array of no fields, depending on what the process had loaded before (the same call measured 144 alone and 336 after another test had run; the cause was not found, and the larger is charged).
   A structure element with fields costs that and each field's member besides, and a measure in another interpreter could differ.
-  Pre-registered follow-ups, to be settled by the scale measurement and not before: (1) measure the peak memory and the time of the floor at 100 million, 500 million and one billion values and set the limit from them; (2) run each recording in a child process, so that one that exhausts memory or is killed by the kernel fails alone, with a row in the table and the other recordings' products intact, instead of ending the run without a dataset record.
-  Neither is built.
+  A chunked floor and decimated ICA fit are the next steps for recordings that still need a larger grant.
 - **Staging cost.**
   The phase plan read in eegprep's source that pybids indexes the whole staged tree once per process; the cost for a job that stages tens of thousands of files was not measured.
   Job authors include `dataset_description.json` and the recording's `channels.tsv`, `electrodes.tsv`, `coordsystem.json` and `eeg.json` and nothing else they can avoid.

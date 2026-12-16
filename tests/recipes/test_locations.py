@@ -12,6 +12,7 @@ import pytest
 from nemar_process.common import io, qc
 from nemar_process.nemar_floor import outputs, process
 from recipe_support import (
+    TEST_LOAD_BOUND,
     copy_fixture,
     correlated_channels,
     loaded_fixture,
@@ -40,7 +41,7 @@ def test_a_recording_with_no_locations_takes_the_nolocs_branch_and_says_so(tmp_p
         without=("sub-CUCOV076_electrodes.tsv", "sub-CUCOV076_coordsystem.json"),
     )
     (recording,) = io.discover(tree)
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     step = bad_channel_step(result)
     assert step.function == "eegprep.clean_channels_nolocs"
     assert step.quality["branch"] == "nolocs"
@@ -178,7 +179,7 @@ def two_unlocated_channels(tmp_path, srate, *, tone_hz=None):
         locations=sphere_positions(names[:8]),
     )
     (recording,) = io.discover(tmp_path)
-    return process(io.load(recording))
+    return process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
 
 
 def channel_cells(result):
@@ -242,7 +243,7 @@ def test_the_nolocs_branch_judges_every_channel_by_correlation(tmp_path):
     data = correlated_channels(np.random.default_rng(22), 8, 250 * 70)
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
-    result = process(io.load(recording))
+    result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
     quality = bad_channel_step(result).quality
     assert quality["branch"] == "nolocs"
     assert (quality["noiseOnlyChannels"], quality["notAssessedChannels"]) == ([], [])

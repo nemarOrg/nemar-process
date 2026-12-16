@@ -21,7 +21,14 @@ import pytest
 from nemar_process.common import contract, files, naming, plugins, records, views
 from nemar_process.common import plan as plans
 from nemar_process.nemar_floor import outputs
-from recipe_support import DATASET, PINNED_ICA_RECIPE_VERSION, ROOT, copy_fixture, make_context
+from recipe_support import (
+    DATASET,
+    PINNED_ICA_RECIPE_VERSION,
+    ROOT,
+    TEST_LOAD_BOUND,
+    copy_fixture,
+    make_context,
+)
 from views_support import (
     ICLABEL,
     LABEL,
@@ -516,7 +523,7 @@ def write_with_views(loaded, fixture_result, recording, directory, *, refuse_spe
         make_context(),
         directory,
         replace(fixture_result, plan=made),
-        recipe_io.load(recording).inputs,
+        recipe_io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
         info=ICA_INFO,
         extra_products=[outputs.Product.of_view_file(host.roles["layout"].file)],
         view_set=view_set,
@@ -652,7 +659,7 @@ def test_a_caller_cannot_give_the_views_keys(fixture_result, recording, tmp_path
                 make_context(),
                 tmp_path,
                 fixture_result,
-                recipe_io.load(recording).inputs,
+                recipe_io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
                 nemar_extra={key: []},
             )
 
@@ -677,7 +684,7 @@ def test_a_view_file_named_for_another_recording_is_never_written(
             make_context(),
             tmp_path,
             replace(fixture_result, plan=made),
-            recipe_io.load(recording).inputs,
+            recipe_io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
             info=ICA_INFO,
             view_set=view_set,
         )
@@ -694,7 +701,7 @@ def test_views_of_another_recipe_are_refused(fixture_result, recording, tmp_path
             make_context(),
             tmp_path,
             fixture_result,
-            recipe_io.load(recording).inputs,
+            recipe_io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
             view_set=views.ViewSet("nemar-ica", "1.0.0"),
         )
 
@@ -721,7 +728,7 @@ def test_the_sidecar_is_read_after_bids_inheritance(tmp_path):
         json.dumps({"CapManufacturersModelName": "actiCAP 64", "EEGReference": "FCz"})
     )
     (found,) = recipe_io.discover(tree)
-    loaded_recording = recipe_io.load(found)
+    loaded_recording = recipe_io.load(found, max_channel_samples=TEST_LOAD_BOUND)
     # the dataset level gives the cap; the recording's own eeg.json overrides the reference
     assert views.sidecar_fields(loaded_recording.eeg["etc"]["BIDS"]) == {
         "cap_model": "actiCAP 64",
@@ -1632,7 +1639,7 @@ def write_views(view_set, fixture_result, recording, directory, step=True):
         make_context(),
         directory,
         replace(fixture_result, plan=made),
-        recipe_io.load(recording).inputs,
+        recipe_io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
         info=ICA_INFO,
         view_set=view_set,
     )
@@ -1825,7 +1832,7 @@ def test_two_files_of_one_folded_name_are_refused(fixture_result, recording, tmp
             make_context(),
             tmp_path,
             fixture_result,
-            recipe_io.load(recording).inputs,
+            recipe_io.load(recording, max_channel_samples=TEST_LOAD_BOUND).inputs,
             extra_products=[shadow],
         )
     assert refused.value.detail == "duplicate_file"

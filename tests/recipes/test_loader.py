@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from nemar_process.common import io
 from nemar_process.common.errors import RecordingError
-from recipe_support import DATASET, RECORDING, copy_fixture, edf_bytes, write_set
+from recipe_support import DATASET, RECORDING, TEST_LOAD_BOUND, copy_fixture, edf_bytes, write_set
 
 BIDS_PARAMETERS = {
     "bidschanloc": True,
@@ -42,7 +42,7 @@ def sha256(path):
 
 
 def test_a_bids_recording_loads_through_pop_load_frombids_in_float64():
-    loaded = io.load(fixture_recording())
+    loaded = io.load(fixture_recording(), max_channel_samples=TEST_LOAD_BOUND)
     assert loaded.function == "eegprep.pop_load_frombids"
     assert loaded.parameters == BIDS_PARAMETERS
     eeg = loaded.eeg
@@ -55,14 +55,14 @@ def test_a_bids_recording_loads_through_pop_load_frombids_in_float64():
 
 
 def test_the_loader_reports_where_the_locations_came_from_and_what_the_sidecar_declared():
-    loaded = io.load(fixture_recording())
+    loaded = io.load(fixture_recording(), max_channel_samples=TEST_LOAD_BOUND)
     assert loaded.location_source == "electrodes.tsv"
     assert loaded.n_channels_with_locations == 19
     assert loaded.power_line_hz_declared == 60
 
 
 def test_the_inputs_are_the_bytes_read_with_their_size_and_sha256():
-    loaded = io.load(fixture_recording())
+    loaded = io.load(fixture_recording(), max_channel_samples=TEST_LOAD_BOUND)
     base = "sub-CUCOV076/eeg/sub-CUCOV076_"
     assert [(i["path"], i["role"]) for i in loaded.inputs] == [
         (RECORDING, "recording"),
@@ -83,7 +83,7 @@ def test_a_recording_with_no_electrode_file_has_no_locations_and_none_are_inferr
     (eeg_dir / "sub-CUCOV076_electrodes.tsv").unlink()
     (eeg_dir / "sub-CUCOV076_coordsystem.json").unlink()
     (recording,) = io.discover(tree)
-    loaded = io.load(recording)
+    loaded = io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     # the channels are named Fp1, Fp2, ...: a standard montage could be inferred from the names,
     # and the loader is told not to, so the no-locations branch of the floor can occur
     assert loaded.n_channels_with_locations == 0
@@ -95,7 +95,7 @@ def test_a_set_saved_with_an_empty_etc_loads_with_a_dict_in_float64(tmp_path):
     data = np.random.default_rng(0).standard_normal((4, 2500))
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
-    loaded = io.load(recording)
+    loaded = io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert loaded.function == "eegprep.pop_loadset"
     assert loaded.parameters == SET_PARAMETERS
     assert loaded.eeg["etc"] == {}
@@ -115,7 +115,7 @@ def test_a_set_that_carries_locations_says_they_are_embedded(tmp_path):
     locations = {"Ch1": (1.0, 2.0, 3.0), "Ch2": (-1.0, 2.0, 3.0), "Ch3": (0.0, -2.0, 3.0)}
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data, locations=locations)
     (recording,) = io.discover(tmp_path)
-    loaded = io.load(recording)
+    loaded = io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert loaded.location_source == "embedded"
     assert loaded.n_channels_with_locations == 3
 
@@ -130,7 +130,7 @@ def test_a_set_with_stale_cleaning_state_has_it_removed_before_any_step(tmp_path
     }
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data, etc=etc)
     (recording,) = io.discover(tmp_path)
-    loaded = io.load(recording)
+    loaded = io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert loaded.etc_keys_dropped == [
         "clean_channel_mask",
         "clean_drifts_kernel",
@@ -149,7 +149,7 @@ def test_a_file_that_is_not_an_edf_fails_to_load_with_a_word_and_no_message(tmp_
     target.write_bytes(b"this is not an EDF file" * 40)
     (recording,) = io.discover(tmp_path)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert (caught.value.status, caught.value.code, caught.value.step) == (
         "failed",
         "load_failed",
@@ -175,7 +175,7 @@ def test_a_failure_of_the_reader_itself_keeps_only_its_error_class(tmp_path):
     so the detail is the class of its error and nothing it said."""
     recording, target = edf_in_tree(tmp_path, edf_bytes(3, 4, 10, with_data=False))
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert (caught.value.code, caught.value.step) == ("load_failed", "load")
     assert caught.value.detail == "ValueError"
     assert str(target) not in str(caught.value)
@@ -185,7 +185,7 @@ def test_channels_at_different_rates_load_repeated_up_to_their_common_rate(tmp_p
     """eegprep's EDF reader refused channels at different rates until sccn/eegprep#868; since then
     it repeats each up to their common rate, as BioSig does (docs/upstream.md, the move to #1139)."""
     recording, _ = edf_in_tree(tmp_path, edf_bytes(3, 4, [10, 20, 5]))
-    loaded = io.load(recording)
+    loaded = io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert (loaded.eeg["nbchan"], loaded.eeg["pnts"], loaded.eeg["srate"]) == (3, 4 * 20, 20.0)
 
 
@@ -219,7 +219,7 @@ def test_a_set_that_lacks_what_the_safety_checks_read_fails_to_load_and_is_not_a
         },
     )
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert (caught.value.status, caught.value.code, caught.value.step) == (
         "failed",
         "load_failed",
@@ -269,7 +269,7 @@ def test_the_float64_cast_is_inside_the_load_and_keeps_the_step_of_its_failure(
 
     monkeypatch.setattr(io, "pop_loadset", loads_and_then_cannot_hold_the_samples)
     with pytest.raises(RecordingError) as caught:
-        io.load(recording)
+        io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     assert (caught.value.status, caught.value.code, caught.value.step, caught.value.detail) == (
         "failed",
         code,
@@ -342,7 +342,7 @@ def test_an_input_that_cannot_be_read_is_a_load_failure_and_not_a_disk_error(tmp
         (recording,) = io.discover(tree)
         assert recording.companions == ("sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_eeg.fdt",)
         with pytest.raises(RecordingError) as caught:
-            io.load(recording)
+            io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
     finally:
         companion.chmod(0o644)
     assert (caught.value.code, caught.value.step, caught.value.detail) == (

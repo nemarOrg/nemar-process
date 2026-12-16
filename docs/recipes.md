@@ -105,7 +105,7 @@ nemar-recipe version
 |---|---|---|
 | 0 | none | the run completed and the dataset record was written, whatever the mix of succeeded, failed and skipped |
 | 1 | `internal_error` | an uncaught error in the program itself, a signalJourney validator that cannot be built (it is built once, before anything is written) included; the class name goes to standard error, never a traceback; and a recipe's pinned quality plugin that cannot be loaded as declared (`plugin_unloadable: <plugin> <word>`, found by the preflight, so nothing is written; [plugins.md](plugins.md)) |
-| 2 | usage | argument errors, no output directory; a run the recipe's options cannot serve, reported as `run_refused: <word>` (nemar-ica's stored floor that does not match the run: "Starting from the stored floor" below; a nemar-ica job on the GPU whose memory limit cannot hold one fit of its largest recording, `job_memory_short`: "Recordings at once" below), with nothing written |
+| 2 | usage | argument errors, no output directory; a run the recipe's options cannot serve, reported as `run_refused: <word>` (nemar-ica's stored floor that does not match the run: "Starting from the stored floor" below), with nothing written |
 | 3 | `no_recordings` | no EEG recording was found (the dataset record is still written, with zero counts) |
 | 4 | `no_recording_succeeded` | recordings were found, at least one was not skipped for its format (it failed, or was skipped for another reason), and none succeeded (the record is written); for nemar-ica, unless its data gate ruled out every such recording (17), so a mix of gated and failed recordings is 4 |
 | 5 | `output_unusable` | `--out` cannot be created or written, or already holds product files, or the dataset record cannot be written |
@@ -141,14 +141,14 @@ Every discovered recording ends in exactly one row of the recordings table:
 | `skipped` | `duplicate_recording` | the product stem collides with an earlier recording (an `.edf` and a `.set` of one recording) |
 | `failed` | `file_not_found` | a `--recording` path is not a file |
 | `failed` | `load_failed` | eegprep raised while loading (a garbage EDF raises `ValueError`), or a file it was loaded with cannot be read (the detail is the exception's class name), or the dataset it returned is not one the checks that make it safe can read (a set with no sampling rate; the detail is the class name again), or the data are epoched (`epoched_data`), or the sampling rate is not a positive finite number (`invalid_sampling_rate`), or there are no samples (`no_samples`), or the header names a file other than the recording's own companions (`external_reference`, below) |
-| `failed` | `too_large` | the recording declares or holds more channels times samples than the provisional limit of 1,000,000,000 values (step `load`; below) |
+| `failed` | `too_large` | a BrainVision header or marker file exceeds its text limit (step `load`; below) |
 | `failed` | `too_large` | the recording's record (the floor's or nemar-ica's) would be over 4 MiB, the most nemar-cli reads (step `record`, detail `record_too_large`; "The record is canonical; the files and the bundle are projections" below); nothing of the recording is written |
 | `failed` | `read_unavailable` | the Zarr input: a store's read failed because a request ran out of its retries or met an open circuit breaker (step `load`; "What was read, by content" below); `read_failed` is a read that failed for any other reason |
 | `failed` | `non_finite_samples` | the loaded data contain NaN or infinity |
 | `failed` | `all_channels_flat` | every channel has a flat portion longer than 5 s, so eegprep removes nothing and the recording cannot be annotated honestly (step `flatline`) |
 | `failed` | `all_channels_flagged` | the no-locations criterion flags every channel, so eegprep removes none and the recording cannot be annotated honestly (step `bad_channels`); on the RANSAC branch eegprep itself raises when more than 75 percent are flagged, which is `step_failed` |
 | `failed` | `step_failed` | an eegprep step raised; the `step` column names it; only the exception's class name is kept (`nemar-ica`'s ASR step ends so with the detail `asr_maxmem` when its memory budget would depend on the machine, or `asr_unstable` when its output is not physical, and its `ica` step with `rank_collapsed` when the fit has fewer components than its rank, below) |
-| `failed` | `out_of_memory` | `MemoryError`, in the step it was raised in, the float64 cast of the load included (a SIGKILL by the kernel ends the job and the launcher records it); a CUDA out-of-memory error from torch is the same code in its step with the detail `cuda`, recognized by its class name, on the error itself or anywhere in its chain of causes and contexts, so that torch is not imported where it is absent |
+| `failed` | `out_of_memory` | the recording exceeds the job's load bound (step `load`, detail `exceeds_job_memory`), or a `MemoryError`, in the step it was raised in, the float64 cast of the load included (a SIGKILL by the kernel ends the job and the launcher records it); a CUDA out-of-memory error from torch is the same code in its step with the detail `cuda`, recognized by its class name, on the error itself or anywhere in its chain of causes and contexts, so that torch is not imported where it is absent |
 | `skipped` | `ica_ineligible` | the decomposition recipe (step `ica_eligibility`, before ASR): its rank is too low (detail `rank_too_low`: fewer than two components could be fitted), it has too little data for its size (detail `insufficient_data`: its frames over the square of its rank under 20, `steps.MIN_FRAMES_PER_SQUARED_RANK`); nothing is wrong with the recording, and its row holds its good channels, rank, frames and that ratio |
 | `skipped` | `time_budget` | the run's time budget left the recording out (above) |
 | `failed` | `ica_degenerate` | the decomposition recipe: the decomposition came out unusable (step `ica`) |
@@ -182,29 +182,32 @@ Two things are decided from it.
   A `data` that is text in any form but one row of characters is refused too: eegprep joins a column of characters, or characters on a third axis, into one string and reads it as a path (an absolute one included), and `loadmat` puts the text `Read error: ...` in the place of a variable it could not read, which eegprep also takes for a name.
   Rows of text, which eegprep does not make a name of, are refused with them rather than modeled.
 - **How much the recording declares and holds.**
-  Channels times samples, as the loader would hold them, is compared with `MAX_CHANNEL_SAMPLES` in `common/io.py`, and a recording over it fails as `too_large` at step `load` before any of it is read.
+  The header's channel-samples are compared with the job's load bound before the loader reads the signal.
+  A recording above it has a failed row with `out_of_memory` at `load` and the channel count when the header states it.
+  The row has detail `exceeds_job_memory` and carries the rate and duration when the header supplies them.
+  Otherwise its detail is `exceeds_job_memory_channel_samples_<count>`.
   The number is what the reader consumes, which is not always what the header says.
   For EDF and BDF it is signals times records times the highest rate, with the larger of two record counts: the one in the header and the one the size of the file gives, because MNE ignores a header count that disagrees with the file (`_read_edf_header`).
   A value is two bytes in an EDF file and three in a BDF file.
   For BrainVision binary data it is the size of the data file divided by the width of a value, and the data file is the one eegprep opens (`_referenced_file`): the file `DataFile` names, else `<stem>.eeg`, else `<stem>.dat`, each looked for in another case too.
   For BrainVision ASCII data it is the size of the file times ten (`ASCII_VALUES_PER_BYTE`), because eegprep keeps the whole text, every line and a float for each value, which is about 80 bytes of memory to a byte of text when the values are one digit to a line (measured), and ten values of eight bytes is that.
-  A file of longer values costs a third of that or less and is counted at the same rate, so the default limit lets through an ASCII file of 100 MB and no more.
+  A file of longer values costs a third of that or less and is counted at the same rate.
   A BrainVision header, and a marker file that the header names, are read whole by eegprep, so one larger than 1 MiB (`MAX_TEXT_BYTES`, a starting value) fails as `too_large` unread.
   Several files that differ only in case are all counted and the largest decides, and a header whose data file is not there fails with the class `FileNotFoundError`, which is what eegprep raises.
   For a set it is the larger of the dimensions or the shape of the samples the set declares and the number of four-byte values in the `.fdt` it names, because eegprep reads the whole `.fdt` with `np.fromfile` before it compares its count with the header.
   A set saved as a MAT-file is counted before anything of it is loaded (`walk` in `common/headers.py`): the dimensions in the header of every variable, and of every member of a cell or a structure, are read, and their product is the number of values the variable holds (twice that for a complex array).
   The unit is values and not stored bytes, because `loadmat` holds a number as its class says, a double in eight bytes, however few bytes the file stores it in: MATLAB stores a double that is a whole number in one byte, so a file of 17 MB can be 134 MB in memory.
   Each element is also charged 24 values (`MAT_ELEMENT_VALUES`), because `loadmat` makes an array object of it and holds about 190 bytes even when it is empty: 500,000 empty cells, a file of 81,687 bytes, made it hold 92 MiB.
-  Each element of a structure array is charged 44 more (`MAT_STRUCT_VALUES`), the larger of two measured costs of its object (144 bytes in one process and 336 in another), so that a structure array is charged what it holds: 500,000 elements of no fields are about 22 million values, and are refused once that passes the cap (the tests refuse them at their small limit of 8,000 values, where the 64 MiB of room binds; at the default limit they are accepted).
+  Each element of a structure array is charged 44 more (`MAT_STRUCT_VALUES`), the larger of two measured costs of its object (144 bytes in one process and 336 in another), so that a structure array is charged what it holds: 500,000 elements of no fields are about 22 million values, and are refused once that passes the cap (the tests refuse them at their small limit of 8,000 values, where the 64 MiB of room binds; a larger job grant can admit them).
   The total over every variable is held to the limit plus 8,388,608 values (64 MiB at eight bytes a value) for what else a set holds, such as events and channel locations.
-  A set that holds more fails as `too_large`, and the count stops at the header that passes the cap, so the data of a variable are not read to find out.
+  A set that holds more fails as `out_of_memory`, and the count stops at the header that passes the cap, so the data of a variable are not read to find out.
   A compressed top-level variable is read only as far as its header, and the data of a member of a cell or a structure are inflated a step at a time and dropped, so the count holds a step of memory and not the file; the file size alone bounds nothing for a compressed set.
   A complex array at the top level of a set is refused as `unreadable_header`: the data of a top-level variable are not read, so the tag of its imaginary part would never be met and could declare any size, and a 1 by 1 complex number declaring 256 MiB there made `loadmat` hold 654 MiB under a limit of 8,000 values; inside a structure or a cell a complex array is counted twice, and both of its data tags are checked.
   Samples are sized by their shape whatever their kind, text excepted, so logical samples are not `nbchan` times `pnts`.
   A member of a structure or a cell may be a matrix of no bytes, a tag and nothing after it, which is how MATLAB writes `[]` in a field or a cell; SciPy reads it as an empty array and the count follows it as an empty member.
   A variable cannot be empty so, and a top-level matrix of no bytes is refused.
   The count refuses what it cannot follow, as `unreadable_header`: a sparse matrix, a function handle or an object (eegprep loads every variable, and the size of these is not known), data with more bytes than the dimensions can hold, and matrices nested deeper than 32 levels.
-  It follows at most 5,000,000 elements, the bound on its own work, and a set with more fails as `too_large`; the elements count against the cap as well, so that bound is met long before a cap of a billion values.
+  It follows at most 5,000,000 elements, the bound on its own work, and a set with more fails as `out_of_memory`; the elements count against the cap as well.
   The data of a top-level variable are not inflated, so a damaged stream there is found by eegprep and not by the check; the cap still bounds what it can hold.
   A file that is not a MAT-file of version 5 or later is refused as `unreadable_header`.
   So is a set saved as version 7.3, which is an HDF5 file, and it is refused unread: eegprep's reader for it takes the samples from external raw storage, an external link or a virtual dataset, each of which can lead to a file anywhere, and a walk of the file that finds every one of them has not been written.
@@ -213,11 +216,17 @@ Two things are decided from it.
   A header that cannot be read is refused and not passed on: eegprep would follow the files it names on the strength of a parse that this check could not make.
   The recording fails as `load_failed` with the detail `unreadable_header`, or with the class of the error when the file cannot be opened at all (what eegprep would raise), and a recording whose size cannot be worked out fails with `size_unknown`.
 
-**The limit is provisional.**
-It is one billion values, which is 8 GB for a float64 copy and about 24 GB at the peak of three copies; 64 channels at 500 Hz for eight hours fits, 256 channels at 1 kHz for two hours does not.
-It is the arithmetic of the peak and not a measurement, and the scale measurement that replaces it is listed in `docs/unverified.md`.
+### The job's load bound
 
-## `nemar-floor` 1.0.0-b6: the steps
+The command reads the job's cgroup memory limit in whole MiB once before it opens the input.
+Each recipe derives the channel-samples one worker can hold beside the command's own process.
+Without a cgroup limit, the command uses the machine's physical memory in the same one-worker model and keeps automatic width at one.
+When neither the cgroup nor physical memory can be read, it gives the model 2 GiB.
+The bound is shared by the width rule, the directory header guard, the serving input and its eegprep-lean read, and is passed to each worker.
+The command logs it once as `load bound channel_samples=N memory_mib=M` (or `memory_mib=unknown`).
+Zarr load parameters record only `{"group": null}`, so a grant change alone leaves the load parameters and plan hash identical.
+
+## `nemar-floor` 1.0.0-b7: the steps
 
 Every call is eegprep at the commit the lock pins: eegprep 0.6.0 as the owner's `develop` branch says it (no release is 0.6.0), with every record naming the commit too (`0.6.0+<commit>`, below).
 The order is the plan's, which differs from the design's in one place (decision O1): flatline runs before the drift filter, on the unfiltered copy.
@@ -289,9 +298,11 @@ The survey.
 Before any recording is processed, the command measures `L` at 50 and at 60 Hz for every recording of the dataset, on the copy the line-noise step receives (the floor's first four steps, then the estimator).
 It surveys the whole dataset also in a run restricted to some recordings (`--recording`), so that a rerun of a sample gets the same mains as a run of the dataset.
 The number surveyed is the number of recordings for which `L` has a value at 50 or at 60 Hz.
-The survey catches only a recording's own declared failure, the word its row would carry (a loader's refusal such as `load_failed` or `too_large`, or a failure of one of the first four steps such as `all_channels_flat`); any other error ends the run, as it would while a recording is processed.
+The survey catches only a recording's own declared failure, the word its row would carry (a loader's refusal such as `load_failed`, or a failure of one of the first four steps such as `all_channels_flat`); any other error ends the run, as it would while a recording is processed.
 A recording that fails for a permanent reason gives no vote and is counted in the block's `unopened`, by its failure code; it is the same on every run, so no share of such recordings refuses the run, and the rule's least count of 2 votes already guards thin evidence.
-A recording that fails for a reason a rerun might not meet (`read_unavailable`, `out_of_memory`, `internal_error`, `disk_error` or `time_budget`) ends the run before any recording is processed (exit 6, `prepare_refused: <code>`), and nothing is keyed: a mains decided without a recording a rerun would read is not a function of the input.
+A recording that fails for a reason a rerun might not meet (`read_unavailable`, an allocation failure, `internal_error`, `disk_error` or `time_budget`) ends the run before any recording is processed (exit 6, `prepare_refused: <code>`), and nothing is keyed: a mains decided without a recording a rerun would read is not a function of the input.
+A recording above the job's load bound gives no vote and gets its own `out_of_memory` row when selected for the run.
+The summary reports this retryable platform outcome in `unopened.platform.out_of_memory`, with a sorted `channel_samples` list containing one size per affected recording and `granted_mib` for the job (null when it has no explicit grant).
 The declared power-line frequency is metadata: the survey reads it from every recording that loads, whether or not its signal passes the first four steps (a recording whose channels are all flat still states one).
 On the Zarr input the survey reads the stores through a source of its own, so the run's account of the stores in its scope holds only what its recordings read; the survey's bytes, requests and hosts are added to the run's counts.
 
@@ -324,7 +335,7 @@ The dataset's declared value is the `PowerLineFrequency` the recordings' metadat
 A mains decided by `declared` was not confirmed by the recordings: a converter's default is a declared value too, and it was wrong in three of the 19 datasets the rule was checked on, which is why it decides only when the recordings cannot.
 The rule gives those 19 datasets the mains their recordings show (`tests/recipes/test_mains.py` holds each row).
 
-The dataset record states the mains block (`extensions.nemar.mains`): `mains_hz` (50, 60 or null), `basis`, `surveyed`, `votes` (`notch`, `line` and `line_with_harmonic`, each with its count at `"50"` and `"60"`), `declared_hz` (or null), `declared_differs` (the declared value is 50 or 60 and differs from a mains the recordings decided), `stimulation_harmonic_at_mains` (some recording declares a stimulation frequency with a whole multiple within 0.5 Hz of the mains) and `unopened` (the recordings the survey could not open, counted by failure code; `{}` when it opened every one).
+The dataset record states the mains block (`extensions.nemar.mains`): `mains_hz` (50, 60 or null), `basis`, `surveyed`, `votes` (`notch`, `line` and `line_with_harmonic`, each with its count at `"50"` and `"60"`), `declared_hz` (or null), `declared_differs` (the declared value is 50 or 60 and differs from a mains the recordings decided), `stimulation_harmonic_at_mains` (some recording declares a stimulation frequency with a whole multiple within 0.5 Hz of the mains) and `unopened` (counts by permanent failure code and `platform` when the job's memory bound prevented a read; `{}` when it opened every recording).
 It also states `line_steps`, the count of the recordings that succeeded by the status word of their line-noise step, every word listed.
 A merge (`aggregate`) states the block of the input that surveyed the most recordings; inputs in which a recording succeeded must agree on the mains and its basis, or the merge is refused (`mains_disagree`).
 A recording processed outside a run (a test, a library call) is its own dataset: one recording's votes never decide, so its mains is its declared value, or none.
@@ -527,7 +538,7 @@ So a recipe author who wants a new version published directly writes its runner 
 
 ### The per-recording record
 
-`pipelineInfo.name` is `nemar-floor` and `pipelineInfo.version` is `1.0.0-b6`.
+`pipelineInfo.name` is `nemar-floor` and `pipelineInfo.version` is `1.0.0-b7`.
 `processingSteps` has one entry per executed step in order, each with `stepId`, `name` (the function's dotted path; a test imports every one), `software`, `parameters` (what is hashed), `inputSources`, `outputTargets` (an in-memory target and, on the step that produced it, a file target), `dependsOn`, `executionDateTime` and `qualityMetrics`.
 `extensions.nemar` holds what the schema has no field for: the `recipe`, the `dataset` identity, the `recording`, the `inputs` and `outputs` with their size and SHA-256 (the schema's output targets have no checksum field), the `engine` (versions, the thread pin, the pools threadpoolctl found, the thread variables seen, the common layer's version, and `torch` and `pamica` when they are installed), the `process` block, the `image` (`digest` and `tag`), the `seeds`, the `rules` that fired, the `skipped_steps` with reasons, the `plan_hash`, the `mask_grid` (above) and the `run_id`.
 A recording whose recipe writes quality views (nemar-cli ADR 0137) adds `views`, its view declarations as neuroschema 0.6.0 defines them, and, when the run skipped a view it declares for other recordings, `views_skipped` (`{key, kind, reason}`); each view file is an output target of the step that wrote it and an `outputs` entry, and `records.views_problems` holds every declaration to the files written ([plugins.md](plugins.md#as-built-loading-running-rendering)). The floor writes no view, so its record has neither key. No plugin's view file may take a name of a recipe's own files, the record's included, compared case-folded (`views.RESERVED_SUFFIXES`), and `write_product` refuses two files of one case-folded name (`duplicate_file`).
@@ -559,13 +570,13 @@ A recording's record is at most 4 MiB, `records.RECORDING_RECORD_BYTES_LIMIT`: n
 The limit is about nemar-cli reading the record, so it holds for every recording's record nemar-cli reads, not the floor's alone: `nemar_floor.outputs.write_product` writes nemar-ica's record too and applies it there.
 nemar-ica's record carries no block, but it holds every span ASR repaired (`extensions.nemar.ica.asr_bursts.spans`, about 62 bytes a span as written), so about 66,000 repaired spans take it past the limit; the same spans are rows of `_badsegments.tsv`, whose renderer reads at most 87,381 rows (262,144 cells over three columns), so a recording with that many spans of ASR's own fails, while one whose crowded table is mostly the floor's bad windows (which nemar-ica's record does not hold) is kept with its two table views skipped as `cap_exceeded` (`tests/recipes/test_nemar_ica_views.py`).
 The writer refuses a record over the limit, after the record's own checks and before it is written: the recording fails with the code `too_large` at the step `record` and the detail `record_too_large`, the files that call wrote are removed (and the command discards the recording's private directory, as for any failure), and no block is ever dropped to make a record fit.
-On the Zarr input `too_large` was a skip before any read; this failure is the same word at another step, and the final line's `too_large` count includes it.
+The final line's `too_large` count includes this failure.
 
 The envelope, held by `tests/recipes/test_record_size.py` with the floor's own writer:
 `clean_windows` runs 1 s windows that start every 0.34 s (`window_len` 1 and `window_overlap` 0.66, eegprep's defaults, which the floor keeps), and a bad run is the union of the removed windows, so two removed windows two starts apart overlap and merge, and the most runs a recording can have is one every third start, a run every 1.02 s.
-The longest store the Zarr input reads is `DEFAULT_MAX_BYTES / PEAK_BYTES_PER_SAMPLE`, 2 GiB at 24 bytes, 89,478,485 channel-samples, so at that length the run count is 89,478,485 / (channels times 1.02 times the rate), and the record is largest for few channels at a low rate.
-At that worst pattern and length the record fits with 4 channels at 250 Hz (88,768 bad windows, 4,112,160 bytes) and with 8 at 128 Hz (86,703, 3,931,763 bytes), and is refused with 3 channels at 250 Hz and with 1 at 100 Hz.
-Put another way, a record holds about 90,000 bad windows, which is about 25 hours of the worst pattern whatever the rate; a store whose channels times rate is below about 1,000 channel-hertz can reach it only with near-maximal windowing at the read limit, and is refused then rather than written.
+The longest store the Zarr input reads in a job of 16,384 MiB is `parallel.largest(16384)`, 150,689,903 channel-samples, the most whose one-worker peak fits beside the command's own process; at that length the run count is 150,689,903 / (channels times 1.02 times the rate), and the record is largest for few channels at a low rate.
+At that pattern and length the record fits with 7 channels at 250 Hz (85,425 bad windows, 3,969,765 bytes) and with 13 at 128 Hz (89,856 bad windows, 4,095,051 bytes).
+At 6 channels at 250 Hz and 12 channels at 128 Hz it exceeds 4 MiB.
 Zapline-plus's filters share the same limit (`tests/recipes/test_record_size.py`, beside a four-hour record's 1,000 windows; one more chunk is refused, `too_large` at `record`, with no file left, and where the next chunk sits within a few hundred bytes of the limit, which the record's length on another host can cross, the test refuses the chunk after it):
 
 | Channels | Chunks that fit at 4 components | Chunks that fit at the cap of `round(C/5)` |
@@ -578,7 +589,7 @@ Zapline-plus's filters share the same limit (`tests/recipes/test_record_size.py`
 
 A chunk here is a chunk of a stage: a frequency the extra pass cleaned again holds its chunks twice, so at worst the extra pass halves the time a record holds (`test_an_extra_pass_counts_its_chunks_like_the_first`).
 At about one chunk a minute or two and 4 components that is about 3 to 6 hours at 256 channels and 6 to 12 at 128 (half that for a recording whose every frequency was cleaned twice); a recording whose every chunk removed the cap would hold 14 to 28 minutes at 256 channels.
-A dataset directory admits longer recordings (`MAX_CHANNEL_SAMPLES`, a billion values), and the same refusal applies to it.
+The same record limit applies to a dataset directory.
 The blocks change no rule of `records.content_sha256`: they are content, so they are in the digest, and only the clock, the run id and the width facts are left out.
 A recipe that embeds the floor writes the floor's files under its own label and carries none of them (`outputs.INLINE_RECIPES` is the floor alone), so `nemar-ica`'s record has no block.
 
@@ -650,7 +661,7 @@ A recording without a percentage is left out of the percent-good-channels histog
 
 `desc-nemarfloor_signalJourney.json` is a valid signalJourney record whose `processingSteps` are a constant list of the recipe's steps with the recipe-level parameters (never read from a recording), and whose `qualityMetrics` count the recordings that succeeded and the recordings that skipped each step for each reason.
 `summaryMetrics` has the counts and, for percent good channels, percent good samples and the line-noise excess before and after, `n`, `unit`, `description`, `min`, `median`, `max` and a histogram with fixed edges (percentages every 10; dB at -10, -5, 0, 5, 10, 15, 20, 30, 40) where a value belongs to the bin `[edge_i, edge_i+1)`, the last bin is closed, values outside are counted as underflow and overflow, and a recording with no value (the step that measures it was skipped) is counted as missing, never as a zero.
-`extensions.nemar` holds the identity, `counts`, `plan_hashes` (hash to count: the 200 most frequent plan variants, ties by hash, `records.PLAN_HASHES_CAP`), `plan_hashes_truncated` (how many variants more there were), `ignored_datatypes`, the process-report envelope (`process`, `engine_version` as `nemar-floor@1.0.0-b6/eegprep==0.5.0+<commit>/<digest or unknown>`, `source_commit`, `started_utc`, `finished_utc`, the counts, `pending_count` (the number of recordings the time budget left unstarted, 0 for every run that was not cut short, the floor's always, and for a merged product the `time_budget` rows left in it), `resumed` (only in the record of an `aggregate --resume`: how many budget rows that merge replaced), and `records` for the failed and skipped only: each has `path`, `status`, `code`, `step`, `reason` (the table's `detail`) and `attempts`), the table's `location`, `sha256`, `size` and `columns`, the rows themselves, and for the floor `mains` (the dataset's mains block) and `line_steps` (the count of the recordings that succeeded by the status word of their line-noise step; "The dataset's mains" above) and `dataset_files`, the dataset decisions file's `role` (`decisions.json`), `location`, `sha256` and `size` ("The floor's decisions and replaying the floor"; a recipe that writes no dataset document has no such key).
+`extensions.nemar` holds the identity, `counts`, `plan_hashes` (hash to count: the 200 most frequent plan variants, ties by hash, `records.PLAN_HASHES_CAP`), `plan_hashes_truncated` (how many variants more there were), `ignored_datatypes`, the process-report envelope (`process`, `engine_version` as `nemar-floor@1.0.0-b7/eegprep==0.6.0+<commit>/<digest or unknown>`, `source_commit`, `started_utc`, `finished_utc`, the counts, `pending_count` (the number of recordings the time budget left unstarted, 0 for every run that was not cut short, the floor's always, and for a merged product the `time_budget` rows left in it), `resumed` (only in the record of an `aggregate --resume`: how many budget rows that merge replaced), and `records` for the failed and skipped only: each has `path`, `status`, `code`, `step`, `reason` (the table's `detail`) and `attempts`), the table's `location`, `sha256`, `size` and `columns`, the rows themselves, and for the floor `mains` (the dataset's mains block) and `line_steps` (the count of the recordings that succeeded by the status word of their line-noise step; "The dataset's mains" above) and `dataset_files`, the dataset decisions file's `role` (`decisions.json`), `location`, `sha256` and `size` ("The floor's decisions and replaying the floor"; a recipe that writes no dataset document has no such key).
 The record is at most 256 KB (262,144 bytes): rows are added in path order while the serialized record stays at or under 200,000 bytes, and the rest are counted in `rows_truncated` and live only in the table file; the report's `records` is capped at 200 entries with `records_truncated`.
 Both caps are deterministic.
 At about 420 bytes a row as indented JSON, roughly 300 rows fit; a larger dataset reads the remaining rows from the table file, and the counts, the distributions and the plan variants cover every recording.
@@ -683,6 +694,8 @@ It is `{"level": "dataset", "recipes": {<recipe>: entry}}`, one entry, the run's
 - `observed_range`: each distribution's `min` and `max`, null and null when it has no value;
 - `not_processed`: the `path`, `status` and `code` of the recordings that failed or were skipped, in table order, at most 200 of them (fewer when long paths would pass the byte limit, cut where the next entry would not fit), and `not_processed_truncated` counting every one left out.
   A path that is not a neuroschema `relativeLocation` (a `%`, `?` or `#`, an empty or `.` segment, a space at either end, a control or bidirectional character) or a code that is not a `failureCode` is never listed, only counted.
+  A failed entry with `out_of_memory` means the job lacked enough memory to process the recording. This is a retryable platform limit, and the recording will be tried again when a job with enough memory is available.
+  The recordings table gives the specific cause, including `exceeds_job_memory` at `load` when the job's memory bound prevented a read.
 
 `common/dataquality.py` refuses to write a document that breaks the schema or a rule the schema cannot state: counts that add up (`passed + failed + skipped = total`), the listed and the left out exactly the failed and the skipped, for each distribution one count fewer than the edges, strictly ascending finite edges, `n` the sum of the bins, `underflow` and `overflow` (a value that is missing or not finite is in none of them: it is counted under `missing`), `min`, `median` and `max` null exactly when `n` is 0 and ordered otherwise, `observed_range` exactly the distributions' minimums and maximums, every integer within 2^53 - 1, and the byte limit.
 The document holds no sampling rate at all, because a dataset's recordings can have been acquired at several rates: a rate lives only in each recording's `mask_grid`.
@@ -730,15 +743,16 @@ The floor is bound by its reads on the Zarr input: a production job of 72 record
 Running several at once overlaps one recording's reads with another's arithmetic.
 
 - **The rule** (`nemar_floor/parallel.py`). `--floor-parallel auto` gives the smallest of: 8, the job's read budget (a worker of a run of W reads with `max(1, 8 // W)` requests in flight, so the job keeps the 8 of a run of one recording at a time); `floor(C / F)`, with C the job's whole CPUs and F the share of a core one recording keeps busy (0.31 on the Zarr input, the measurement above, and 1 on a dataset directory, whose reads are local: one recording took 33.4 s of CPU over 33.6 s); the memory fit, the largest w with `256 + w * R <= M` MiB; and the number of recordings the run will run, at least one.
-  `R = 1.25 * (256 + 88 * channels * samples / 2^20)` MiB, rounded up, for the largest recording the run will read (the index's sizes on the serving copy, the headers' on a dataset directory; a store the Zarr input refuses before its read sizes nothing); the floor's peak was measured at 370 MiB for 32 channels by 75,000 samples and 2,510 MiB for 64 by 450,000.
+  `R = 1.25 * (256 + 88 * channels * samples / 2^20)` MiB, rounded up, for the largest recording the run will read (the index's sizes on the serving copy, the headers' on a dataset directory; a recording above the job's load bound sizes nothing); the floor's peak was measured at 370 MiB for 32 channels by 75,000 samples and 2,510 MiB for 64 by 450,000.
   A recording whose size is not known gives one, and the recordings are sized (their headers read, on a dataset directory) only when the other bounds leave more than one; a header is read only from a regular file inside the dataset directory that passes the loader's header check, so a link out of it, a pipe or a device is never opened and sizes nothing (this holds for `nemar-ica`'s width rule too, which reads sizes through the same helper).
   A job that was given no limit runs one recording at a time: when no control group sets a CPU quota and the CPU set is every CPU of the machine, or no control group sets a memory limit (a runner that did not enforce limits, a manual run), the rule never sizes itself against the whole machine; a runner that enforces limits gives the container both, so its jobs widen.
+  The load bound `largest(M)` is the largest channel-sample count whose rounded worker peak plus 256 MiB fits M.
+  At 2 GiB it is 14,031,853 channel-samples, at 16 GiB it is 150,689,903, and at 96 GiB it is 931,593,048.
   At 4 cores and 16 GiB the production job above runs at 8; an hour of 64 channels at 250 Hz needs 6,363 MiB a worker, so the same job runs two at once.
 - **The job's cores and memory** (`common/width.py`) are read from the kernel, because the launcher keeps `NEMAR_CPUS` and `NEMAR_MEMORY_MB` outside the container and hands them to the runtime as `--cpus` and `--memory`: C is the process's CPU set (`os.sched_getaffinity`) at most the tightest CPU quota of its control group and the groups above it (`cpu.max`, or cgroup v1's `cpu.cfs_quota_us` over `cpu.cfs_period_us`), and M the tightest memory limit of the same groups (`memory.max`, or `memory.limit_in_bytes`) at most the machine's memory; where the group's path is not under the mount (a namespace that hides it), the mount's own root is the group.
 - **Threads.** Each worker pins its threads to the recipe's one, as a run of one recording at a time does, so W is also the number of busy threads.
 - **The same product.** A run at any width writes the bytes of a run at width one, the clock aside: the table's rows, the dataset record's rows and the decisions file are in discovery order, the record's input block on the serving copy is merged from the workers' reads, and the floor's records state nothing about the width.
   The width is the one line `parallel width=W requested=auto cores=C memory_mib=M worker_mib=R` on standard error.
-  Stating it in the dataset record would add a field to the record of `nemar-floor` `1.0.0-b3`, which source release `v0.1.6` published, so it would be a new recipe version (the version rule under "For the next recipe"); it is left out until a version moves for another reason.
 - `--floor-parallel N` (1 to 8) takes N as asked, at most 8 (the read budget, whatever the option admits) and the recordings the run will run, for manual and test runs; the registry never passes it.
   The tests (`tests/recipes/test_floor_parallel.py`) hold the rule at its boundaries, read the cores and memory from real files laid out as the control groups are, and run the command at width three and one on a dataset directory and on the serving copy's stand-in, the first recording held until the others are placed, and compare every file.
 
@@ -805,7 +819,7 @@ It compares the samples byte for byte, every header field, the keep vectors, the
 ## The fixture
 
 `tests/fixtures/eeg/` holds one real recording and its sidecars (see its README for the source, the license and the checksums).
-Observed on the reference machine (macOS arm64) at `nemar-floor` `1.0.0-b6`, from the golden files in `tests/recipes/golden/nemar-floor-1.0.0-b6/` and the floor's metrics in the checked-in `nemar-ica` product, which embeds the floor (`tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json`).
+Observed on macOS arm64 at `nemar-floor` `1.0.0-b7`, from the golden files in `tests/recipes/golden/nemar-floor-1.0.0-b7/` and the floor's metrics in the checked-in `nemar-ica` product, which embeds the floor (`tests/fixtures/ica-views/product/sub-CUCOV076/eeg/sub-CUCOV076_task-COVID_desc-nemarica_qc.json`).
 No flat channel, no all-channel flat stretch and no bad channel (RANSAC removes none once the 60 Hz line is taken out); 36 bad segments (21,956 of 56,400 samples), so 61.0709 percent good samples; 100 percent good channels (21 of 21); a drift kernel of 1,005 samples.
 The recording stands alone and declares 60 Hz, so its mains is 60 Hz by `declared`; a line stands there (`E` 17.2 dB), one round is kept (four chunks, each with a detected peak, removing 4, 2, 4 and 4 components) and the status is `cleaned`: `E` falls to 3.6 dB.
 Line noise is 0.072 dB at 50 Hz and 7.480 dB at 60 Hz before the step, and 0.128 dB and 0.835 dB after it.
@@ -815,7 +829,7 @@ The window step removes more than a third of the samples on this recording (more
 
 `nemar-recipe run nemar-floor --input zarr --out DIR --dataset-id ID --dataset-version TAG --source-commit SHA --image-digest sha256:HEX --zarr-base https://zarr.nemar.org` runs the floor's steps, unchanged, on every EEG store of a dataset's Zarr serving copy, read whole over HTTPS, with nothing downloaded to disk.
 The input is the serving copy (EEG resampled to 250 Hz at most, 16-bit), not the archived recordings, and every record says so (`extensions.nemar.input.profile` is `serving`).
-It is the same recipe as the floor on a dataset directory: `pipelineInfo.name` is `nemar-floor`, the version is `1.0.0-b6` for both inputs (one recipe, one version; the version rule is under 'For the next recipe'), and the product label is `nemarfloor`.
+It is the same recipe as the floor on a dataset directory: `pipelineInfo.name` is `nemar-floor`, the version is `1.0.0-b7` for both inputs (one recipe, one version; the version rule is under 'For the next recipe'), and the product label is `nemarfloor`.
 `nemar-floor-zarr` was this input's name until the two converged: `nemar-recipe run nemar-floor-zarr ...` (and `aggregate`) now prints the one line `nemar-floor-zarr is now: nemar-floor --input zarr` and exits 2, and runs nothing.
 A published image that predates the change (`0.1.0-cpu`) still has the old name and not the argument.
 
@@ -837,7 +851,11 @@ A published image that predates the change (`0.1.0-cpu`) still has the old name 
   Each channel takes the `channel_type` its store's group states for its row, row by row, and a row that states none stays untyped (eegprep-lean's `to_eeg` sets no type at the pin: an interim until the lean pin moves past sccn/eegprep#669, nemarOrg/nemar-process#147; "Known limits"), so the floor's signal channels are chosen as on the dataset directory: a channel typed other than `EEG`, such as an electrocardiogram, is not one; a row whose label is not the window's is `convert_failed` (`channel_types_mismatch`).
 - **Which stores.** Every store whose group is EEG, in index order, or exactly the stores `--recording` names (by source path or by store path; a name that is not an EEG store of the index is exit 2, before anything is created).
   Stores with no EEG group are counted in `ignored_datatypes` by modality.
-  A store whose whole read would exceed eegprep-lean's `max_bytes` (2 GiB of peak memory, 24 bytes per channel-sample) is skipped as `too_large` before any signal is requested; a read that fails is `failed` with `read_failed` and the exception's class name; a read that succeeds and cannot be turned into the dictionary the floor takes (the unit, `eeg_checkset`, the loader's own checks) is `failed` with `convert_failed` and the class name or the loader's word; running out of memory in either is `out_of_memory`.
+  The command passes the load bound times 24 bytes as eegprep-lean's `max_bytes`.
+  A store above the bound gets a failed row with `out_of_memory`, step `load` and detail `exceeds_job_memory`, with its channel count, rate and duration from the index.
+  It fails before any request for the store.
+  A read that fails is `read_failed` with its exception class, and a read that cannot be converted is `convert_failed` with its exception class or the loader's word.
+  Allocation failures in either are `out_of_memory`.
   Every store is a row of the recordings table, and the final JSON line counts them so that nothing is left out: `processed`, `too_large`, `read_failed`, `convert_failed` and `other` (the floor's own failures and skips, `out_of_memory` and `read_unavailable`) add up to the stores found.
   A store path is refused (the whole index, exit 6) when any of its segments is empty or starts with a dot (`.partial`, `..`) or when it holds `?`, `#`, `%` or a backslash, and so is a `zarr` path; the first would let a product land in the work directory the run later deletes.
   An EEG store whose path cannot be given product names (no directory, or a file name that is not `<stem>_eeg.<ext>`, such as an EEG group in a `meg` store or a stem that would collide with the dataset's own files) is a skipped row with `unsupported_format`, counted in `other`, with nothing read and nothing written for it.
@@ -892,8 +910,8 @@ A published image that predates the change (`0.1.0-cpu`) still has the old name 
   The positions of a store whose coordinate system or unit eegprep-lean refuses are still hashed (the store declared them), so a reconversion that fixes a coordsystem file moves the digest.
   `stores_content` in the input stores file lists `{"path", "group", "content_sha256", "locations"}` for every store in scope that has a digest, sorted by path in code point order (the order of the paths' UTF-8 bytes, which Python's `sorted` gives and a UTF-16 comparison does not above U+FFFF).
   `locations` is the store's locations digest or exactly `none`, which means that a recipe by design handed eegprep no positions from the store and never that the store had none: both Zarr recipes hand positions to eegprep through `to_eeg`, so no row written here says `none`.
-  `stores_unread` is the list of the stores in scope that have no digest, sorted by path, and empty when everything was read: never read (`too_large`, `read_failed`, a store whose products cannot be named, and, for a recipe that declares `--time-budget-s`, a store the time budget left out), or not digestable (`convert_failed`, `undigestable_metadata`); the floor declares no time budget.
-  `stores_unread_rows` gives each of them as `{"path", "group", "code"}`, sorted by path in the same order, its paths exactly those of `stores_unread`: `group` is the channel group the run would have read, from the index (the store's one EEG group; the first in index order when it has several, which the read refuses to choose between), and `code` is the code of the store's row in the recordings table (`read_failed`, `convert_failed`, `too_large`, `out_of_memory`, `time_budget`, `unsupported_format`, whatever the run met), stated as it is: the platform decides which codes it keys and refuses the transient ones itself.
+  `stores_unread` is the list of the stores in scope that have no digest, sorted by path, and empty when everything was read: never read (`out_of_memory`, `read_failed`, a store whose products cannot be named, and, for a recipe that declares `--time-budget-s`, a store the time budget left out), or not digestable (`convert_failed`, `undigestable_metadata`); the floor declares no time budget.
+  `stores_unread_rows` gives each of them as `{"path", "group", "code"}`, sorted by path in the same order, its paths exactly those of `stores_unread`: `group` is the channel group the run would have read, from the index (the store's one EEG group; the first in index order when it has several, which the read refuses to choose between), and `code` is the code of the store's row in the recordings table (`read_failed`, `convert_failed`, `out_of_memory`, `time_budget`, `unsupported_format`, whatever the run met), stated as it is: the platform decides which codes it keys and refuses the transient ones itself.
   A store whose load failed keeps the code it failed with; a store the run never loaded (the time budget, a product name that cannot be made) or whose worker ended before it reported takes the code of its row when the dataset record is built (`ZarrSource.settle`), and a store in scope with neither a digest nor a code is refused, because a run gives every store a row.
   `input_digest` (the field keeps its name) is `nemar.input-digest.v3`, and `input_digest_scheme` says so, whether or not anything is unread (nemarOrg/nemar-cli#2861, which amends nemar-cli ADR 0123 decision 7): `sha256:` and the SHA-256 of the UTF-8 text of the line `nemar.input-digest.v3` and then one line per store in scope, every row of both lists sorted together by path in code point order, a store read in full as the version 2 line `path TAB group TAB content_sha256 TAB locations LF` and a store that was not read as `path TAB group TAB unread TAB code LF` (`unread` the literal word, `code` matching `^[a-z0-9_]{1,40}$`), each text as given; no rows at all is the digest of the header line alone.
   So a partial run names its whole input, the stores it could not read included: a run that fails the same stores the same way again has the same digest, and one that reads a store it could not read before has another.
@@ -972,7 +990,7 @@ A run on the archive copy writes none and has no `signal` step: its rate is the 
 
 `tests/recipes/test_signal.py` runs the command on the Zarr stand-in with a store that carries a root `nemar` block, positions, the power-line frequency and events, and one with a flat channel and an untyped channel, and reads every file back three ways (Python's `zipfile`, the packer's own layout, and a Zarr store opened from the archive): every sample within half a `scale` of the working copy recomputed through the same source, the source's rate, `n_samples` and events byte for byte, the derivation's source row in the job's input digest, no runner fact, the content digest as eegprep-lean computes it, and a non-finite sample, a file over its bound and the archive input each writing no file.
 
-## `nemar-ica` 1.0.0-b6: the decomposition
+## `nemar-ica` 1.0.0-b7: the decomposition
 
 `nemar-recipe run nemar-ica` decomposes every recording of a dataset into independent components, on the floor's cleaned data, and writes the decomposition, ASR's state and ICLabel's classification as files with a signalJourney record that names every setting, version, digest and fact that decides what the numbers are.
 It is one recipe with two inputs, as the floor is (`--input bids`, the default, or `--input zarr`; the Zarr input block of every record is written by the same common code as the floor's), and the product label is `nemarica`.
@@ -985,7 +1003,7 @@ Reproducibility is pAMICA's promise as eegprep states and tests it: the same see
 ### The steps
 
 The floor's chain comes first, and its decisions are the first steps of the record (`load` to `qc`, the bad channels already removed from its working copy, which is what the next steps receive; the record also states the hash of those first steps as a floor plan, `floor_plan_hash`).
-It is the floor as it is, with the floor's own values (`clean_drifts` with its 0.25 to 0.75 Hz transition, RANSAC's `corr_threshold` 0.8 and `max_broken_time` 0.4; the owner's option A, 2026-12-01), either replayed from the stored floor's decisions (`--floor-decisions`, "Starting from the stored floor" below) or, without that option, run in the job by the same step functions; so `floor_plan_hash` is the plan hash of the `nemar-floor` `1.0.0-b3` product of the same recording.
+It is the floor as it is, with the floor's own values (`clean_drifts` with its 0.25 to 0.75 Hz transition, RANSAC's `corr_threshold` 0.8 and `max_broken_time` 0.4; the owner's option A, 2026-12-01), either replayed from the stored floor's decisions (`--floor-decisions`, "Starting from the stored floor" below) or, without that option, run in the job by the same step functions; so `floor_plan_hash` is the plan hash of the `nemar-floor` product of the same recording at the version the job uses.
 `1.0.0-b2` ran the floor with three of legacy NEMAR's values in their place (a 0.5 Hz FIR high-pass, RANSAC's 0.85 and 0.5); "Compared with legacy NEMAR" below keeps the comparison.
 Then, each an eegprep call:
 
@@ -1149,12 +1167,17 @@ A refusal ends the run with exit 2 and one line, `run_refused: <word>`, on stand
 | Word | When |
 |---|---|
 | `floor_decisions_unusable` | the file is missing, unreadable, not its canonical bytes, or does not hold to itself (a document whose content was changed after it was read included); with a directory, the recordings table beside it is not the one the file names |
-| `floor_version_refused` | its recipe is not `nemar-floor` at a version nemar-ica replays (`steps.FLOOR_VERSIONS_ACCEPTED`, exactly `1.0.0-b5` and `1.0.0-b6`, which decide alike: a floor stored at `1.0.0-b3` or `1.0.0-b4` decided differently and is not replayed) |
+| `floor_version_refused` | its recipe is not `nemar-floor` at a version nemar-ica replays (`steps.FLOOR_VERSIONS_ACCEPTED`, exactly `1.0.0-b5`, `1.0.0-b6` and `1.0.0-b7`: a floor stored at `1.0.0-b3` or `1.0.0-b4` decided differently and is not replayed) |
 | `floor_engine_differs` | its engine (`eegprep` and its version text with the commit) is neither the run's nor one `floor_source.FLOOR_ENGINE_EQUIVALENTS` declares equivalent to the run's (exact strings; today `eegprep@0.5.0+172b4d48...` under `eegprep@0.6.0+67ee52f3...`, the images' pin, and under `eegprep@0.5.0+4e983083...`, the pin before it; a floor made under `4e983083` is not declared under `67ee52f3`), [ADR 0002](decisions/0002-floor-from-an-equivalent-eegprep-engine.md) |
 | `floor_dataset_differs` | its dataset id, version or source commit is not the run's (`--dataset-id`, `--dataset-version`, `--source-commit`, compared exactly, null included) |
 | `floor_input_differs` | the floor read another input (`bids` or `zarr`) than the run reads |
 
 Each recording then takes its own document from the file (by its path, the floor's row's) and the floor is replayed on it (`nemar_floor/replay.py`, above): the same step functions as the floor's own run, given the floor's decisions.
+On the Zarr input, floors stored at `1.0.0-b5` and `1.0.0-b6` recorded the fixed `max_bytes` read limit in their load step.
+Replay uses that stored parameter when comparing and hashing the plan, and the current job's load bound governs the read.
+Every other load parameter and replayed step must still match.
+For a Zarr floor from b6 onward, ICA reads the same ancillary objects as the floor and checks the stored signal export's plan and its inclusion in the floor's full hash.
+ICA replays the preprocessing steps without rewriting the signal file.
 A floor from a declared-equivalent engine is replayed the same way, under the run's engine: the equivalence lifts the run's refusal only, and the replay stays the guard of every recording ([ADR 0002](decisions/0002-floor-from-an-equivalent-eegprep-engine.md)).
 A recording the floor failed or skipped ends as the floor's row says, with the floor's status, code, step and detail, and writes nothing.
 Any other refusal ends the recording `failed` with the code `floor_refused` at the step `floor_decisions`, and nothing of it is written:
@@ -1172,7 +1195,7 @@ The record states where its floor came from, in `extensions.nemar.ica.floor` (no
 
 ```json
 {"source": "stored" | "in_job",
- "recipe": {"id": "nemar-floor", "version": "1.0.0-b6"},
+ "recipe": {"id": "nemar-floor", "version": "1.0.0-b7"},
  "file_sha256": "<the decisions file's bytes>" | null,
  "record_content_sha256": "<the floor record's content_sha256>" | null,
  "plan_hash": "sha256:...", "input_digest": "sha256:...", "image_digest": "sha256:..." | null}
@@ -1251,7 +1274,7 @@ On the GPU the measurement showed equal iterations, stop reasons and log-likelih
 On the CPU, and whenever the rule gives one, the run is the run of one recording at a time in the command's own process.
 
 - **The rule.** `--ica-parallel auto` gives W = 1 unless the run's device is `cuda` (the resolution of "The device" above). On `cuda`, W is the largest w at most K with `w * (R + C) <= M + C`, where M is `NEMAR_GPU_MEMORY_MB` (or the GPU's memory less 1024 MiB when it is not set), C = 494 MiB is one fit's CUDA context and libraries outside its allocator, and `R = 1.25 * (R_TABLE[r] + 2 * r_b * max(0, n_max - 150000) * 8 bytes)`, rounded up to a whole mebibyte.
-  `r_b = min(max_channels - 1, 64)` bounds every recording's rank (the largest channel count among the run's recordings, read from the headers before any fit), `R_TABLE[r]` is one fit's allocator peak at 150,000 samples at the smallest measured rank at least `r_b` (rank 16: 606, 32: 1184, 48: 1762, 64: 2340 MiB), and `n_max` is the largest sample count among the run's recordings: a recording longer than that adds about one copy of its data per extra sample.
+  `r_b = min(max_channels - 1, 64)` bounds every recording's rank (the largest channel count among the recordings the bound admits, read from the headers before any fit), `R_TABLE[r]` is one fit's allocator peak at 150,000 samples at the smallest measured rank at least `r_b` (rank 16: 606, 32: 1184, 48: 1762, 64: 2340 MiB), and `n_max` is the largest sample count among the recordings the bound admits: a recording longer than that adds about one copy of its data per extra sample.
   On the serving copy (`--input zarr`) the channels and samples are the ones the index lists for each store's EEG group.
   A recording whose size is not known keeps `auto` at one, and so does a GPU whose memory cannot be read; either way the width is at most the number of recordings the run will run, so a run of fewer recordings gives each fit the larger share and states the width it ran at.
   K, C and the table were measured on one GPU (float64, block 131072): five fits at once took the five recordings of the measurement in 646.1 s against 942.0 s one at a time, with identical results.
@@ -1260,7 +1283,7 @@ On the CPU, and whenever the rule gives one, the run is the run of one recording
 - **The job's memory.** Under `auto` on `cuda` the width is the smallest of the GPU rule above, the number of recordings the run will run, and the fits the job's own memory holds, `floor((M_job - P) / H)`, in mebibytes (`nemar_ica/parallel.py`, `host_width`):
 
   ```text
-  W = min(G, floor((M_job - P) / H), N)       refused when floor((M_job - P) / H) is below 1
+  W = min(G, max(1, floor((M_job - P) / H)), N)
   H = ceil(1.25 * (1521 + 88 * c / 2^20)) + S
   P = 256 + S
   S = ceil(420 * b / (100 * 2^20))            0 without --floor-decisions
@@ -1270,29 +1293,28 @@ On the CPU, and whenever the rule gives one, the run is the run of one recording
   `M_job` is the job's memory limit, read once by the command's own process from the kernel (`common/width.py`, `job_memory_mib`, as the floor reads it: "Recordings at once on the CPU" above), in whole mebibytes rounded down.
   The job reads its limit from its control group under Docker, Podman and Apptainer alike: the launcher hands `NEMAR_MEMORY_MB` to the container runtime as `--memory`, which becomes the `memory.max` of the container's group, so the bound follows the limit the kernel enforces and no variable carries it into the container.
   H is one worker's estimated peak on the host (`host_mib`), rounded up, for c, the most channel-samples (channels times samples) of any recording the input will load: the index's counts on the serving copy, the headers' on a dataset directory.
-  A recording above the input's own bound (89,478,485 channel-samples on the Zarr input, the 2 GiB read bound at 24 bytes each; the header check's limit on a dataset directory) is refused by its loader before it is read, so it sizes nothing here, while the GPU rule still reads its length.
+  The load bound `largest(M_job, b)` is the largest channel-sample count whose one fit satisfies `P + H <= M_job`.
+  Above it a recording sizes neither width rule and fails at load with `out_of_memory`.
   88 bytes per channel-sample is the floor's own figure, because a worker reads the whole recording and runs the floor's steps on it (a test holds it at least the floor's); 1.25 is the margin of both rules.
   1521 MiB is the part of one worker that does not grow with the recording (the interpreter, eegprep, torch with its CUDA libraries, the labeling runtime), measured on a 24 GiB GPU workstation, 2026-12-05: the smallest whole value at which H, before rounding up, is at least 1.10 times the peak of every run measured there.
   Six peaks were measured, each the `memory.peak` of the job's control group, and H is above each by at least 10 percent.
   One fit at a time on recordings of 3,852,750, 8,654,250, 17,340,750, 38,092,800 and 77,040,000 channel-samples peaked at 2095, 2336, 2937, 4855 and 8272 MiB, against H of 2306, 2810, 3721, 5898 and 9984.
-  A recording of 86,087,500 channel-samples that ended at `iclabel_locations`, before ASR and any fit, peaked at 9747 MiB against H of 10,933, so the peak of a large recording is its load and the floor's steps; nothing above 86,087,500 channel-samples has been measured.
+  A recording of 86,087,500 channel-samples that ended at `iclabel_locations`, before ASR and any fit, peaked at 9747 MiB against H of 10,933, so the peak of a large recording is its load and the floor's steps; the host model was calibrated below 86.1 million channel-samples.
   88 bytes stays the floor's figure, 110 MiB per 2^20 channel-samples under the margin, where the measured peaks ask for about 107.
   The bound counts every worker at one fit's whole peak on purpose: five fits at once on the example's five longest recordings peaked at 8503 MiB where the bound counts 14,306, and one measurement does not show how much of that difference is held once per job, so the bound stays additive.
   P is the command's own process (256 MiB, the floor's figure: it holds the table and the index and never imports torch).
   S is the stored floor each process holds, from the file's b bytes at 4.2 times its size ("For the next recipe" below), in whole-number arithmetic so that no boundary turns on a rounding of 4.2.
   Every rounding is toward fewer fits.
   For the dataset of the example above (33 channels by 262,250 samples, 8,654,250 channel-samples) H is 2810 MiB, so a job of 13,312 MiB holds four fits (`256 + 4 * 2810` = 11,496) and runs at W = 4, and five fits need 14,306 MiB (`256 + 5 * 2810`).
-  For 64 channels by 262,250 samples H is 3662 MiB and the same job runs at W = 3; for 128 channels by 450,000 samples (30 minutes at 250 Hz) H is 7944 MiB and it runs at W = 1, where the GPU rule alone gives 3; for the largest store the Zarr input loads H is 11,288 MiB and W is 1.
-  When something is not known nothing is refused: a job whose limit cannot be read (no control group sets one: a runner that did not enforce limits, a manual run) runs one recording at a time, so a manual `auto` run on a GPU is now at width one unless `--ica-parallel N` asks for more; a recording whose size is not known keeps `auto` at one, as before; and when the input will load no recording at all the memory bound is not applied.
-  When the limit and every size are known and the memory holds not even one fit, the run is refused before anything is fit: `run_refused: job_memory_short` on standard error, exit 2, before the recordings table, the progress file or any recording's file exists (the empty output directory may remain), in place of the kernel's out-of-memory kill.
-  At 13,312 MiB without a stored floor no store the Zarr input loads is refused (`256 + 11288` = 11,544).
-  On a dataset directory the loader's bound is 1,000,000,000 channel-samples (`common/io.py`, `MAX_CHANNEL_SAMPLES`), far above what that job holds: one fit is held up to 106,332,755 channel-samples (H is then 13,056 MiB, and `256 + 13056` = 13,312), so a recording above that and at most the loader's bound sizes the rule and refuses the whole run at 13,312 MiB.
-  This reaches only the dataset-directory (BIDS) input.
-  A refused run leaves its reason in the tail of standard error the launcher keeps in its log, and the job ends with `entry_exit_code` 2.
-  A `nemar-ica` job is dispatched by hand, so a refused one is not retried automatically.
-  It is a refusal of the run and not a `too_large` row, because `too_large` states a limit fixed by the recipe, a fact of the input, and this one depends on the memory the job was granted, which sets only how many recordings run at once; a row for it would be a transient failure found after the other recordings' fits.
-  A number given to `--ica-parallel` is taken as asked, with no memory bound and no refusal; on the CPU `auto` is one, no size and no limit is read, and nothing is refused, so a job is never refused because its GPU was busy.
-  Every run states its plan in one line on standard error, `parallel width=4 requested=auto device=cuda gpu_width=5 memory_width=4 memory_mib=13312 worker_mib=2810`, with `unknown` for a value that was not read; `memory_width` is the bound before the minimum, so a refused run prints `width=0` and `memory_width=0`.
+  For 64 channels by 262,250 samples H is 3662 MiB and the same job runs at W = 3.
+  A 16 GiB job without a stored floor admits up to 135,616,623 channel-samples, and an 8 GiB job admits up to 57,526,309.
+  A recording that just fits reduces auto width to one.
+  An unknown memory limit, recording size or stored-floor size also keeps auto width at one.
+  Admission treats an unreadable stored-floor size as zero, while the width rule treats it as unknown.
+  A run with no admissible recordings stays at width one and writes their failure rows.
+  `--ica-parallel N` sets the requested width up to the recording count, and the per-recording load bound still applies.
+  On the CPU auto uses width one.
+  The plan line remains `parallel width=4 requested=auto device=cuda gpu_width=5 memory_width=4 memory_mib=13312 worker_mib=2810`, with `unknown` for unavailable values.
   The bound does not model a fit moved to the CPU: a CUDA out-of-memory error refits one recording on the CPU while the other fits finish, and a job moved by contention fits on the host one at a time, which puts one fit's working arrays (at most R) on the host; the margin holds that at the example's sizes (the four fits without the margin, plus one R of 1549 MiB, are 10,795 MiB).
   If the estimate is ever wrong at width two or more, the kernel ends a worker, and its recording is `internal_error` with `WorkerExited` ("The workers" below).
 - **The limit.** Each worker limits torch's allocator to `L = floor((M - (W - 1) * C) / W)` MiB, so the W fits' allocators and contexts stay within the job's cap (in the example above 2445 MiB at W = 4, the width of a 13,312 MiB job, and 1857 MiB at W = 5).
@@ -1536,7 +1558,7 @@ On the public dataset of 240 recordings behind `steps.ASR_GAIN_LIMIT`, every cha
   Channels that share nothing with each other, such as independent noise, are all flagged.
 - A kernel kill (exit 137, the kernel's out-of-memory killer) ends the run without a dataset record.
   The recordings table has the rows of the recordings that finished, and the directory `<out>/.partial/` can hold the files of the one that was running; nothing in it is a finished recording.
-  The size limit in the section above is what keeps a recording from reaching that point, and it is provisional.
+  The job's load bound uses a peak memory estimate to reduce the chance of a kernel kill.
 - The location guard accepts a montage that is flat to a picometer, because its rank test uses NumPy's default tolerance.
   `clean_channels` then returns a degraded answer (the reproduction in [upstream.md](upstream.md) loses 2 of 19 channels it should keep).
   The recipe sets no threshold of its own: where a nearly flat montage stops being usable is for the upstream check to define (sccn/eegprep#539).
@@ -1668,3 +1690,7 @@ uv run --frozen --group runtime --extra cpu pytest tests/e2e -m "not apptainer" 
 The recipes run in the lock's `runtime` environment; the development environment has no eegprep, and `tests/recipes` leaves the modules that need it uncollected there (with a line in the report header that says so) unless `NEMAR_REQUIRE_RUNTIME=1`, which CI sets.
 The gate and the fixtures are a pytest plugin, `tests/recipe_plugin.py`, registered by `tests/conftest.py`; they are not a `conftest.py` of their own, because pytest gives every such file the module name `conftest`, which the launcher tests import from.
 The launch end to end runs in two places: with the stand-in runtime in `ci.yml`, and in the SIF the image workflow builds (`NEMAR_RECIPE_SIF`), where the container isolation is real; see [images.md](images.md).
+
+
+`nemar-floor` and `nemar-ica` moved to `1.0.0-b7` and the common layer to `1.0.0-b4` with the job-bounded load and the Zarr plan change ([A recording is never refused for its size](decisions/0003-a-recording-is-never-refused-for-its-size.md)).
+The checkpoint maps are unchanged, and the directory fixture's golden decisions changed only in the recipe version and its plan hash.

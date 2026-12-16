@@ -54,7 +54,12 @@ def product_of(count: int):
     document["store_count"] = count
     fetch = z.DocumentFetch({z.INDEX_URL: z.index_bytes(document)})
     source = zarr_input.ZarrSource(
-        z.ORIGIN, z.DATASET, z.VERSION, zarr_input.attest(z.SOURCE_COMMIT), fetch=fetch.fetch
+        z.ORIGIN,
+        z.DATASET,
+        z.VERSION,
+        zarr_input.attest(z.SOURCE_COMMIT),
+        fetch=fetch.fetch,
+        max_bytes=z.TEST_MAX_BYTES,
     )
     source.open()
     source.select([])

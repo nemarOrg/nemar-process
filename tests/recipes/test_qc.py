@@ -12,7 +12,7 @@ import json
 import numpy as np
 import pytest
 from nemar_process.common import io, qc
-from recipe_support import DATASET
+from recipe_support import DATASET, TEST_LOAD_BOUND
 from scipy import signal as scipy_signal
 
 
@@ -288,7 +288,7 @@ def head(count=19, seed=1):
 
 
 def test_the_real_fixture_locations_are_usable():
-    loaded = io.load(io.discover(DATASET)[0])
+    loaded = io.load(io.discover(DATASET)[0], max_channel_samples=TEST_LOAD_BOUND)
     signal = io.signal_channel_indices(loaded.eeg)
     guard = qc.location_guard([loaded.eeg["chanlocs"][i] for i in signal])
     assert guard.usable is True
