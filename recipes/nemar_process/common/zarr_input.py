@@ -78,9 +78,26 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 EXACT = "exact"
 METADATA_ONLY = "metadata_only"
 EQUIVALENCES = (EXACT, METADATA_ONLY)
-# A commit made after the version tag changes nothing the data plane serves only when every file it
-# touches is metadata NEMAR keeps (``.nemar/``) or CI configuration (``.github/``).
+# The Zarr copy takes its signal and events from recordings and their sidecars. NEMAR records, CI
+# configuration, DataLad bookkeeping and the listed root metadata and documentation are not used.
+# Git attributes are neutral only when the caller (nemar-cli's zarr-source-check.ts) checks the patch
+# against the allow-list in nemar-cli ADR 0144, “A serving index ahead of its tag by NEMAR's own
+# metadata is staged, as the tag's”. The recipe receives paths and cannot read the patch.
 DELTA_ROOTS = (".nemar/", ".github/")
+NEUTRAL_ROOTS = (".datalad/",)
+NEUTRAL_ROOT_FILES = frozenset(
+    {
+        "dataset_description.json",
+        "README",
+        "README.md",
+        "README.rst",
+        "README.txt",
+        "CHANGES",
+        "LICENSE",
+        ".bidsignore",
+    }
+)
+GITATTRIBUTES = ".gitattributes"
 MAX_DELTA_PATHS = 32
 MAX_DELTA_PATH_LENGTH = 512
 COMMIT_CHECK = "attested_by_caller"
@@ -149,9 +166,13 @@ def plain_path(text: str) -> bool:
 
 
 def delta_path(text: str) -> str:
-    """A path a post-tag commit changed, under ``.nemar/`` or ``.github/``, or ``ValueError``."""
-    if not plain_path(text) or not text.startswith(DELTA_ROOTS):
-        raise ValueError("not a path under .nemar/ or .github/")
+    """A plain post-tag path that is NEMAR-owned or signal-neutral, or ``ValueError``."""
+    if not plain_path(text) or not (
+        text.startswith(DELTA_ROOTS + NEUTRAL_ROOTS)
+        or text in NEUTRAL_ROOT_FILES
+        or text.rsplit("/", 1)[-1] == GITATTRIBUTES
+    ):
+        raise ValueError("not a NEMAR-owned or signal-neutral path")
     return text
 
 
@@ -195,7 +216,7 @@ def attest(
     if len(paths) > MAX_DELTA_PATHS:
         raise ValueError("at most {} --commit-delta-path values".format(MAX_DELTA_PATHS))
     for path in paths:
-        delta_path(path)  # a path outside .nemar/ and .github/ is refused for both kinds
+        delta_path(path)
     if kind == EXACT:
         if tag != source_commit:
             raise ValueError(

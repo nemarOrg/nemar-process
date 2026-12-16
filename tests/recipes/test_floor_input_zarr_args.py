@@ -7,9 +7,11 @@ request. The refusals that need an index are in ``test_floor_input_zarr.py``.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
+from nemar_process import cli as command
 from nemar_process.common import zarr_input
 from nemar_process.common.zarr_input import attest
 from recipe_support import PINNED_RECIPE_VERSION
@@ -80,10 +82,16 @@ INCONSISTENT = {
     "exact by default with another tag commit": (S, T, None, []),
     "metadata_only with equal commits": (S, S, "metadata_only", [".nemar/metadata.json"]),
     "metadata_only with no delta path": (S, T, "metadata_only", []),
-    "metadata_only with a path outside the two roots": (S, T, "metadata_only", ["data/x.json"]),
+    "metadata_only with participants.tsv": (S, T, "metadata_only", ["participants.tsv"]),
+    "metadata_only with a path outside the shared delta rule": (
+        S,
+        T,
+        "metadata_only",
+        ["data/x.json"],
+    ),
     "metadata_only with a path that climbs out": (S, T, "metadata_only", [".nemar/../x"]),
     "metadata_only with a path beside the root": (S, T, "metadata_only", [".nemar.json"]),
-    "exact with a path outside the two roots": (S, S, "exact", ["data/x.json"]),
+    "exact with a path outside the shared delta rule": (S, S, "exact", ["data/x.json"]),
     "an unknown equivalence": (S, T, "similar", [".nemar/x"]),
     "a short source commit": ("a" * 39, None, None, []),
     "a short tag commit": (S, "b" * 39, "metadata_only", [".nemar/x"]),
@@ -127,14 +135,39 @@ def test_the_flags_parse_what_the_attestation_checks():
         ".nemar/a\nb",
         ".nemar/a\udcffb",  # an argument that is not UTF-8, as Python reads it
         "/.nemar/x",
-        ".gitattributes",  # the serving index admits it (serving_index.delta_path); this rule does not
-        "sub-01/.gitattributes",
     ):
         with pytest.raises(ValueError):
             zarr_input.delta_path(bad)
 
 
 # ---- the command ------------------------------------------------------------------------------
+
+
+def test_a_metadata_only_attestation_parses_signal_neutral_flags():
+    parser = command.build_parser()
+    args = parser.parse_args(
+        [
+            "run",
+            "nemar-floor",
+            "--input",
+            "zarr",
+            *BASE,
+            *IDENTITY,
+            "--tag-commit",
+            T,
+            "--commit-equivalence",
+            "metadata_only",
+            "--commit-delta-path",
+            "dataset_description.json",
+            "--commit-delta-path",
+            ".bidsignore",
+        ]
+    )
+    recipe = command.reading(command.REGISTRY[args.recipe], args, parser)
+    options = command.option_values(recipe, args, parser)
+    assert command.zarr_arguments(recipe, args, options, parser) == zarr_input.Attestation(
+        S, T, "metadata_only", (".bidsignore", "dataset_description.json")
+    )
 
 
 def test_the_dataset_directory_is_refused_for_a_zarr_recipe(cli, silent, tmp_path):
@@ -257,11 +290,8 @@ def test_the_old_name_exits_2_with_the_one_line_that_names_the_new_command(
 
 
 def test_the_old_name_exits_2_as_a_process(tmp_path):
-    import os
     import subprocess
     import sys
-
-    from nemar_process import cli as command
 
     env = dict(os.environ, PYTHONPATH=str(Path(command.__file__).parent.parent))
     done = subprocess.run(

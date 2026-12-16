@@ -27,8 +27,8 @@ commit S a few commits after the version's tag commit T. The run is still handed
 one digest per version: the copy of version T, which is what the records say), and the caller adds S
 (``--serving-index-commit``) and the paths that changed between the two
 (``--serving-index-delta-path``), after it checked with GitHub's compare that S is ahead of T and that
-every changed path is NEMAR-owned metadata (``delta_path``). The invariant the caller attests is that
-every file the serving copy was built from (the recordings, their events and every other BIDS file) is
+every changed path is NEMAR-owned or signal-neutral (``delta_path``). The invariant the caller attests is that
+every file the serving copy was built from (the recordings, their events and the sidecars they use) is
 the same, byte for byte, at S as at T. A row is then used when the index names S, and the record keeps
 the copy as having the tag: the index's ``source_commit`` reads T, the version it stands for
 (``ServingIndex.stands_for``), and S appears only as the attestation's ``index_commit``
@@ -58,13 +58,8 @@ STALE = "serving_index_stale"
 # the Worker never stages such an index and the recipe never ends a run over one).
 UNUSABLE = "serving_index_unusable"
 
-# The paths a commit after the version tag may change for an index built at that commit to be attested
-# as the tag's (the owner's rulings of 2026-11-27): NEMAR's own records (``.nemar/``), its CI
-# configuration (``.github/``), both the Zarr input's ``DELTA_ROOTS``, and a ``.gitattributes`` file at
-# any depth, which NEMAR's annex policy rewrites across the fleet. The Zarr input admits the first two
-# only: widening its rule is a change on both sides that was not ruled on (docs/recipes.md).
 DELTA_ROOTS = zarr_input.DELTA_ROOTS
-GITATTRIBUTES = ".gitattributes"
+GITATTRIBUTES = zarr_input.GITATTRIBUTES
 MAX_DELTA_PATHS = zarr_input.MAX_DELTA_PATHS
 # What an attestation is called and what it says, as the record states it (``Attestation.facts``): the
 # Zarr input's word for a delta of metadata only, the invariant the caller attests (every file the
@@ -79,15 +74,8 @@ class IndexUnusable(ValueError):
 
 
 def delta_path(text: str) -> str:
-    """A path changed between the version tag and the index's commit that is NEMAR-owned metadata:
-    under ``.nemar/`` or ``.github/``, or a ``.gitattributes`` file at any depth, and a plain path
-    (``zarr_input.plain_path``: no empty, ``.`` or ``..`` segment, no control character, at most 512
-    characters), compared case and all; else ``ValueError``."""
-    if not zarr_input.plain_path(text) or not (
-        text.startswith(DELTA_ROOTS) or text.split("/")[-1] == GITATTRIBUTES
-    ):
-        raise ValueError("not a path under .nemar/ or .github/, nor a .gitattributes file")
-    return text
+    """Use the Zarr input's rule for NEMAR-owned or signal-neutral paths, or raise ``ValueError``."""
+    return zarr_input.delta_path(text)
 
 
 @dataclass(frozen=True)
@@ -96,7 +84,7 @@ class Attestation:
     the version whose tag commit is ``tag_commit`` (the run's ``--source-commit``): the caller found, with
     GitHub's compare of the two, that ``index_commit`` is ahead of ``tag_commit`` and that every path
     changed between them, ``delta_paths`` (sorted, each once; none when the commits change no file), is
-    NEMAR-owned metadata (``delta_path``). Checked when made (``ValueError``)."""
+    NEMAR-owned or signal-neutral (``delta_path``). Checked when made (``ValueError``)."""
 
     tag_commit: str
     index_commit: str
@@ -139,7 +127,7 @@ def attest(tag_commit: str, index_commit: str, delta_paths: Iterable[str] = ()) 
     """The caller's attestation of an index built at ``index_commit`` for a run of ``tag_commit``, or
     ``ValueError`` (a usage error) when it contradicts itself: a commit that is not 40 lower-case
     hexadecimal digits, the two commits equal, more than ``MAX_DELTA_PATHS`` paths (counted as given),
-    or a path that is not NEMAR-owned metadata. A path named twice is then kept once."""
+    or a path outside the allowed delta (``delta_path``). A path named twice is then kept once."""
     paths = tuple(delta_paths)
     if len(paths) > MAX_DELTA_PATHS:
         raise ValueError("at most {} --serving-index-delta-path values".format(MAX_DELTA_PATHS))
