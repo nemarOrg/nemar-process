@@ -73,6 +73,7 @@ HIGH_CUTOFF_HZ = 40.0
 AMICA15 = "/opt/amica/amica15"
 AMICA15_SHA256_FILE = "/opt/amica/amica15.sha256"
 FLAVOR_FILE = "/opt/nemar/flavor"
+PIPELINE_MANIFEST_FILE = Path("/opt/nemar/pipeline-manifest.json")
 FLAVORS = ("cpu", "cuda")
 CUDA_SERIES = "12.9"  # the CUDA flavor's torch is built for CUDA 12.9 (docs/images.md)
 FIT_SEED = 5489
@@ -230,8 +231,9 @@ def recipe_command(flavor: str | None) -> dict:
     if flavor is not None:
         manifest = subprocess.run([*command, "manifest"], capture_output=True, check=False)
         if manifest.returncode != 0:
-            fail("the recipe command could not print the pipeline manifest")
-        baked = Path("/opt/nemar/pipeline-manifest.json").read_bytes().removesuffix(b"\n")
+            stderr_tail = manifest.stderr.strip()[-500:].decode("utf-8", errors="replace")
+            fail("the recipe command could not print the pipeline manifest: {}".format(stderr_tail))
+        baked = PIPELINE_MANIFEST_FILE.read_bytes().removesuffix(b"\n")
         if baked != manifest.stdout.removesuffix(b"\n"):
             fail("the baked pipeline manifest differs from a fresh print")
         if json.loads(baked)["flavor"] != flavor:
