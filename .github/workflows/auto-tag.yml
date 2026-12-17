@@ -3,12 +3,12 @@ name: Auto Tag and Release
 # A merge to `main` that changes pyproject.toml releases a version. The release bot
 #   1. strips the `-devN` suffix from the version (pyproject.toml and uv.lock) and pushes it to main,
 #   2. tags that commit `vX.Y.Z` (annotated),
-#   3. creates the GitHub release of the tag, with generated notes and no assets.
+#   3. creates the GitHub release of the tag, with generated notes and no assets,
+#   4. tags the same commit `image-nemar-python-vX.Y.Z` to start image-nemar-python.yml.
 # A version that already has no suffix is tagged as it is. sync-dev.yml then starts from the tag.
 #
-# The image is not published here: that is a separate, deliberate dispatch of
-# image-nemar-python.yml, and its tags (`image-nemar-python-v*`) are not these. The launcher's
-# release tags (`nemar-launch-v*`) are not these either. docs/release.md.
+# The image workflow publishes and signs both flavors and attaches their digest records to the
+# release of the image tag. The launcher has its own release tags (`nemar-launch-v*`). docs/release.md.
 #
 # The strip commit is pushed WITHOUT a message marker that asks GitHub to skip workflows: GitHub
 # applies such a marker to every event of the commit, so it would also swallow the tag push that
@@ -118,6 +118,31 @@ jobs:
           fi
           # No assets: the image's digest file is attached by image-nemar-python.yml, to its own tag.
           gh release create "v$RELEASE" --verify-tag --title "v$RELEASE" --generate-notes --latest
+
+      # Deliberately unconditional after the source release step so a rerun can finish tagging.
+      - name: Tag the image release
+        env:
+          RELEASE: ${{ steps.version.outputs.release }}
+        run: |
+          set -euo pipefail
+          image_tag="image-nemar-python-v$RELEASE"
+          git fetch --no-tags origin "refs/tags/v$RELEASE"
+          release_commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+          existing=$(git ls-remote --refs origin "refs/tags/$image_tag")
+          if [ -n "$existing" ]; then
+            git fetch --no-tags origin "refs/tags/$image_tag"
+            existing_commit=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+            if [ "$existing_commit" != "$release_commit" ]; then
+              echo "::error::$image_tag points to $existing_commit, but v$RELEASE points to $release_commit."
+              exit 1
+            fi
+            echo "::notice::$image_tag already points to the release commit."
+            exit 0
+          fi
+          git config user.name "nemar-bot"
+          git config user.email "nemar-bot@users.noreply.github.com"
+          git tag -a "$image_tag" "$release_commit" -m "Image release v$RELEASE"
+          git push origin "refs/tags/$image_tag"
 
   # A bot's commit at the head of main is normally the strip commit, which has no suffix. A dev bump
   # there means a release pull request was merged by rebase (main's rules must allow merge commits
