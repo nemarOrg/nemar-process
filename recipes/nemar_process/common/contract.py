@@ -37,6 +37,7 @@ HERE = Path(__file__).resolve().parent / "contract"
 MANIFEST_SCHEMA_PATH = HERE / "plugin-manifest.v1.json"
 BUNDLE_PATH = HERE / "neuroschema.bundle.json"
 VIEWS_REGISTRY_PATH = HERE / "views-registry.json"
+PIPELINE_MANIFEST_SCHEMA_PATH = HERE / "pipeline-manifest.v1.schema.json"
 
 MANIFEST_FORMAT = "nemar.plugin-manifest.v1"
 MANIFEST_MAX_BYTES = 65_536  # nemar-cli's PLUGIN_MANIFEST_MAX_BYTES
@@ -110,6 +111,46 @@ def manifest_errors(manifest: Any) -> list[str]:
         "/".join(str(part) for part in error.absolute_path) or "(root)"
         for error in manifest_validator().iter_errors(manifest)
     )
+
+
+@functools.cache
+def pipeline_manifest_validator() -> Any:
+    schema = json.loads(PIPELINE_MANIFEST_SCHEMA_PATH.read_text(encoding="utf-8"))
+    return jsonschema.Draft202012Validator(schema)
+
+
+def pipeline_manifest_errors(text: str) -> list[str]:
+    """Check a one-line pipeline manifest against nemar-cli's schema and cross-field rules."""
+    if "\r" in text or "\n" in text:
+        return ["(root)"]
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return ["(root)"]
+    validator = pipeline_manifest_validator()
+    errors = sorted(
+        "/".join(str(part) for part in error.absolute_path) or "(root)"
+        for error in validator.iter_errors(document)
+    )
+    if errors:
+        return errors
+
+    order = validator.schema["$defs"]["checkpoint"]["properties"]["checkpoint"]["enum"]
+    pipeline_ids = set()
+    for index, pipeline in enumerate(document["pipelines"]):
+        prefix = f"pipelines/{index}"
+        pipeline_id = pipeline["id"]
+        if pipeline_id in pipeline_ids or pipeline_id.split("-", 1)[0] != document["provider"]:
+            errors.append(f"{prefix}/id")
+        pipeline_ids.add(pipeline_id)
+
+        ranks = [order.index(entry["checkpoint"]) for entry in pipeline["checkpoints"]]
+        steps = [step for entry in pipeline["checkpoints"] for step in entry["steps"]]
+        if ranks != sorted(set(ranks)) or len(steps) != len(set(steps)):
+            errors.append(f"{prefix}/checkpoints")
+        if any(10 <= int(code) <= 16 for code in pipeline["terminal_exits"]):
+            errors.append(f"{prefix}/terminal_exits")
+    return errors
 
 
 def manifest_problem(manifest: dict[str, Any]) -> str | None:

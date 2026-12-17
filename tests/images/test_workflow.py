@@ -542,10 +542,9 @@ def test_the_sign_job_checks_the_pushed_digests_build_record_before_anything_is_
     # VERSION and IMAGE_DIGEST, the run's GITHUB_SHA, the login and the checkout the job already has
     assert set(step) == {"name", "run"}
     assert "secrets." not in str(step)
-    # before the first call of cosign (the two signatures and the two verifications), and directly
-    # before the step that signs the image, after the pushed digest passed both its smoke tests
+    # before any cosign step and directly before the image signature, after both pushed-image smokes
     signing = [i for i, s in enumerate(job["steps"]) if "cosign" in s.get("run", "")]
-    assert len(signing) == 2
+    assert len(signing) == 4
     assert index < min(signing)
     assert names[index + 1] == "Sign the image digest and verify the signature"
     smokes = [

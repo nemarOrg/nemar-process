@@ -11,7 +11,8 @@ standard error), and exits non-zero, with a reason on standard error, when somet
   record without ``pipelineInfo`` is rejected;
 * the recipe command runs: ``nemar-recipe version`` when the script is on the path (it is in the
   image, and ``scripts/check_smoke_pins.py --image`` requires that), else ``python -m
-  nemar_process version``, and what it prints names the pinned eegprep;
+  nemar_process version``, and what it prints names the pinned eegprep. In an image, a fresh
+  ``manifest`` print also matches the baked manifest and names the running image's flavor;
 * a 5-iteration pAMICA fit by the PyTorch engine on the CPU in float64 runs, whatever the flavor
   (a CUDA image must run the CPU engine with no GPU visible: the image is fixed by its digest before the
   runner chooses the device). The unmixing matrix is written with ``format(x, ".17g")``, in row-major
@@ -72,6 +73,7 @@ HIGH_CUTOFF_HZ = 40.0
 AMICA15 = "/opt/amica/amica15"
 AMICA15_SHA256_FILE = "/opt/amica/amica15.sha256"
 FLAVOR_FILE = "/opt/nemar/flavor"
+PIPELINE_MANIFEST_FILE = Path("/opt/nemar/pipeline-manifest.json")
 FLAVORS = ("cpu", "cuda")
 CUDA_SERIES = "12.9"  # the CUDA flavor's torch is built for CUDA 12.9 (docs/images.md)
 FIT_SEED = 5489
@@ -215,7 +217,7 @@ def validate_record(eegprep_version: str, parameters: dict) -> dict:
     }
 
 
-def recipe_command() -> dict:
+def recipe_command(flavor: str | None) -> dict:
     """Run ``nemar-recipe version`` (or the module, when the script is not on the path) and say how."""
     script = shutil.which("nemar-recipe")
     command = [script] if script else [sys.executable, "-m", "nemar_process"]
@@ -226,6 +228,16 @@ def recipe_command() -> dict:
         version = json.loads(done.stdout)
     except ValueError:
         fail("the recipe command did not print one JSON line: {!r}".format(done.stdout[:200]))
+    if flavor is not None:
+        manifest = subprocess.run([*command, "manifest"], capture_output=True, check=False)
+        if manifest.returncode != 0:
+            stderr_tail = manifest.stderr.strip()[-500:].decode("utf-8", errors="replace")
+            fail("the recipe command could not print the pipeline manifest: {}".format(stderr_tail))
+        baked = PIPELINE_MANIFEST_FILE.read_bytes().removesuffix(b"\n")
+        if baked != manifest.stdout.removesuffix(b"\n"):
+            fail("the baked pipeline manifest differs from a fresh print")
+        if json.loads(baked)["flavor"] != flavor:
+            fail("the pipeline manifest names a different image flavor")
     return {"via": "nemar-recipe" if script else "python -m nemar_process", "version": version}
 
 
@@ -437,7 +449,7 @@ def collect(fixture: str, no_gpu: bool = False) -> dict:
         "environment": {key: os.environ.get(key) for key in ENVIRONMENT},
         "eegprep": report,
         "signaljourney": validate_record(distributions["eegprep"], parameters),
-        "recipe_command": recipe_command(),
+        "recipe_command": recipe_command(flavor),
         "cpu_fit": cpu_fit(),
         "amica15": native_binary() if flavor else None,
     }

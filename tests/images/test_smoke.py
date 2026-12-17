@@ -567,7 +567,7 @@ spec.loader.exec_module(smoke)
 """
 
 
-def probe(runtime_python, body: str, *arguments: str):
+def probe(runtime_python, body: str, *arguments: str, pythonpath: str = str(RECIPES)):
     """Run `body` with `smoke` imported from images/nemar-python/smoke.py, in the runtime environment."""
     return subprocess.run(
         [str(runtime_python), "-c", PROBE + body, str(SMOKE), *arguments],
@@ -575,7 +575,7 @@ def probe(runtime_python, body: str, *arguments: str):
         text=True,
         check=False,
         cwd=ROOT,
-        env=clean_env(PYTHONPATH=str(RECIPES), PYTHONHASHSEED="0"),
+        env=clean_env(PYTHONPATH=pythonpath, PYTHONHASHSEED="0"),
     )
 
 
@@ -820,6 +820,7 @@ from pathlib import Path
 from nemar_process.common import build
 smoke.FLAVOR_FILE = sys.argv[2]
 build.FLAVOR_FILE = Path(sys.argv[3])
+smoke.PIPELINE_MANIFEST_FILE = Path(sys.argv[2]).with_name("pipeline-manifest.json")
 smoke.native_binary = lambda: {"ran": False}
 with contextlib.redirect_stdout(sys.stderr):
     document = smoke.collect(sys.argv[4])
@@ -842,8 +843,31 @@ DOCUMENT_KEYS = [
 ]
 
 
-def collect_with(runtime_python, smoke_fixture, smoke_file, reader_file):
-    return probe(runtime_python, COLLECT, str(smoke_file), str(reader_file), str(smoke_fixture))
+def collect_with(
+    runtime_python, smoke_fixture, smoke_file, reader_file, *, pythonpath=str(RECIPES)
+):
+    return probe(
+        runtime_python,
+        COLLECT,
+        str(smoke_file),
+        str(reader_file),
+        str(smoke_fixture),
+        pythonpath=pythonpath,
+    )
+
+
+@pytest.fixture
+def image_pythonpath(tmp_path):
+    # Point the real CLI at the fixture files even when smoke starts a fresh interpreter.
+    (tmp_path / "sitecustomize.py").write_text(
+        "from pathlib import Path\n"
+        "from nemar_process.common import build\n"
+        "directory = Path(__file__).parent\n"
+        "build.BUILD_FILE = directory / 'build.json'\n"
+        "build.FLAVOR_FILE = directory / 'flavor'\n",
+        encoding="utf-8",
+    )
+    return os.pathsep.join((str(tmp_path), str(RECIPES)))
 
 
 def test_collect_runs_the_tag_check_and_fails_on_a_pair_of_flavor_readings_that_differ(
@@ -866,14 +890,38 @@ def test_collect_runs_the_tag_check_and_fails_on_a_pair_of_flavor_readings_that_
 
 
 def test_collect_with_a_matching_pair_succeeds_and_adds_no_key_to_the_document(
-    runtime_python, smoke_fixture, tmp_path
+    runtime_python, smoke_fixture, tmp_path, image_pythonpath
 ):
     flavor_file = tmp_path / "flavor"
     flavor_file.write_text("cpu\n", encoding="ascii")
-    done = collect_with(runtime_python, smoke_fixture, flavor_file, flavor_file)
+    (tmp_path / "build.json").write_text(
+        json.dumps({"version": "0.0.0", "commit": "0" * 40, "build": "release"}),
+        encoding="utf-8",
+    )
+    baked = subprocess.run(
+        [str(runtime_python), "-m", "nemar_process", "manifest"],
+        capture_output=True,
+        check=False,
+        cwd=ROOT,
+        env=clean_env(PYTHONPATH=image_pythonpath, PYTHONHASHSEED="0"),
+    )
+    assert baked.returncode == 0, baked.stderr.decode(errors="replace")
+    (tmp_path / "pipeline-manifest.json").write_bytes(baked.stdout)
+    done = collect_with(
+        runtime_python, smoke_fixture, flavor_file, flavor_file, pythonpath=image_pythonpath
+    )
     assert done.returncode == 0, done.stderr[-3000:]
     assert json.loads(done.stdout) == {"keys": DOCUMENT_KEYS, "flavor": "cpu"}
     assert "image tag check: a release of the cpu image is tagged 0.0.0-cpu" in done.stderr
+
+
+def test_smoke_reports_why_the_manifest_command_failed(runtime_python, image_pythonpath):
+    done = probe(runtime_python, 'smoke.recipe_command("cpu")', pythonpath=image_pythonpath)
+    assert done.returncode == 1
+    assert (
+        "smoke test failed: the recipe command could not print the pipeline manifest: "
+        "the image has no build file"
+    ) in done.stderr
 
 
 def test_no_flavor_file_means_no_tag_check(runtime_python, tmp_path):

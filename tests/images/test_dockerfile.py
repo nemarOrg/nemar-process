@@ -346,7 +346,7 @@ def pamica_pin() -> str:
     return pin.split("==", 1)[1]
 
 
-FLAVOR_WRITER = re.compile(r"printf '%s\\n' (\S+) > /opt/nemar/flavor")
+FLAVOR_WRITER = re.compile(r"mkdir -p /opt/nemar && printf '%s\\n' (\S+) > /opt/nemar/flavor")
 
 
 @pytest.mark.parametrize("flavor", BOTH)
@@ -510,14 +510,27 @@ def test_the_flavor_file_says_what_the_label_and_the_extra_say(flavor):
     label = " ".join(r for k, r in found if k == "LABEL")
     assert 'io.nemar.flavor="{}"'.format(flavor) in label
     (writer,) = [r for k, r in final_rows(flavor) if k == "RUN" and "/opt/nemar/flavor" in r]
-    assert writer == "printf '%s\\n' {} > /opt/nemar/flavor".format(flavor)
-    # written as root, after the build file whose directory it shares and before the job's user
+    assert writer == "mkdir -p /opt/nemar && printf '%s\\n' {} > /opt/nemar/flavor".format(flavor)
+    # The manifest needs both facts, written as root before the job's user.
     kinds = final_rows(flavor)
     build_file = next(i for i, (k, r) in enumerate(kinds) if k == "RUN" and "build.json" in r)
     flavor_file = next(i for i, (k, r) in enumerate(kinds) if "/opt/nemar/flavor" in r)
-    assert build_file < flavor_file < next(i for i, (k, _) in enumerate(kinds) if k == "USER")
+    assert flavor_file < build_file < next(i for i, (k, _) in enumerate(kinds) if k == "USER")
     syncs = [r for k, r in found if k == "RUN" and "uv sync" in r]
     assert syncs == ["uv sync --frozen --no-dev --group runtime --extra " + flavor]
+
+
+@pytest.mark.parametrize("flavor", BOTH)
+def test_the_final_image_bakes_the_manifest_after_its_build_file(flavor):
+    instructions = final_rows(flavor)
+    build_file = instructions.index(
+        ("RUN", "/opt/venv/bin/python -m nemar_process.common.build write /opt/nemar/build.json")
+    )
+    assert instructions[build_file + 1] == (
+        "RUN",
+        "/opt/venv/bin/nemar-recipe manifest > /opt/nemar/pipeline-manifest.json"
+        " && chmod 0644 /opt/nemar/pipeline-manifest.json",
+    )
 
 
 def normalized(flavor: str) -> list[tuple[str, str]]:

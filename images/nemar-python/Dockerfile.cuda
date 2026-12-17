@@ -122,14 +122,14 @@ COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder --chmod=0755 /opt/amica/amica15 /opt/amica/amica15
 COPY --from=builder --chmod=0644 /opt/amica/amica15.sha256 /opt/amica/amica15.sha256
 
+# The flavor, one word, written as root: the recipe command and smoke test read it.
+RUN mkdir -p /opt/nemar && printf '%s\n' cuda > /opt/nemar/flavor
+
 # The build file, written as root into a directory the job's user cannot change. The writer refuses an
 # empty version or commit, a build that is not release or dev, a release whose version has a -devN
 # suffix and a dev build whose version has none (nemar_process.common.build).
 RUN /opt/venv/bin/python -m nemar_process.common.build write /opt/nemar/build.json
-
-# The flavor, one word, written as root beside the build file: `nemar-recipe version` and the smoke
-# test read it (the label io.nemar.flavor says the same).
-RUN printf '%s\n' cuda > /opt/nemar/flavor
+RUN /opt/venv/bin/nemar-recipe manifest > /opt/nemar/pipeline-manifest.json && chmod 0644 /opt/nemar/pipeline-manifest.json
 
 COPY images/nemar-python/smoke.py /opt/smoke.py
 COPY tests/fixtures/smoke/ /opt/smoke-fixture/

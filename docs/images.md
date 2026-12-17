@@ -75,7 +75,9 @@ Start from the image digest, because it is what a signature names and what the l
 The digest file is not signed: it is a release asset that anyone with write access to the repository can replace, so nothing in it is a reason to trust a file.
 
 1. Verify the image digest `sha256:<hex>` (next section).
-2. Resolve the SIF artifact the workflow pushed for it. Its tag is the image digest, and `oras manifest fetch --descriptor` prints the artifact digest the tag points at:
+2. Read the SIF artifact digest from the [verified pipeline manifest attestation](#the-pipeline-manifest-and-its-attestation) when available.
+   An older release can be looked up by its SIF tag, named for the image digest.
+   The registry reports the artifact digest this way.
 
    ```bash
    oras manifest fetch --descriptor ghcr.io/nemarorg/nemar-python-sif:sha256-<hex>
@@ -91,11 +93,10 @@ The digest file is not signed: it is a release asset that anyone with write acce
 
 Whether `apptainer pull ... oras://ghcr.io/nemarorg/nemar-python-sif@sha256:<digest>` accepts a digest is unverified, and so is the name of the file `oras pull` writes (the title the artifact carries); the file is renamed to `<hex>.sif` either way.
 
-What this does not give you, for either flavor: nothing in the signature itself ties the SIF artifact to the image digest.
-The tie is the workflow's naming (the tag `sha256-<hex>`, which it refuses to move, and the file name) and your reading of the steps above.
+The individual signatures authenticate the image and SIF artifact digests independently.
+The pipeline manifest attestation ties them together by naming the SIF artifact digest in the signed statement on the image digest.
 Before it signs, each `sign` leg fetches the pushed artifact's manifest by the digest it is about to sign and fails unless that is one layer whose digest is the SHA-256 of the SIF it built and smoke-tested, so nothing put under the tag between the push and the signature is signed.
-A tag moved after the signature to another signed SIF artifact (the SIF of another image digest, say) still verifies.
-A signed annotation naming the image digest would close that, and has not been tried with cosign 3.
+For older releases without the attestation, a tag moved after signing can point to a different artifact with a valid signature.
 The launcher does not hash the file either, and `sif.file_sha256` in the digest file comes from the unsigned asset, so compare it only as a check against a corrupted copy.
 A SIF build is not reproducible: the same image digest can have several SIF files with different hashes.
 
@@ -126,6 +127,28 @@ A signature from any other workflow, repository or ref fails the check.
 Today `main` has no branch protection and no ruleset restricts who can push a tag, and the guard is a step in the same file the tagged commit supplies, so a person who can push a tag and edit the file in one commit is not stopped by it.
 The controls that would stop that are the owner's and are not yet in place (see below).
 
+## The pipeline manifest and its attestation
+
+Each image flavor carries `/opt/nemar/pipeline-manifest.json`, the exact output of `nemar-recipe manifest`.
+After signing and verifying the SIF artifact, the workflow reads the file from the pushed image by digest.
+It removes the final newline and attests the resulting text as `manifest_text`, its SHA-256 as `manifest_sha256`, and the signed SIF artifact digest as `sif_digest`.
+The image digest is the subject of the attestation.
+The workflow verifies the attestation, compares the decoded predicate with the one it submitted, and checks that the image tag still resolves to the published digest.
+
+Use the same `IDENTITY` regexp as for the image signature.
+Substitute the image's hexadecimal digest for `HEX` below.
+
+```bash
+cosign verify-attestation --type https://nemar.org/attestations/pipeline-manifest/v1 \
+  --certificate-identity-regexp "$IDENTITY" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/nemarorg/nemar-python@sha256:HEX
+```
+
+A passing check authenticates that this workflow attested the manifest text and named that SIF artifact on the supplied image digest.
+Decode the verified statement's predicate and use its `sif_digest` to select the artifact.
+Compare its `manifest_text` with the image file after removing the final newline, and use `manifest_sha256` to check the exact text.
+
 ## What the workflow does
 
 `.github/workflows/image-nemar-python.yml` classifies changed files before building a pull request or a push to `dev`.
@@ -135,7 +158,7 @@ The `test`, `publish` and `sign` jobs use a flavor matrix with `fail-fast: false
 |---|---|---|
 | `test` | pull request or push to `dev` with image inputs, image tag, dispatch | builds the flavor's image without pushing, as a dev build, and runs `smoke.py` inside it (the `cuda` leg with no GPU visible, see "The two flavors"); checks the built image's build file and its version, revision and build labels against the dev build it named; builds a SIF from the local image, refuses a SIF at or over the size gate ("The SIF's size", below), and runs `smoke.py` in it under `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths` (the `cuda` leg with `--no-gpu` and without `--nv`); the `cpu` leg also runs the launch end to end in that SIF; on a self-hosted runner the `cuda` leg also runs `smoke.py` and one tiny `nemar-ica` run on the GPU ("Where the jobs run", below); on a hosted runner the `cuda` leg frees disk space first and has no GitHub Actions cache |
 | `publish` | tag, dispatch from `main` | fails unless the commit is reachable from `main`; fails unless the version is the `pyproject.toml` version at the commit, a release, and the git tag `v<version>` points at the commit; fails unless the registry says `<version>-<flavor>` is absent (`scripts/check_tag_absent.py`, below); pushes `ghcr.io/nemarorg/nemar-python:<version>-<flavor>` and captures the digest, as the output `digest_<flavor>` |
-| `sign` | after `publish` | refuses an empty digest, smoke-tests the pushed digest, refuses to sign unless the pushed digest's build file and labels equal the version step's version, the run's commit and `release`, and only then signs it and verifies the signature; each leg then builds the SIF from that digest, refuses it at or over the size gate, smoke-tests it (the `cuda` leg with `--no-gpu` and without `--nv`), fails unless the registry says the SIF tag is absent (the same script), pushes it to `oras://ghcr.io/nemarorg/nemar-python-sif:sha256-<hex>` and prints the push's wall time beside the SIF's size, fails unless the pushed artifact, fetched by its digest, is one layer whose digest is the SHA-256 of the SIF it built, signs and verifies the artifact, and writes its digest file |
+| `sign` | after `publish` | refuses an empty digest, smoke-tests the pushed digest, refuses to sign unless the pushed digest's build file and labels equal the version step's version, the run's commit and `release`, and only then signs it and verifies the signature; each leg then builds the SIF from that digest, refuses it at or over the size gate, smoke-tests it (the `cuda` leg with `--no-gpu` and without `--nv`), fails unless the registry says the SIF tag is absent (the same script), pushes it to `oras://ghcr.io/nemarorg/nemar-python-sif:sha256-<hex>` and prints the push's wall time beside the SIF's size, fails unless the pushed artifact, fetched by its digest, is one layer whose digest is the SHA-256 of the SIF it built, signs and verifies the artifact, runs `cosign attest` on the image digest, runs `cosign verify-attestation`, compares the verified predicate with the one it submitted, checks that the image digest is unchanged, and writes its digest file |
 | `release` | tag only | attaches `nemar-python-<version>-cpu-digests.json` and `nemar-python-<version>-cuda-digests.json` to the release of the tag; an existing asset of either name is an error, never overwritten |
 
 A pull request with image inputs builds and smoke-tests both flavors on hosted runners.
@@ -145,7 +168,9 @@ The image is pushed without provenance or SBOM (software bill of materials) atte
 
 For every source release, the release bot pushes `image-nemar-python-vMAJOR.MINOR.PATCH` on the commit of `vMAJOR.MINOR.PATCH` after creating the source release ([release.md](release.md)).
 The tag starts one run using the workflow file at the tagged commit. The first step of `publish` requires that commit to be reachable from `main`.
-The run publishes, signs and verifies both image flavors and their SIF artifacts, then attaches both digest records to the release of the image tag.
+The run publishes, signs and verifies both image flavors and their SIF artifacts.
+Each sign leg attests the image's manifest and verifies it before writing its digest record, which includes `manifest_sha256`.
+The release job attaches both digest records to the release of the image tag.
 Manual publication of an existing source release can be dispatched from `main`, with the version as an input.
 In a dispatch, the digest files are available only as workflow run artifacts, `nemar-python-digests-cpu` and `nemar-python-digests-cuda`.
 A version is published once per flavor: a second run for the same version stops at the existing `<version>-cpu` or `<version>-cuda` tag.
@@ -254,7 +279,7 @@ Never use an unsigned tag: take only a digest that `cosign verify` accepted.
   The other flavor's leg is independent and may already have signed its own digest for that version; the new version replaces both flavors.
 - If only `release` failed, re-run it; it fails rather than replace an existing asset.
 
-There is one digest file per flavor, `nemar-python-<version>-cpu-digests.json` and `nemar-python-<version>-cuda-digests.json`, and each holds the image digest and reference, the SHA-256 of `uv.lock`, the Python, eegprep, pamica and torch versions, the native binary's SHA-256 (`amica15`) and the SHA-256 reading of the CPU fit (`cpu_fit_sha256`, see "The smoke test"), the source commit, the run's address, and `launch_image`, the `image` object of a launch specification for this release.
+There is one digest file per flavor, `nemar-python-<version>-cpu-digests.json` and `nemar-python-<version>-cuda-digests.json`, and each holds the image digest and reference, the manifest text's SHA-256 (`manifest_sha256`), the SHA-256 of `uv.lock`, the Python, eegprep, pamica and torch versions, the native binary's SHA-256 (`amica15`) and the SHA-256 reading of the CPU fit (`cpu_fit_sha256`, see "The smoke test"), the source commit, the run's address, and `launch_image`, the `image` object of a launch specification for this release.
 Each file also holds its SIF's artifact digest, reference, file name, file hash and size, and `launch_image` names that file (`<hex>.sif`, with the image digest's 64 hexadecimal digits); `scripts/make_image_digests.py` refuses a record of either flavor without a SIF.
 The CUDA file also holds `cuda`, torch's CUDA build and the GPU architectures it lists (`arch_list`).
 Each file's facts come from the smoke document of its own SIF, and the script hashes the SIF a mebibyte at a time, so a SIF of several gigabytes is never held in memory.

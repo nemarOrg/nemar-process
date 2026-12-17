@@ -100,6 +100,7 @@ from nemar_process import sj
 from nemar_process.common import (
     COMMON_VERSION,
     build,
+    contract,
     dataquality,
     determinism,
     files,
@@ -323,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_identity(aggregate)
     commands.add_parser("version", help="print the versions as one JSON line")
+    commands.add_parser("manifest", help="print this image's pipeline manifest as one JSON line")
     return parser
 
 
@@ -1995,6 +1997,10 @@ AMICA15_SHA256_FILE = Path("/opt/amica/amica15.sha256")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
+def checkpoint_document(recipe: Recipe) -> list[dict[str, Any]]:
+    return [{"checkpoint": name, "steps": list(steps)} for name, steps in recipe.checkpoints]
+
+
 def version_command() -> int:
     import numpy
 
@@ -2009,15 +2015,7 @@ def version_command() -> int:
     document = {
         "recipes": {key: REGISTRY[key].version for key in sorted(REGISTRY)},
         "inputs": {key: list(REGISTRY[key].inputs) for key in sorted(REGISTRY)},
-        # each recipe's checkpoints and their steps (ADR 0134): the map nemar-cli's registry holds for
-        # the same recipe version, in the shape of its RecipeCheckpoint
-        "checkpoints": {
-            key: [
-                {"checkpoint": name, "steps": list(steps)}
-                for name, steps in REGISTRY[key].checkpoints
-            ]
-            for key in sorted(REGISTRY)
-        },
+        "checkpoints": {key: checkpoint_document(REGISTRY[key]) for key in sorted(REGISTRY)},
         "common": COMMON_VERSION,
         # with the commit it was installed from, as the engine stamp and every step name it
         "eegprep": versions.distribution_version("eegprep"),
@@ -2030,6 +2028,78 @@ def version_command() -> int:
     return EXIT_OK
 
 
+def manifest_command() -> int:
+    from nemar_process.nemar_floor import parallel
+    from nemar_process.nemar_floor import steps as floor_steps
+    from nemar_process.nemar_ica import steps as ica_steps
+
+    try:
+        info = build.build_info()
+        if info["build"] == "source":
+            raise build.BuildRefused("the image has no build file")
+        flavor = build.image_flavor()
+        if flavor is None:
+            raise build.BuildRefused("the image has a build file and no flavor file")
+    except build.BuildRefused as error:
+        print(error, file=sys.stderr)
+        return EXIT_INTERNAL
+
+    engine = "eegprep@" + versions.distribution_version("eegprep")
+    recipe_steps = {"nemar-floor": floor_steps, "nemar-ica": ica_steps}
+    terminal_exits = {
+        str(EXIT_NO_RECORDINGS): "nothing_to_process",
+        str(EXIT_NO_COMPATIBLE): "nothing_to_process",
+    }
+    pipelines = []
+    for key, recipe in sorted(REGISTRY.items()):
+        steps = recipe_steps[key]
+        pipeline = {
+            "id": key,
+            "version": recipe.version,
+            "engine": engine,
+            "inputs": list(recipe.inputs),
+            "checkpoints": checkpoint_document(recipe),
+            "pre_checks": list(steps.PRE_CHECKS),
+            "plugins": [
+                {"name": name, "version": version}
+                for name, version in getattr(steps, "PLUGINS", ())
+            ],
+            "terminal_exits": terminal_exits,
+        }
+        if key == "nemar-ica":
+            pipeline["terminal_exits"] = terminal_exits | {
+                str(code): word for word, code in GATED_EXITS.items()
+            }
+        if key == "nemar-floor":
+            pipeline["outputs"] = {"signals": True}
+            pipeline["resources"] = {
+                "memory": {
+                    "rule": "nemar.width-memory.v1",
+                    "base_mib": parallel.BASE_MIB,
+                    "bytes_per_channel_sample": parallel.BYTES_PER_CHANNEL_SAMPLE,
+                    "margin": parallel.MARGIN,
+                    "max_width": zarr_input.MAX_CONCURRENT_READS,
+                    "cpu_percent": parallel.CPU_PERCENT["zarr"],
+                }
+            }
+        pipelines.append(pipeline)
+    document = {
+        "format": "nemar.pipeline-manifest.v1",
+        "provider": "nemar",
+        "release": info["version"],
+        "source": {"repository": "nemarOrg/nemar-process", "commit": info["commit"]},
+        "contract": {"launch_spec": 3, "progress": 1},
+        "flavor": flavor,
+        "pipelines": pipelines,
+    }
+    text = json.dumps(document, sort_keys=True)
+    if errors := contract.pipeline_manifest_errors(text):
+        print("internal_error: invalid pipeline manifest at " + ", ".join(errors), file=sys.stderr)
+        return EXIT_INTERNAL
+    print(text)
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -2039,6 +2109,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_USAGE
         if args.command == "version":
             return version_command()
+        if args.command == "manifest":
+            return manifest_command()
         if args.command == "run":
             return run_command(args, parser)
         return aggregate_command(args, parser)

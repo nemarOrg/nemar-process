@@ -41,9 +41,8 @@ STEP_ORDER = (
 )
 
 # The checkpoints the floor reports progress at (ADR 0134 decision 2): each step belongs to exactly one,
-# in STEP_ORDER's order. A literal, like STEP_ORDER: nemar-cli's registry holds the same map for this
-# recipe version (shared/compute-recipes.ts), and tests/contract/test_checkpoint_maps.py compares this
-# text with the pinned vectors. A change of either is a new recipe version on both sides.
+# in recipe order. The image's pipeline manifest declares this map, and
+# tests/contract/test_checkpoint_maps.py checks it against the manifest contract.
 CHECKPOINTS = (
     ("import", ("load", "signal_channels")),
     (
@@ -64,8 +63,7 @@ CHECKPOINTS = (
 # Steps of the record on the Zarr input only, after STEP_ORDER's: ``signal`` writes the recording's
 # cleaned EEG (``common/signal.py``, nemar-cli ADR 0176), from 1.0.0-b6 on. They are in CHECKPOINTS,
 # at `quality`, and not in STEP_ORDER, which the floor on a dataset directory and nemar-ica share and
-# which write no signal; ``zarr_recipe.dataset_steps`` is STEP_ORDER's steps and then these. A literal,
-# like STEP_ORDER: nemar-cli's registry declares the same ids (``RECIPE_ZARR_STEPS``).
+# which write no signal; ``zarr_recipe.dataset_steps`` is STEP_ORDER's steps and then these.
 ZARR_STEPS = ("signal",)
 
 # Step ids that are not steps of the record but name where a recording can end: a measurement or a check

@@ -28,7 +28,14 @@ nemar-recipe run <recipe> --input zarr --zarr-base https://HOST --dataset-id ID
                           [the attestation options]
 nemar-recipe aggregate <recipe> --in DIR [--in DIR ...] --out DIR [--resume] [identity options]
 nemar-recipe version
+nemar-recipe manifest
 ```
+
+`nemar-recipe manifest` prints one deterministic JSON line for the current image.
+It reports the build's release, source commit and flavor, then lists the registered pipelines with their engine, inputs, checkpoints, pre-checks, plugins, terminal exits and any declared outputs or resource rules.
+The command checks the document against the vendored nemar-cli contract and exits 1 with empty standard output if the build or flavor file is missing or the manifest is invalid.
+Both image flavors bake this output at `/opt/nemar/pipeline-manifest.json`.
+The image workflow [attests the manifest on the image digest](images.md#the-pipeline-manifest-and-its-attestation).
 
 - `--dataset-dir` is the directory the launcher mounts read-only (`/data/<id>`).
   The command never writes there; a test makes the tree read-only and runs it.
