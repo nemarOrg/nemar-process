@@ -6,6 +6,7 @@ events start a workflow, which permission a job holds and which action a step tr
 
 from __future__ import annotations
 
+import base64
 import fnmatch
 import json
 import math
@@ -639,6 +640,89 @@ def test_the_build_record_steps_have_no_extra_trigger_or_permission():
         assert set(step) <= {"name", "env", "run"}, name
         assert "secrets." not in str(step)
         assert "permissions" not in step
+
+
+MANIFEST_ATTEST = "Attest the pipeline manifest on the image digest"
+MANIFEST_VERIFY = "Verify the pipeline manifest attestation"
+MANIFEST_COMPARE = "Compare the verified pipeline manifest predicate"
+MANIFEST_DIGEST = "Check that the attestation left the image digest unchanged"
+MANIFEST_TYPE = "https://nemar.org/attestations/pipeline-manifest/v1"
+IMAGE_BY_DIGEST = '"ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}"'
+
+
+def manifest_step(name):
+    step = step_named(IMAGE_WORKFLOW.name, "sign", name)
+    assert set(step) <= {"name", "env", "run"}
+    return step["run"]
+
+
+def test_pipeline_manifest_attestation_targets_the_pushed_image_digest():
+    run = manifest_step(MANIFEST_ATTEST)
+    assert (
+        f"docker run --rm --network none --entrypoint cat {IMAGE_BY_DIGEST}"
+        " /opt/nemar/pipeline-manifest.json > pipeline-manifest.json"
+    ) in run
+    assert f"cosign attest --yes --type {MANIFEST_TYPE}" in run
+    assert f"--predicate predicate.json {IMAGE_BY_DIGEST}" in run
+    assert 'if before != os.environ["IMAGE_DIGEST"]:' in run
+
+
+def test_pipeline_manifest_verification_uses_the_image_signing_identity():
+    run = manifest_step(MANIFEST_VERIFY)
+    assert f"cosign verify-attestation --type {MANIFEST_TYPE}" in run
+    assert '--certificate-identity-regexp "$SIGNING_IDENTITY"' in run
+    assert "--certificate-oidc-issuer https://token.actions.githubusercontent.com" in run
+    assert f"{IMAGE_BY_DIGEST} > verified-attestations.jsonl" in run
+
+
+@pytest.mark.parametrize("case", ["equal", "different", "empty"])
+def test_pipeline_manifest_verification_requires_the_exact_predicate(tmp_path, case):
+    run = manifest_step(MANIFEST_COMPARE)
+    predicate = {
+        "manifest_text": "{}",
+        "manifest_sha256": "a" * 64,
+        "sif_digest": "sha256:" + "b" * 64,
+    }
+    (tmp_path / "predicate.json").write_text(json.dumps(predicate), encoding="utf-8")
+    if case == "different":
+        predicate["manifest_text"] = '{ "other": true }'
+    statement = json.dumps({"predicate": predicate}).encode()
+    envelope = json.dumps({"payload": base64.b64encode(statement).decode()})
+    (tmp_path / "verified-attestations.jsonl").write_text(
+        "" if case == "empty" else envelope + "\n", encoding="utf-8"
+    )
+    done = subprocess.run(
+        ["bash", "-c", run], cwd=tmp_path, capture_output=True, text=True, check=False
+    )
+    assert (done.returncode == 0) == (case == "equal"), done.stderr
+    if case != "equal":
+        assert "the verified pipeline manifest predicate differs" in done.stderr
+
+
+def test_pipeline_manifest_attestation_checks_that_the_digest_did_not_change():
+    run = manifest_step(MANIFEST_DIGEST)
+    assert 'open("image-before-attestation.json")' in run
+    assert (
+        'oras manifest fetch --descriptor "ghcr.io/nemarorg/nemar-python:${VERSION}-${FLAVOR}"'
+        in run
+    )
+    assert 'if [[ "$after" != "$before" ]]; then' in run
+    assert "exit 1" in run
+
+
+def test_the_manifest_is_verified_before_the_digest_record_is_written():
+    names = [s.get("name") for s in image_steps("sign")]
+    ordered = [
+        "Sign the SIF artifact digest and verify the signature",
+        MANIFEST_ATTEST,
+        MANIFEST_VERIFY,
+        MANIFEST_COMPARE,
+        MANIFEST_DIGEST,
+        "Write the digest record",
+    ]
+    positions = [names.index(name) for name in ordered]
+    assert positions == sorted(positions)
+    assert 'record["manifest_sha256"] = ' in manifest_step("Write the digest record")
 
 
 # the runner release workflow (S4) ----------------------------------------------------------------------
@@ -1741,6 +1825,7 @@ def test_the_nemar_cli_advisories_are_a_workflow_of_their_own_that_never_fails()
         "nemar-cli-observation-latest",
         "nemar-cli-tapis-latest",
         "nemar-cli-progress-latest",
+        "nemar-cli-manifest-pin",
         "nemar-cli-runner-facts-latest",
     }
     for name, job in document["jobs"].items():
