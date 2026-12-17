@@ -67,7 +67,9 @@ def test_the_manifest_prints_the_image_and_recipe_facts(cli, image_files, flavor
     assert ica["terminal_exits"] == exits | {"17": "ica_data_gated"}
     assert floor["pre_checks"] == list(floor_steps.PRE_CHECKS)
     assert ica["pre_checks"] == list(ica_steps.PRE_CHECKS)
-    assert floor["plugins"] == []
+    assert floor["plugins"] == [
+        {"name": name, "version": version} for name, version in getattr(floor_steps, "PLUGINS", ())
+    ]
     assert ica["plugins"] == [
         {"name": name, "version": version} for name, version in ica_steps.PLUGINS
     ]
@@ -82,6 +84,18 @@ def test_the_manifest_prints_the_image_and_recipe_facts(cli, image_files, flavor
     }
     assert "outputs" not in ica
     assert "resources" not in ica
+
+
+def test_the_manifest_reads_plugins_declared_by_floor(cli, image_files, monkeypatch):
+    declared_plugins = ica_steps.PLUGINS[:1]
+    monkeypatch.setattr(floor_steps, "PLUGINS", declared_plugins, raising=False)
+    code, text, err = cli("manifest")
+    assert (code, err) == (0, "")
+    floor = json.loads(text)["pipelines"][0]
+    assert floor["id"] == "nemar-floor"
+    assert floor["plugins"] == [
+        {"name": name, "version": version} for name, version in declared_plugins
+    ]
 
 
 @pytest.mark.parametrize("missing", [0, 1], ids=["build", "flavor"])

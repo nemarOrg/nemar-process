@@ -1,8 +1,8 @@
-"""The recipes' checkpoint maps through the real registry, and what ``Recipe`` refuses (ADR 0134).
+"""The structure of recipe checkpoint maps and what ``Recipe`` refuses.
 
-``tests/contract/test_checkpoint_maps.py`` compares the literal maps with the pinned vectors as text;
-this module checks them through ``REGISTRY`` (variants included), that the step ids the recipes name
-are all in their maps, and that ``Recipe`` refuses a map the progress contract cannot carry.
+``tests/contract/test_checkpoint_maps.py`` checks the literal maps against the pipeline manifest
+contract. These tests exercise the recipe registry and variants, step order and placement,
+and invalid maps. The pinned progress vectors exercise the launcher's counting rules.
 """
 
 from __future__ import annotations
@@ -20,16 +20,12 @@ from nemar_process.nemar_ica import steps as ica_steps
 from nemar_process.recipes import REGISTRY
 
 ROOT = Path(__file__).resolve().parents[2]
-VECTORS = json.loads((ROOT / "tests" / "contract" / "compute-progress-vectors.json").read_text())
 RECORD_STEP = "record"
 
 
 @pytest.mark.parametrize("name", sorted(REGISTRY))
-def test_every_value_of_a_recipe_reports_the_pinned_map(name):
+def test_each_variant_reports_its_recipes_map(name):
     recipe = REGISTRY[name]
-    pinned = [(c["checkpoint"], tuple(c["steps"])) for c in VECTORS["maps"][name]["checkpoints"]]
-    assert list(recipe.checkpoints) == pinned
-    assert recipe.version == VECTORS["maps"][name]["version"]
     for variant in recipe.variants:
         assert variant.checkpoints == recipe.checkpoints
 
@@ -63,12 +59,11 @@ def test_each_input_of_the_floor_states_the_steps_its_map_counts():
 
 
 def test_the_ica_map_is_the_floors_steps_then_its_own():
-    """Then its quality plugin, a step of the table and the record that STEP_ORDER does not list."""
-    from nemar_launch.checkpoints import RECIPE_PLUGIN_STEPS
-
+    """Then its quality plugins, which the table and record list after STEP_ORDER."""
+    plugin_steps = tuple(name for name, _ in ica_steps.PLUGINS)
     mapped = without_pre_checks(ica_steps.CHECKPOINTS, ica_steps.PRE_CHECKS)
-    assert mapped == floor_steps.STEP_ORDER + ica_steps.STEP_ORDER + RECIPE_PLUGIN_STEPS
-    assert dict(ica_steps.CHECKPOINTS)["quality"] == RECIPE_PLUGIN_STEPS
+    assert mapped == floor_steps.STEP_ORDER + ica_steps.STEP_ORDER + plugin_steps
+    assert dict(ica_steps.CHECKPOINTS)["quality"] == plugin_steps
     assert set(ica_steps.PRE_CHECKS) <= set(dict(ica_steps.CHECKPOINTS)["preprocess"])
     preprocess = dict(ica_steps.CHECKPOINTS)["preprocess"]
     assert "qc" in preprocess  # the floor's qc, re-run as preparation, is not ica's quality

@@ -16,6 +16,7 @@ Abbreviations: continuous integration (CI), JavaScript Object Notation (JSON), S
 | The table of wire cases: about five hundred values of `NEMAR_LAUNCH_SPEC`, each with the answer the contract gives (every rule, every edge, the order of the rules) | nemar-cli's `decodeLaunchSpecEnv`, written out by `scripts/gen_wire_cases.ts` | `tests/launcher/fixtures/wire_cases.json`, replayed by `tests/launcher/test_wire_cases.py` |
 | The golden vectors: the JSON text and its digest, and the environment value (1022 and 842 characters, the second holding `-` and `_`) and its digest | nemar-cli's `test/compute-contract.unit.test.ts` | `tests/launcher/test_golden.py` |
 | The live progress object `nemar.progress.v1` (ADR 0134): a JSON Schema (draft 2020-12, every object closed), and the counting vectors (input rows, the outcomes and counts nemar-cli's rules give for them, and each recipe version's checkpoint map) | `shared/contract/compute-progress.schema.json`, `shared/contract/compute-progress-vectors.json` | `launcher/schema/compute-progress.v1.json`, byte for byte; `tests/contract/compute-progress-vectors.json`, byte for byte |
+| The image's pipeline manifest `nemar.pipeline-manifest.v1` and its validation vectors | `shared/contract/pipeline-manifest.v1.schema.json`, `shared/contract/pipeline-manifest-vectors.v1.json` | `recipes/nemar_process/common/contract/pipeline-manifest.v1.schema.json` and `tests/contract/pipeline-manifest-vectors.v1.json`, byte for byte |
 | What a quality plugin is checked against (ADR 0134 decision 6, ADR 0137): the plugin manifest schema `nemar.plugin-manifest.v1` and its vectors, the vendored neuroschema bundle and its view registry, and the naming vectors of nemar-cli's port of `common/naming.py` | `shared/contract/plugin-manifest.schema.json`, `shared/contract/plugin-manifest-vectors.json`, `shared/contract/neuroschema/dataset.bundle.json`, `shared/contract/neuroschema/views/registry.json`, `shared/contract/compute-naming-vectors.json` | `recipes/nemar_process/common/contract/plugin-manifest.v1.json`, `tests/contract/plugin-manifest-vectors.json`, `recipes/nemar_process/common/contract/neuroschema.bundle.json`, `recipes/nemar_process/common/contract/views-registry.json`, `tests/contract/compute-naming-vectors.json`, byte for byte |
 | The standalone entry's documents (ADR 0134 decision 8): the local launch specification `nemar.local-launch.v1`, the recipe progress file `nemar.recipe-progress.v1` and the results report `nemar.results-report.v1` | `shared/contract/compute-local-launch.schema.json`, `shared/contract/compute-recipe-progress.schema.json`, `shared/contract/compute-results-report.schema.json` | `launcher/schema/compute-local-launch.v1.json`, `launcher/schema/compute-recipe-progress.v1.json`, `launcher/schema/compute-results-report.v1.json`, byte for byte |
 | The runner-fact lists (card D6 of nemar-cli's derivative-store-direct plan): the private file a product's runner facts go to, and the JSON members and table columns that state a runner fact | `shared/contract/derivative-public-view.ts` (`PRIVATE_FILES`, `RUNNER_FACT_KEYS`, `RUNNER_FACT_PARENTED`, `RUNNER_FACT_COLUMNS`) | `recipes/nemar_process/common/contract/runner-facts.json`, what bun prints for the four lists |
@@ -175,7 +176,33 @@ uv run --frozen --group runtime --extra cpu pytest tests/recipes/test_plugin_man
 A change to the progress path (`ProgressPath`) moves three readers here: the launcher's `checkpoints.PATH_RE`, the runner's `contract.PROGRESS_PATH_RE` and the schema copy; the drift test holds each to the schema's pattern, and the launcher's change moves `notes.launcher_sha256` in `deploy/tapis/apps/nemar-launch.json` (`uv run python scripts/build_launcher_zip.py --check`).
 
 Use `${REF}` with braces: in zsh, `"$REF:shared"` reads `:s` as a history modifier.
-A recipe whose version or checkpoint map changes needs nemar-cli's registry and vectors to change with it, and this pin to move: the Worker refuses a report whose checkpoints differ from the recipe version's (`checkpoints_differ`).
+The launcher uses the progress pin and counting vectors.
+Recipe checkpoint maps follow the pipeline manifest contract.
+
+## The pipeline manifest contract
+
+`tests/contract/nemar-cli-manifest-pin.json` records the nemar-cli commit and each copy's SHA-256 and byte count.
+`tests/contract/test_manifest_drift.py` checks those values locally and compares the copies byte for byte with their source when the pinned commit is available.
+CI's `launcher` job checks out that commit into `.nemar-cli-manifest` and requires the comparison.
+With either `NEMAR_REQUIRE_DRIFT=1` or `NEMAR_REQUIRE_MANIFEST_DRIFT=1`, an unavailable source comparison fails.
+
+To bump the pin after changing the contract in nemar-cli, copy both upstream files from the new commit:
+
+```bash
+NEMAR_CLI=/path/to/nemar-cli
+REF=<the new nemar-cli commit, 40 hex digits>
+SCHEMA=recipes/nemar_process/common/contract/pipeline-manifest.v1.schema.json
+VECTORS=tests/contract/pipeline-manifest-vectors.v1.json
+git -C "$NEMAR_CLI" show "${REF}:shared/contract/pipeline-manifest.v1.schema.json" > "$SCHEMA"
+git -C "$NEMAR_CLI" show "${REF}:shared/contract/pipeline-manifest-vectors.v1.json" > "$VECTORS"
+shasum -a 256 "$SCHEMA" "$VECTORS"
+wc -c "$SCHEMA" "$VECTORS"
+# Update ref and each entry's sha256 and bytes in tests/contract/nemar-cli-manifest-pin.json.
+NEMAR_CLI_MANIFEST_DIR="$NEMAR_CLI" NEMAR_REQUIRE_MANIFEST_DRIFT=1 uv run pytest tests/contract/test_manifest_drift.py tests/contract/test_checkpoint_maps.py
+uv run --frozen --group runtime --extra cpu pytest tests/recipes/test_cli_manifest.py
+```
+
+See [An image attests its own pipeline manifest](decisions/0005-an-image-attests-its-own-pipeline-manifest.md) for the release policy while nemar-cli still uses its compiled registry.
 
 ## The runner-fact lists
 

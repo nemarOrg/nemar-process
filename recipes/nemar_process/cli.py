@@ -2060,13 +2060,13 @@ def manifest_command() -> int:
             "inputs": list(recipe.inputs),
             "checkpoints": checkpoint_document(recipe),
             "pre_checks": list(steps.PRE_CHECKS),
-            "plugins": [],
+            "plugins": [
+                {"name": name, "version": version}
+                for name, version in getattr(steps, "PLUGINS", ())
+            ],
             "terminal_exits": terminal_exits,
         }
         if key == "nemar-ica":
-            pipeline["plugins"] = [
-                {"name": name, "version": version} for name, version in ica_steps.PLUGINS
-            ]
             pipeline["terminal_exits"] = terminal_exits | {
                 str(code): word for word, code in GATED_EXITS.items()
             }

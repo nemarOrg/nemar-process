@@ -94,7 +94,8 @@ jobs:
 
           runtime = ("pyproject.toml", "uv.lock", ".python-version")
           shared = (*runtime, "tests/standin/*", "tests/fixtures/dataset/*", "scripts/build_launcher_zip.py")
-          launch = ("launcher/*", "runner/*", "tests/launcher/*", "tests/runner/*", "tests/contract/*")
+          launch = ("launcher/*", "runner/*", "tests/launcher/*", "tests/runner/*", "tests/contract/*",
+                    "recipes/nemar_process/common/contract/pipeline-manifest.v1.schema.json")
           observer = ("observer/*", "tests/observer/*", "scripts/build_observer_zip.py")
           groups = {
               "launcher": (*shared, *launch, *observer, "tests/e2e/*", "tests/release/*",
@@ -158,6 +159,8 @@ jobs:
       # commit, and compared through the same checkout and the same requirement.
       NEMAR_REQUIRE_PROGRESS_DRIFT: "1"
       NEMAR_CLI_PROGRESS_DIR: ${{ github.workspace }}/.nemar-cli-progress
+      NEMAR_REQUIRE_MANIFEST_DRIFT: "1"
+      NEMAR_CLI_MANIFEST_DIR: ${{ github.workspace }}/.nemar-cli-manifest
       # The runner protocol schema is pinned at the same commit (it refers to the progress schema), so
       # the same checkout serves its drift test, which is required here too.
       NEMAR_REQUIRE_RUNNER_DRIFT: "1"
@@ -218,6 +221,24 @@ jobs:
             /shared/
             /backend/src/routes/callbacks/compute-job-callbacks.ts
             /backend/src/services/compute-records.ts
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+
+      - name: Read the nemar-cli pin of the pipeline manifest
+        if: ${{ needs.changes.outputs.launcher == 'true' }}
+        id: manifest-pin
+        run: echo "ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-manifest-pin.json"))["ref"])')" >> "$GITHUB_OUTPUT"
+
+      - name: Check out nemar-cli at the pipeline manifest pin
+        if: ${{ needs.changes.outputs.launcher == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nemarOrg/nemar-cli
+          ref: ${{ steps.manifest-pin.outputs.ref }}
+          path: .nemar-cli-manifest
+          sparse-checkout: |
+            /shared/contract/pipeline-manifest.v1.schema.json
+            /shared/contract/pipeline-manifest-vectors.v1.json
           sparse-checkout-cone-mode: false
           fetch-depth: 1
 

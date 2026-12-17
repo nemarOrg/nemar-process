@@ -47,9 +47,8 @@ STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 
 # The checkpoints nemar-ica reports progress at (ADR 0134 decision 2), over the whole run: the floor's
 # steps it re-runs first, then its own. The floor's `qc`, re-run here as preparation for the
-# decomposition, is `preprocess`; so are ASR and the re-reference. A literal, like the floor's:
-# nemar-cli's registry holds the same map, and tests/contract/test_checkpoint_maps.py compares this text
-# with the pinned vectors.
+# decomposition, is `preprocess`; so are ASR and the re-reference. The image's pipeline manifest
+# declares this map, and tests/contract/test_checkpoint_maps.py checks it against the manifest contract.
 CHECKPOINTS = (
     ("import", ("load", "signal_channels")),
     (

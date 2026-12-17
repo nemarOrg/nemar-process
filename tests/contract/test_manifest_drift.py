@@ -40,6 +40,9 @@ def test_the_manifest_copy_matches_nemar_cli(name):
                 assert (ROOT / entry["copy"]).read_bytes() == shown.stdout, entry["copy"]
                 return
     message = f"Set NEMAR_CLI_MANIFEST_DIR to a checkout with commit {PIN['ref']}."
-    if os.environ.get("NEMAR_REQUIRE_MANIFEST_DRIFT") == "1":
+    if "1" in (
+        os.environ.get("NEMAR_REQUIRE_MANIFEST_DRIFT"),
+        os.environ.get("NEMAR_REQUIRE_DRIFT"),
+    ):
         pytest.fail(message)
     pytest.skip(message)

@@ -1477,6 +1477,28 @@ def test_the_launcher_matrix_keeps_both_pythons_and_the_docker_job_follows_it():
     assert keys[keys.index("launcher") + 1] == "docker"  # tests/runner slices the text between them
 
 
+def test_launcher_ci_requires_drift_against_the_manifest_pin():
+    launcher = load("ci.yml")["jobs"]["launcher"]
+    env = launcher["env"]
+    assert env["NEMAR_REQUIRE_MANIFEST_DRIFT"] == "1"
+    with (ROOT / "tests/contract/nemar-cli-manifest-pin.json").open() as file:
+        pin = json.load(file)
+    (read_pin,) = (step for step in launcher["steps"] if step.get("id") == "manifest-pin")
+    assert "tests/contract/nemar-cli-manifest-pin.json" in read_pin["run"]
+    (checkout,) = (
+        step
+        for step in launcher["steps"]
+        if step.get("with", {}).get("ref") == "${{ steps.manifest-pin.outputs.ref }}"
+    )
+    assert read_pin["if"] == checkout["if"] == "${{ " + LAUNCHER_CHANGED + " }}"
+    config = checkout["with"]
+    assert config["repository"] == pin["repository"]
+    assert env["NEMAR_CLI_MANIFEST_DIR"] == "${{ github.workspace }}/" + config["path"]
+    assert config["sparse-checkout"].splitlines() == [
+        "/" + entry["source"] for entry in pin["copies"].values()
+    ]
+
+
 def names_of_fold() -> tuple[str, ...]:
     return (
         "Check out nemar-cli in full at the pinned commit (the stack runs from it)",

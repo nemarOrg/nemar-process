@@ -1,6 +1,6 @@
-# 0005. An image attests its own pipeline manifest
+# 0005: An image attests its own pipeline manifest
 
-Accepted by the owner on 2026-12-15 (nemarOrg/nemar-cli#3216).
+Status: accepted by the owner on 2026-12-15 (nemarOrg/nemar-cli#3216).
 
 ## Decision
 
@@ -21,6 +21,7 @@ The job verifies the predicate and checks the published image digest again befor
 Recipes declare their maps in the image.
 Tests check that checkpoints are in contract order and every recipe step is counted once.
 The pinned progress vectors continue to exercise the launcher's counting rules.
+Until nemar-cli 0.10.78 is in production, the owner requires a matching nemar-cli registry change before releasing an image that changes a recipe version or checkpoint map.
 
 ## Fallback
 
