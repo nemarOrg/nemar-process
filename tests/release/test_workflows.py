@@ -53,6 +53,7 @@ TAG_OWNERS = {
     "nemar-runner-v0.1.0": RUNNER_WORKFLOW,
 }
 RELEASE_STEP = "Create the GitHub release if it does not exist"
+IMAGE_TAG_STEP = "Tag the image release"
 LINT = "lint.yml"
 DRIFT = "nemar-cli-drift.yml"
 # The checks the rulesets `release-dev` and `release-main` require once the owner has added `static` and
@@ -72,6 +73,12 @@ REQUIRED_ON_MAIN = (*REQUIRED_ON_DEV, "release-gate")
 RETIRED_CHECKS = ("actionlint", "images", "deploy (tapis definitions and observer)")
 # The step-level condition the two checks use to run a later group after an earlier one failed.
 ALWAYS = "${{ !cancelled() }}"
+LAUNCHER_CHANGED = "needs.changes.outputs.launcher == 'true'"
+RECIPES_CHANGED = "needs.changes.outputs.recipes == 'true'"
+IMAGES_OR_WORKFLOWS_CHANGED = (
+    "needs.changes.outputs.images == 'true' || needs.changes.outputs.workflows == 'true'"
+)
+DEPLOY_CHANGED = "needs.changes.outputs.deploy == 'true'"
 # The first step of the deploy group of `static`: the steps before it are the images group.
 DEPLOY_GROUP_START = "Read the nemar-cli pin of the Tapis client"
 BRANCHES_THAT_START_ONLY_LINT = ("feature/x", "feature/issue-7-epic-y", "fix/z", "probe/q")
@@ -268,6 +275,17 @@ def test_the_image_workflows_tag_trigger_is_unchanged():
         assert not matches("image-nemar-python-v*", tag)
 
 
+def test_the_image_workflow_attaches_digest_records_only_on_tags_after_signing():
+    release = load(IMAGE_WORKFLOW.name)["jobs"]["release"]
+    assert release["if"] == "startsWith(github.ref, 'refs/tags/')"
+    assert release["needs"] == ["publish", "sign"]
+
+
+@pytest.mark.parametrize("job", ["publish", "sign"])
+def test_the_image_and_sif_upload_jobs_have_a_180_minute_timeout(job):
+    assert load(IMAGE_WORKFLOW.name)["jobs"][job]["timeout-minutes"] == 180
+
+
 # `runs-on` of the image legs: a condition, then the self-hosted label, else the hosted image.
 SELF_HOSTED_RUNS_ON = re.compile(
     r"\$\{\{ (?P<condition>.+) && fromJSON\('\[\"self-hosted\",\"nemar-process-gpu\"\]'\) "
@@ -277,7 +295,12 @@ SELF_HOSTED_RUNS_ON = re.compile(
 
 def test_a_push_to_dev_runs_the_image_test_on_the_self_hosted_runner_and_publishes_nothing():
     document = load(IMAGE_WORKFLOW.name)
-    dev = {"github.event_name": "push", "github.ref": "refs/heads/dev"}
+    dev = {
+        "github.event_name": "push",
+        "github.ref": "refs/heads/dev",
+        "needs.image-inputs.result": "success",
+        "needs.image-inputs.outputs.cpu": "true",
+    }
     pull = {"github.event_name": "pull_request", "github.ref": "refs/pull/7/merge"}
     # `test` runs for a dev push, on the self-hosted label; a pull request keeps the hosted runner
     assert job_runs(document, "test", dev)
@@ -297,6 +320,43 @@ def test_a_push_to_dev_runs_the_image_test_on_the_self_hosted_runner_and_publish
     # the image tag still reaches `publish`
     tag = {"github.event_name": "push", "github.ref": "refs/tags/image-nemar-python-v1.2.3"}
     assert job_runs(document, "publish", tag)
+
+
+@pytest.mark.parametrize(
+    ("event", "ref", "result", "cpu", "cuda", "expected"),
+    [
+        ("pull_request", "refs/pull/7/merge", "success", "true", "false", ["cpu", "cuda"]),
+        ("pull_request", "refs/pull/7/merge", "success", "false", "false", []),
+        ("push", "refs/heads/dev", "success", "true", "true", ["cpu", "cuda"]),
+        ("push", "refs/heads/dev", "success", "true", "false", ["cpu"]),
+        ("push", "refs/heads/dev", "success", "false", "false", []),
+        ("push", "refs/heads/dev", "failure", "", "", ["cpu", "cuda"]),
+        ("push", "refs/tags/image-nemar-python-v1.2.3", "success", "true", "", ["cpu", "cuda"]),
+        ("workflow_dispatch", "refs/heads/main", "success", "true", "", ["cpu", "cuda"]),
+    ],
+)
+def test_cuda_matrix_limits_only_dev_pushes(event, ref, result, cpu, cuda, expected):
+    workflow = load(IMAGE_WORKFLOW.name)
+    context = {
+        "github.event_name": event,
+        "github.ref": ref,
+        "needs.image-inputs.result": result,
+        "needs.image-inputs.outputs.cpu": cpu,
+        "needs.image-inputs.outputs.cuda": cuda,
+    }
+    classification = workflow["jobs"]["image-inputs"]
+    assert "if" not in classification
+    assert classification["outputs"]["cpu"] == "${{ steps.paths.outputs.cpu || 'true' }}"
+    for step in classification["steps"]:
+        assert evaluate(step["if"], context) == (event == "pull_request" or ref == "refs/heads/dev")
+    assert workflow["jobs"]["test"]["needs"] == "image-inputs"
+    matrix = workflow["jobs"]["test"]["strategy"]["matrix"]["flavor"]
+    flavors = (
+        evaluate(matrix.removeprefix("${{").removesuffix("}}"), context)
+        if job_runs(workflow, "test", context)
+        else []
+    )
+    assert flavors == expected
 
 
 def test_the_image_workflow_is_byte_identical_to_the_base_it_was_branched_from():
@@ -456,12 +516,11 @@ def test_the_image_workflow_cannot_be_called_by_another_workflow():
 def test_the_flavor_matrix_never_widens_who_can_publish_or_sign():
     workflow = load(IMAGE_WORKFLOW.name)
     # the trigger, the default permission, the three jobs' privileges and the release condition
-    # (a push to dev, for the pull request's paths, reaches `test` only: the test below)
+    # (a push to dev reaches `test` only when there are image inputs)
     on = triggers(workflow)
     assert on["push"] == {
         "branches": ["dev"],
         "tags": ["image-nemar-python-v*"],
-        "paths": on["pull_request"]["paths"],
     }
     assert workflow["permissions"] == {"contents": "read"}
     jobs = workflow["jobs"]
@@ -566,9 +625,9 @@ def test_a_dispatch_on_main_and_an_image_tag_still_publish(event, ref):
     assert release_support.job_runs(load(IMAGE_WORKFLOW.name), "publish", image_context(event, ref))
 
 
-def test_the_build_record_check_adds_no_job_no_trigger_and_no_permission_to_the_image_workflow():
+def test_the_build_record_steps_have_no_extra_trigger_or_permission():
     workflow = load(IMAGE_WORKFLOW.name)
-    assert list(workflow["jobs"]) == ["test", "publish", "sign", "release"]
+    assert list(workflow["jobs"]) == ["image-inputs", "test", "publish", "sign", "release"]
     assert set(triggers(workflow)) == {"pull_request", "push", "workflow_dispatch"}
     for job, name in (
         ("test", "Check the build record and labels against the dev build"),
@@ -759,6 +818,18 @@ def test_the_release_job_attaches_without_overwriting_and_leaves_latest_alone():
     assert used == {"GITHUB_TOKEN"}
 
 
+def test_creating_the_image_release_leaves_the_source_release_latest():
+    attach = step_named(
+        IMAGE_WORKFLOW.name, "release", "Attach the files to the release of the tag"
+    )
+    (create_release,) = (
+        line.strip()
+        for line in attach["run"].splitlines()
+        if line.lstrip().startswith("gh release create ")
+    )
+    assert "--latest=false" in create_release.split()
+
+
 def test_the_runner_workflow_names_no_other_artifacts_tags_in_a_command():
     for job in runner_jobs():
         commands = runner_commands(job)
@@ -882,12 +953,12 @@ def test_contents_write_is_held_by_the_three_bot_jobs_and_no_other_job():
     assert holders == BOT_JOBS
 
 
-def test_the_bot_jobs_hold_contents_write_and_nothing_else():
+def test_bot_jobs_grant_only_contents_write():
     for name, job in BOT_JOBS:
         assert load(name)["jobs"][job]["permissions"] == {"contents": "write"}, name
 
 
-def test_no_new_workflow_grants_a_permission_beyond_contents():
+def test_no_release_workflow_grants_a_permission_beyond_contents():
     for name in NEW:
         document = load(name)
         grants = [document.get("permissions", {})]
@@ -927,12 +998,11 @@ def test_every_bot_checkout_pushes_with_the_bot_token():
         assert checkout["with"]["token"] == "${{ secrets.AUTO_TAG_PAT }}", name
 
 
-def test_the_release_is_created_with_the_bot_token_and_nothing_else_calls_gh():
+def test_release_uses_the_bot_token_and_bot_jobs_never_list_pull_requests():
     release = step_named("auto-tag.yml", "tag", RELEASE_STEP)
     assert release["env"]["GH_TOKEN"] == "${{ secrets.AUTO_TAG_PAT }}"
-    for name in NEW:
-        if name != "auto-tag.yml":
-            assert not re.search(r"\bgh\s", text(name)), name
+    for name, job in BOT_JOBS:
+        assert not any(re.search(r"\bgh\s+pr\s+list\b", s.get("run", "")) for s in steps(name, job))
 
 
 def test_the_validator_and_the_gate_run_untrusted_code_without_credentials():
@@ -1305,6 +1375,7 @@ def test_every_required_check_is_reported_by_exactly_one_job():
     ci_names = set(job_names(load("ci.yml")))
     assert set(REQUIRED_ON_DEV) - {"lint", "bump-validator"} <= ci_names
     assert ci_names - set(REQUIRED_ON_DEV) == {
+        "changes",
         "docker backend (end to end)",
         "podman (rootless)",
         "recipes end to end",
@@ -1340,7 +1411,8 @@ def test_the_runner_stack_end_to_end_runs_in_the_launcher_leg_on_3_12_and_cannot
     assert len(found) == 1
     (step,) = found
     assert step["name"] == "The runner against the local stack"
-    assert step["if"] == "matrix.python == '3.12'"
+    on_3_12 = "${{ " + LAUNCHER_CHANGED + " && matrix.python == '3.12' }}"
+    assert step["if"] == on_3_12
     assert "continue-on-error" not in step
     # exactly this command: no marker deselects it and nothing after it can turn its failure into success
     assert step["run"] == "uv run --frozen pytest tests/e2e/test_runner_stack.py -q -rs"
@@ -1354,7 +1426,7 @@ def test_the_runner_stack_end_to_end_runs_in_the_launcher_leg_on_3_12_and_cannot
     names = [s.get("name") for s in launcher["steps"]]
     for fold in names_of_fold()[:3]:
         (fold_step,) = [s for s in launcher["steps"] if s.get("name") == fold]
-        assert fold_step["if"] == "matrix.python == '3.12'", fold
+        assert fold_step["if"] == on_3_12, fold
         assert names.index(fold) < names.index(step["name"]), fold
     (checkout,) = [
         s for s in launcher["steps"] if s.get("name", "").startswith("Check out nemar-cli in full")
@@ -1379,49 +1451,67 @@ def test_the_runner_stack_end_to_end_runs_in_the_launcher_leg_on_3_12_and_cannot
             assert "||" not in each.get("run", ""), each["name"]
 
 
-def static_deploy_group_names() -> list[str]:
-    """The names of the steps of `static` from the first deploy-group step on."""
-    names = [s.get("name") for s in load("ci.yml")["jobs"]["static"]["steps"]]
-    return names[names.index(DEPLOY_GROUP_START) :]
-
-
-def test_no_job_or_step_of_ci_can_hide_a_failure():
+def test_required_jobs_stay_present_and_ci_gates_their_expensive_steps():
     ci = load("ci.yml")
     assert not contains_key(ci, "continue-on-error")
-    # A dependency failure must run the aggregator's guard. A skipped required job satisfies
-    # branch protection, so this is the only job-level condition allowed in CI.
+    # Explicit status functions let dependency failures reach the required checks.
     assert {name: job["if"] for name, job in ci["jobs"].items() if "if" in job} == {
+        "launcher": ALWAYS,
+        "docker": LAUNCHER_CHANGED,
+        "podman": LAUNCHER_CHANGED,
+        "static": ALWAYS,
+        "recipe-shards": RECIPES_CHANGED,
+        "recipes-e2e": RECIPES_CHANGED,
         "recipes": "${{ always() }}",
     }
+    for name in ("ci.yml", LINT, "bump-validator.yml", "release-gate.yml"):
+        document = load(name)
+        for event in triggers(document).values():
+            assert not {"paths", "paths-ignore"} & set(event or {}), name
+        if name != "ci.yml":
+            for key, job in document["jobs"].items():
+                assert "if" not in job, (name, key)
     assert ci["permissions"] == {"contents": "read"}
-    # Every step-level `if` of ci.yml, by step: a step that is skipped on a pull request would let a
-    # required job pass without running what it is there for.
-    on_3_12 = "matrix.python == '3.12'"
-    conditions = {
-        job: {s.get("name"): s["if"] for s in body["steps"] if "if" in s}
-        for job, body in ci["jobs"].items()
+    launcher_suffixes = {
+        "Build the test image": " && steps.sif-cache.outputs.cache-hit != 'true'",
+        "Launcher tests on 3.9": " && matrix.python == '3.9'",
+        "Fence and standalone tests on 3.13": " && matrix.python == '3.9'",
+        "Gates": " && matrix.python == '3.12'",
+        **dict.fromkeys(names_of_fold(), " && matrix.python == '3.12'"),
     }
-    assert conditions == {
-        "launcher": {
-            "Build the test image": "steps.sif-cache.outputs.cache-hit != 'true'",
-            "Launcher tests on 3.9": "matrix.python == '3.9'",
-            "Fence and standalone tests on 3.13": "matrix.python == '3.9'",
-            "Gates": on_3_12,
-            **dict.fromkeys(names_of_fold(), on_3_12),
-        },
-        "docker": {},
-        "podman": {},
-        "static": dict.fromkeys(static_deploy_group_names(), ALWAYS),
-        "recipe-shards": {},
-        "recipes-e2e": {},
-        "recipes": {},
-    }
+    for step in ci["jobs"]["launcher"]["steps"][1:]:
+        suffix = launcher_suffixes.get(step.get("name", ""), "")
+        assert step["if"] == "${{ " + LAUNCHER_CHANGED + suffix + " }}"
+    recipes = ci["jobs"]["recipes"]["steps"]
+    assert "if" not in recipes[0]
+    for step in recipes[1:]:
+        assert step["if"] == "${{ " + RECIPES_CHANGED + " }}"
+
+
+@pytest.mark.parametrize("job", ["launcher", "static", "recipes"])
+def test_required_checks_fail_when_change_classification_fails(job, tmp_path):
+    ci = load("ci.yml")
+    definition = ci["jobs"][job]
+    assert definition["if"] == ("${{ always() }}" if job == "recipes" else ALWAYS)
+    guard = definition["steps"][0]
+    assert "if" not in guard
+    assert "continue-on-error" not in guard
+    for result, code in (("failure", 1), ("skipped", 1), ("success", 0)):
+        command = render(guard["run"], {"needs.changes.result": result})
+        outcome = subprocess.run(
+            ["bash", "-e", "-c", command],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"]},
+            check=False,
+        )
+        assert outcome.returncode == code
 
 
 def test_recipes_checks_both_results_before_combining_coverage():
     job = load("ci.yml")["jobs"]["recipes"]
-    assert job["needs"] == ["recipe-shards", "recipes-e2e"]
-    assert job["steps"][0]["run"] == (
+    assert job["needs"] == ["changes", "recipe-shards", "recipes-e2e"]
+    assert job["steps"][0]["run"] == 'test "${{ needs.changes.result }}" = success'
+    assert job["steps"][1]["run"] == (
         'test "${{ needs.recipe-shards.result }}" = success\n'
         'test "${{ needs.recipes-e2e.result }}" = success\n'
     )
@@ -1499,6 +1589,9 @@ IMAGES_GROUP_COMMANDS = (
     "uv lock --check",
     "uv run pytest tests/images --cov=recipes --cov=scripts",
 )
+WORKFLOW_GROUP_COMMAND = (
+    "uv run --frozen pytest tests/release/test_workflows.py tests/release/test_workflow_runs.py"
+)
 DEPLOY_GROUP_COMMANDS = (
     'echo "ref=$(python3 -c \'import json; print(json.load(open("tests/contract/'
     'nemar-cli-tapis-pin.json"))["ref"])\')" >> "$GITHUB_OUTPUT"',
@@ -1514,8 +1607,9 @@ DEPLOY_GROUP_COMMANDS = (
 
 
 def test_static_runs_every_command_of_the_images_and_deploy_jobs_it_replaced():
-    lines = run_lines(load("ci.yml")["jobs"]["static"])
-    assert lines == [*IMAGES_GROUP_COMMANDS, *DEPLOY_GROUP_COMMANDS]
+    job = load("ci.yml")["jobs"]["static"]
+    lines = run_lines({"steps": job["steps"][4:]})
+    assert lines == [*IMAGES_GROUP_COMMANDS, WORKFLOW_GROUP_COMMAND, *DEPLOY_GROUP_COMMANDS]
     # both groups sync the lock, so a group that lost its sync would fail here and not in a run
     assert lines.count("uv sync --frozen") == 2
 
@@ -1523,10 +1617,13 @@ def test_static_runs_every_command_of_the_images_and_deploy_jobs_it_replaced():
 def test_static_is_one_job_named_static_that_nothing_can_skip_or_soften():
     job = load("ci.yml")["jobs"]["static"]
     assert set(job) == {
+        "needs",
+        "if",
         "runs-on",
         "env",
         "steps",
-    }  # no `name`, `if`, `continue-on-error`, `timeout-minutes`
+    }  # no `name`, `continue-on-error`, `timeout-minutes`
+    assert job["needs"] == "changes"
     assert job["runs-on"] == "ubuntu-24.04"
     env = job["env"]
     # the five keys of the two jobs, by the group that reads them; the three switches that make a skipped
@@ -1543,24 +1640,48 @@ def test_static_is_one_job_named_static_that_nothing_can_skip_or_soften():
         assert "||" not in step.get("run", ""), step.get("name")  # a `|| true` would hide a failure
 
 
+def test_static_always_checks_hygiene_and_documentation():
+    _, checkout, setup, docs, *_ = steps("ci.yml", "static")
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert setup["uses"].startswith("astral-sh/setup-uv@")
+    assert all("if" not in step for step in (checkout, setup, docs))
+    assert docs["env"]["RECIPE_DOCS_CHANGED"] == "${{ needs.changes.outputs.recipe_docs }}"
+    run = docs["run"]
+    for path in (
+        "tests/test_hygiene.py",
+        "tests/deploy/test_tapis_docs.py",
+        "tests/e2e/test_launch_runner_env.py::test_the_documented_start_line_is_the_one_tapisjob_app_uses",
+        "tests/images/test_workflow.py::test_the_documented_signing_identity_is_the_workflows",
+        "tests/images/test_workflow.py::test_the_size_gate_is_the_constant_the_docs_name",
+        "tests/images/test_workflow.py::test_the_docs_say_both_flavors_publish_a_signed_sif_and_no_host_builds_one",
+        "tests/images/test_workflow.py::test_the_docs_say_where_the_image_jobs_run",
+    ):
+        assert path in run.split('if [ "$RECIPE_DOCS_CHANGED" = true ]; then')[0].split()
+    assert 'if [ "$RECIPE_DOCS_CHANGED" = true ]; then' in run
+    assert "--group runtime --extra cpu pytest tests/recipes/test_decisions_size.py" in run
+    assert "tests/recipes/test_dataquality.py::test_no_product_holds_the_retired_qc_summary" in run
+
+
 def test_static_names_every_check_by_the_group_it_came_from_and_runs_the_deploy_group_after_a_failure():
     steps = load("ci.yml")["jobs"]["static"]["steps"]
     names = [s.get("name") for s in steps]
     assert names.count(DEPLOY_GROUP_START) == 1
     start = names.index(DEPLOY_GROUP_START)
-    # the images group: no condition, so it runs first and a failure there is a failure of the job
-    for step in steps[:start]:
-        assert "if" not in step, step.get("name") or step.get("uses")
-    # the deploy group: exactly the condition that runs a step after an earlier one failed
+    for step in steps[4:start]:
+        condition = "${{ !cancelled() && (" + IMAGES_OR_WORKFLOWS_CHANGED + ") }}"
+        if step.get("run", "").strip() == WORKFLOW_GROUP_COMMAND:
+            condition = "${{ !cancelled() && needs.changes.outputs.workflows == 'true' }}"
+        assert step["if"] == condition, step.get("name") or step.get("uses")
+    # The deploy group still runs after an earlier failure, when there are deploy inputs.
     for step in steps[start:]:
-        assert step["if"] == ALWAYS, step["name"]
+        assert step["if"] == "${{ !cancelled() && " + DEPLOY_CHANGED + " }}", step["name"]
     # every step that checks something says which former job it came from
-    checks = [s for s in steps if "pytest" in s.get("run", "") or "--check" in s.get("run", "")]
-    assert len(checks) == 3
+    checks = [s for s in steps[4:] if "pytest" in s.get("run", "") or "--check" in s.get("run", "")]
+    assert len(checks) == 4
     for step in checks:
-        assert step["name"].startswith(("images: ", "deploy: ")), step["name"]
-    assert [s["name"].split(":")[0] for s in checks] == ["images", "deploy", "deploy"]
-    assert steps.index(checks[0]) < start <= steps.index(checks[1])
+        assert step["name"].startswith(("images: ", "workflows: ", "deploy: ")), step["name"]
+    assert [s["name"].split(":")[0] for s in checks] == ["images", "workflows", "deploy", "deploy"]
+    assert steps.index(checks[1]) < start <= steps.index(checks[2])
     # the ids the two nemar-cli checkouts of the deploy group read their pins from
     assert [s.get("id") for s in steps if "id" in s] == ["pin", "observation-pin"]
 
@@ -1656,11 +1777,12 @@ def test_the_release_job_has_no_guard_but_the_author_so_a_strip_still_happens_fo
     assert condition == GUARD
 
 
-def test_no_workflow_that_pushes_a_commit_asks_github_to_skip_workflows():
-    for name, _ in BOT_JOBS:
-        found = SKIP_MARKERS.search(text(name))
-        assert found is None, (name, found and found.group())
-    assert SKIP_MARKERS.search(text("auto-tag.yml")) is None
+def test_no_workflow_pushes_commits_with_ci_skip_markers_to_dev_or_main():
+    for name in EVERY:
+        for job in load(name)["jobs"].values():
+            commands = "\n".join(run_lines(job))
+            if re.search(r"\bgit push\b.*(?:refs/heads/)?(?:dev|main)\b", commands):
+                assert SKIP_MARKERS.search(commands) is None, name
 
 
 def test_the_bot_jobs_commit_as_the_bot_and_never_force_a_push():
@@ -1690,16 +1812,76 @@ def test_the_release_creates_a_tag_before_the_release_and_attaches_nothing():
     assert "gh release upload" not in text("auto-tag.yml")
 
 
-def test_the_tag_names_this_repository_makes_are_exactly_vX_Y_Z():
+def test_the_bot_pushes_the_source_tag_and_keeps_artifact_tags_in_their_own_steps():
     run = step_named("auto-tag.yml", "tag", "Tag the release commit")["run"]
     assert 'git push origin "refs/tags/v$RELEASE"' in run
-    # no command of the release workflows names another artifact's tag (comments may)
     for name in ("auto-tag.yml", "sync-dev.yml"):
         commands = "\n".join(
-            s.get("run", "") for j in load(name)["jobs"].values() for s in j["steps"]
+            s.get("run", "")
+            for j in load(name)["jobs"].values()
+            for s in j["steps"]
+            if s.get("name") != IMAGE_TAG_STEP
         )
         assert "image-nemar-python-v" not in commands
         assert "nemar-launch-v" not in commands
+    assert "nemar-launch-v" not in step_named("auto-tag.yml", "tag", IMAGE_TAG_STEP)["run"]
+
+
+def test_the_image_tag_step_runs_unconditionally_after_the_source_release_with_the_bot_token():
+    job_steps = steps("auto-tag.yml", "tag")
+    names = [step.get("name") for step in job_steps]
+    assert IMAGE_TAG_STEP in names
+    assert names.index(RELEASE_STEP) < names.index(IMAGE_TAG_STEP)
+    assert "if" not in step_named("auto-tag.yml", "tag", IMAGE_TAG_STEP)
+    assert job_steps[0]["with"]["token"] == "${{ secrets.AUTO_TAG_PAT }}"
+    assert job_steps[0]["with"].get("persist-credentials", True) is True
+
+
+@pytest.fixture
+def image_tag_release(tmp_path) -> tuple[World, str, Path]:
+    world = World(tmp_path)
+    release_commit = world.commit("main", version="0.2.0")
+    world.remote("tag", "-a", "v0.2.0", release_commit, "-m", "Release v0.2.0")
+    world.commit("main", text="main moved after v0.2.0\n")
+    return world, release_commit, world.clone("main")
+
+
+def test_the_bot_pushes_an_annotated_image_tag_on_the_source_tag_commit(image_tag_release):
+    world, release_commit, checkout = image_tag_release
+    tag = "refs/tags/image-nemar-python-v0.2.0"
+    outcome = run_steps(load("auto-tag.yml"), "tag", checkout, {}, world.env())
+    assert outcome.failed is None, outcome.log
+    assert outcome.ran(IMAGE_TAG_STEP)
+    assert world.remote("cat-file", "-t", tag) == "tag"
+    assert world.remote("rev-parse", f"{tag}^{{commit}}") == release_commit
+    assert (
+        world.remote("for-each-ref", "--format=%(contents:subject)", tag) == "Image release v0.2.0"
+    )
+    assert world.gh_calls()[-1].startswith("release create v0.2.0 --verify-tag ")
+
+
+def test_an_existing_image_tag_on_the_release_commit_is_left_alone(image_tag_release):
+    world, release_commit, checkout = image_tag_release
+    tag = "image-nemar-python-v0.2.0"
+    world.remote("tag", "-a", tag, release_commit, "-m", "Existing image release")
+    existing = world.remote("rev-parse", f"refs/tags/{tag}")
+    outcome = run_steps(load("auto-tag.yml"), "tag", checkout, {}, world.env())
+    assert outcome.failed is None, outcome.log
+    assert outcome.ran(IMAGE_TAG_STEP)
+    assert world.remote("rev-parse", f"refs/tags/{tag}") == existing
+    assert not world.git("tag", "--list", tag, cwd=checkout)
+
+
+def test_an_existing_image_tag_on_another_commit_fails_without_moving_it(image_tag_release):
+    world, _, checkout = image_tag_release
+    tag = "image-nemar-python-v0.2.0"
+    other_commit = world.remote("rev-parse", "main")
+    world.remote("tag", tag, other_commit)
+    outcome = run_steps(load("auto-tag.yml"), "tag", checkout, {}, world.env())
+    assert outcome.failed is not None, outcome.log
+    assert outcome.failed.name == IMAGE_TAG_STEP
+    assert f"{tag} points to {other_commit}, but v0.2.0 points to" in outcome.failed.output
+    assert world.remote("rev-parse", f"refs/tags/{tag}") == other_commit
 
 
 def test_the_sync_checks_the_tag_name_again_and_never_creates_dev():

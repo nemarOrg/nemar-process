@@ -18,12 +18,14 @@ import sys
 
 import pytest
 import yaml
+from bump_version import Version, edit_lock, edit_pyproject
 from repo_paths import CI_WORKFLOW, IMAGE_WORKFLOW, ROOT
 
 HOSTED = "runner.environment == 'github-hosted'"
 SELF_HOSTED = "runner.environment == 'self-hosted'"
 SHA_PIN = re.compile(r"^\s*(?:-\s+)?uses:\s+([\w./-]+)@([0-9a-f]{40})\s+#\s+v\d")
 PUBLISHING_JOBS = {"publish", "sign", "release"}
+ALL_CI_GROUPS = {"launcher", "recipes", "deploy", "images", "workflows", "recipe_docs"}
 
 
 def workflow(path=IMAGE_WORKFLOW) -> dict:
@@ -72,9 +74,10 @@ def test_the_triggers_are_a_pull_request_a_push_to_dev_a_version_tag_and_a_manua
     # (pull_request_target, merge_group, ...) must be a reviewed change of this test
     assert set(on) == {"pull_request", "push", "workflow_dispatch"}
     assert on["push"]["tags"] == ["image-nemar-python-v*"]
-    # dev is the only branch a push builds from (a push to main would publish), for the same paths
+    # Dev is the only branch a push builds from. The first job classifies changed paths.
     assert on["push"]["branches"] == ["dev"]
-    assert on["push"]["paths"] == on["pull_request"]["paths"]
+    assert on["pull_request"] is None
+    assert "paths" not in on["push"]
     assert on["workflow_dispatch"]["inputs"]["version"]["required"] is True
 
 
@@ -126,7 +129,8 @@ def test_a_pull_request_neither_pushes_nor_signs_nor_releases():
     assert reaches(jobs, "release", "sign")
     assert not reaches(jobs, "test", "publish")
     # an `if` of always() or !cancelled() would run a job although a job it needs was skipped
-    for name, job in jobs.items():
+    for name in PUBLISHING_JOBS:
+        job = jobs[name]
         condition = str(job.get("if", ""))
         assert "always()" not in condition, name
         assert "!cancelled()" not in condition, name
@@ -354,14 +358,144 @@ def test_the_test_job_runs_the_floor_through_the_launcher_in_the_sif_it_just_bui
         assert step["env"][name] == "1", name
 
 
-def test_the_pull_request_paths_include_what_the_launch_test_runs_on():
-    paths = triggers(workflow())["pull_request"]["paths"]
-    for needed in ("recipes/**", "launcher/**", "tests/e2e/**", "tests/fixtures/eeg/**"):
-        assert needed in paths, needed
+@pytest.fixture
+def classify_changes(tmp_path):
+    """Run the workflows' own changed-file steps on a real two-commit Git fixture."""
+    env = {
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+    }
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, env=env, text=True).strip()
+
+    git("init", "-q")
+    for name in ("pyproject.toml", "uv.lock", "scripts/bump_version.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, tmp_path / name)
+    git("add", ".")
+    git("commit", "-qm", "Base")
+    base = git("rev-parse", "HEAD")
+
+    def classify(path=None, *, version_only=False, unknown_base=False, change_checker=False):
+        if version_only:
+            for name, edit in (("pyproject.toml", edit_pyproject), ("uv.lock", edit_lock)):
+                file = tmp_path / name
+                file.write_text(edit(file.read_text(), Version.parse("9.9.9-dev1")))
+        if change_checker:
+            (tmp_path / "scripts/bump_version.py").write_text(
+                'raise RuntimeError("the head checker ran")\n', encoding="utf-8"
+            )
+        if path:
+            file = tmp_path / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            with file.open("a") as handle:
+                handle.write("\n# Fixture change\n")
+        git("add", ".")
+        git("commit", "--allow-empty", "-qm", "Head")
+        found = {}
+        for workflow_path, job in ((IMAGE_WORKFLOW, "image-inputs"), (CI_WORKFLOW, "changes")):
+            (step,) = [
+                s for s in workflow(workflow_path)["jobs"][job]["steps"] if s.get("id") == "paths"
+            ]
+            output = tmp_path / job
+            subprocess.run(
+                ["bash", "-e", "-c", step["run"]],
+                cwd=tmp_path,
+                env={
+                    **env,
+                    "BASE": "0" * 40 if unknown_base else base,
+                    "GITHUB_SHA": git("rev-parse", "HEAD"),
+                    "GITHUB_OUTPUT": str(output),
+                },
+                check=True,
+            )
+            found[job] = {
+                key
+                for line in output.read_text().splitlines()
+                for key, value in [line.split("=", 1)]
+                if value == "true"
+            }
+        return found
+
+    return classify
 
 
-def test_a_change_to_the_build_record_check_runs_the_image_workflow_on_its_pull_request():
-    assert "scripts/check_image_build.py" in triggers(workflow())["pull_request"]["paths"]
+def test_a_version_only_diff_has_no_image_or_ci_inputs(classify_changes):
+    assert classify_changes(version_only=True) == {"image-inputs": set(), "changes": set()}
+
+
+def test_classifiers_run_the_base_version_checker(classify_changes):
+    assert classify_changes(version_only=True, change_checker=True) == {
+        "image-inputs": set(),
+        "changes": {"launcher", "images"},
+    }
+
+
+@pytest.mark.parametrize("path", ["pyproject.toml", "uv.lock"])
+def test_a_non_version_edit_beside_the_version_change_is_an_image_input(classify_changes, path):
+    found = classify_changes(path, version_only=True)
+    assert found["image-inputs"] == {"cpu", "cuda"}
+    assert found["changes"] == {"launcher", "recipes", "deploy", "images"}
+
+
+@pytest.mark.parametrize(
+    ("path", "flavors", "groups"),
+    [
+        ("docs/images.md", set(), set()),
+        ("docs/x.md", set(), set()),
+        ("docs/recipes.md", set(), {"recipe_docs"}),
+        ("docs/schemas/qc-summary.v1.json", set(), {"recipe_docs"}),
+        ("AGENTS.md", set(), set()),
+        ("README.md", set(), set()),
+        (".context/notes", set(), set()),
+        (".pre-commit-config.yaml", set(), {"launcher"}),
+        ("images/nemar-python/Dockerfile", {"cpu"}, {"images", "recipes"}),
+        ("images/nemar-python/Dockerfile.cuda", {"cpu", "cuda"}, {"images", "recipes"}),
+        ("images/nemar-python/Dockerfile.cuda.dockerignore", {"cpu"}, {"images", "recipes"}),
+        ("images/nemar-python/notes.md", {"cpu"}, {"images"}),
+        ("images/nemar-python/smoke.py", {"cpu", "cuda"}, {"images"}),
+        ("recipes/nemar_process/recipes.py", {"cpu", "cuda"}, {"recipes", "images"}),
+        ("recipes/nemar_process/common/contract/README.md", {"cpu", "cuda"}, {"recipes", "images"}),
+        ("tests/fixtures/smoke/subdir/README.md", {"cpu", "cuda"}, {"recipes", "images"}),
+        ("launcher/nemar_launch/spec.py", {"cpu"}, {"launcher", "recipes", "deploy"}),
+        ("runner/nemar_runner/cli.py", set(), {"launcher"}),
+        ("scripts/build_launcher_zip.py", {"cpu"}, {"launcher", "recipes", "deploy"}),
+        ("tests/e2e/test_floor_launch.py", {"cpu"}, {"launcher", "recipes"}),
+        ("tests/fixtures/eeg/sample.dat", {"cpu"}, {"recipes"}),
+        ("tests/fixtures/eeg/README.md", {"cpu"}, {"recipes"}),
+        ("tests/fixtures/eeg/dataset/README.md", {"cpu"}, {"recipes"}),
+        ("tests/recipes/test_recipe.py", set(), {"recipes"}),
+        ("scripts/make_floor_golden.py", set(), {"recipes"}),
+        ("scripts/measure_ica_time.py", set(), {"recipes"}),
+        ("scripts/validate_signaljourney.py", set(), {"recipes"}),
+        ("tests/contract/bzx-pack-fixtures/minimal.json", set(), {"launcher", "recipes"}),
+        ("tests/fixtures/sj/simple_pipeline.json", set(), {"images"}),
+        ("tests/images/test_workflow.py", set(), {"images"}),
+        ("scripts/check_image_build.py", {"cpu", "cuda"}, {"images"}),
+        ("scripts/check_smoke_pins.py", {"cpu", "cuda"}, {"images"}),
+        ("deploy/runner/nemar-runner.service", set(), {"launcher", "deploy"}),
+        ("deploy/tapis/example.env", set(), {"deploy"}),
+        ("tests/fixtures/deploy/standin-values.env", set(), {"deploy"}),
+        (".github/workflows/ci.yml", set(), ALL_CI_GROUPS),
+        (".github/workflows/lint.yml", set(), ALL_CI_GROUPS),
+        (".github/workflows/image-nemar-python.yml", {"cpu", "cuda"}, ALL_CI_GROUPS),
+    ],
+)
+def test_changed_files_route_to_the_groups_that_read_them(classify_changes, path, flavors, groups):
+    assert classify_changes(path) == {"image-inputs": flavors, "changes": groups}
+
+
+def test_an_unknown_push_base_runs_all_groups_and_both_flavors(classify_changes):
+    assert classify_changes(unknown_base=True) == {
+        "image-inputs": {"cpu", "cuda"},
+        "changes": ALL_CI_GROUPS,
+    }
 
 
 TEST_RECORD_STEP = "Check the build record and labels against the dev build"
@@ -390,7 +524,7 @@ def test_the_test_job_checks_the_build_record_after_the_build_and_the_label_step
         "--build dev",
         '--version "$VERSION"',
         '--commit "$GITHUB_SHA"',
-        "nemar-python:ci",
+        '"$LOCAL_IMAGE"',
         "--network none --entrypoint cat",
         "the build file could not be read from the built image",
     ):
@@ -460,8 +594,8 @@ def named(job: dict, prefix: str) -> list[dict]:
     return [s for s in job["steps"] if s.get("name", "").startswith(prefix)]
 
 
-@pytest.mark.parametrize("job", ["test", "publish", "sign"])
-def test_the_test_publish_and_sign_jobs_run_once_per_flavor(job):
+@pytest.mark.parametrize("job", ["publish", "sign"])
+def test_the_publish_and_sign_jobs_run_once_per_flavor(job):
     document = workflow()["jobs"][job]
     assert matrix_flavors(document) == FLAVORS
     # a flavor that fails must not cancel the other: its own leg is the one to re-run
@@ -483,23 +617,25 @@ def test_the_release_job_and_the_guards_are_not_split_by_flavor():
 
 
 def test_each_flavor_builds_its_own_dockerfile_in_the_test_and_publish_jobs():
-    for job in ("test", "publish"):
-        legs = {
-            leg["flavor"]: leg for leg in workflow()["jobs"][job]["strategy"]["matrix"]["include"]
-        }
-        assert legs["cpu"]["dockerfile"] == "images/nemar-python/Dockerfile"
-        assert legs["cuda"]["dockerfile"] == "images/nemar-python/Dockerfile.cuda"
+    jobs = workflow()["jobs"]
+    legs = {leg["flavor"]: leg for leg in jobs["publish"]["strategy"]["matrix"]["include"]}
+    assert legs["cpu"]["dockerfile"] == "images/nemar-python/Dockerfile"
+    assert legs["cuda"]["dockerfile"] == "images/nemar-python/Dockerfile.cuda"
+    for job, dockerfile in (
+        ("test", "images/nemar-python/Dockerfile${{ matrix.flavor == 'cuda' && '.cuda' || '' }}"),
+        ("publish", "${{ matrix.dockerfile }}"),
+    ):
         (build,) = [
             s
             for s in workflow()["jobs"][job]["steps"]
             if "docker/build-push-action" in s.get("uses", "")
         ]
-        assert build["with"]["file"] == "${{ matrix.dockerfile }}"
+        assert build["with"]["file"] == dockerfile
 
 
-def test_both_flavors_are_built_by_the_pull_request_job_and_neither_is_pushed_there():
+def test_the_image_test_job_loads_each_build_without_pushing_or_cancelling_the_other_flavor():
     test_job = workflow()["jobs"]["test"]
-    assert matrix_flavors(test_job) == FLAVORS
+    assert test_job["strategy"]["fail-fast"] is False
     (build,) = [s for s in test_job["steps"] if "docker/build-push-action" in s.get("uses", "")]
     assert build["with"]["push"] is False
     assert build["with"]["load"] is True
@@ -507,17 +643,30 @@ def test_both_flavors_are_built_by_the_pull_request_job_and_neither_is_pushed_th
 
 
 def test_the_cuda_flavor_has_no_actions_cache_and_the_cpu_flavor_keeps_its_own():
-    for job in ("test", "publish"):
-        legs = {
-            leg["flavor"]: leg for leg in workflow()["jobs"][job]["strategy"]["matrix"]["include"]
-        }
-        assert legs["cpu"]["cache_from"] == "type=gha,scope=nemar-python-cpu"
-        assert legs["cuda"]["cache_from"] == ""
     legs = {
-        leg["flavor"]: leg for leg in workflow()["jobs"]["test"]["strategy"]["matrix"]["include"]
+        leg["flavor"]: leg for leg in workflow()["jobs"]["publish"]["strategy"]["matrix"]["include"]
     }
-    assert legs["cpu"]["cache_to"] == "type=gha,scope=nemar-python-cpu,mode=max"
-    assert legs["cuda"]["cache_to"] == ""
+    assert legs["cpu"]["cache_from"] == "type=gha,scope=nemar-python-cpu"
+    assert legs["cuda"]["cache_from"] == ""
+
+
+def test_every_test_step_uses_the_run_attempt_and_flavor_local_image():
+    job = workflow()["jobs"]["test"]
+    assert job["env"]["LOCAL_IMAGE"] == (
+        "nemar-python:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.flavor }}"
+    )
+    commands = step_commands(job)
+    assert "nemar-python:ci" not in commands
+    # Flatten shell continuations so each Docker command can be checked as a whole.
+    flattened = re.sub(r"\\\n\s*", " ", commands)
+    uses = re.findall(r"\bdocker (?:run|save|image|inspect)\b[^\n]*", flattened)
+    assert {command.split()[1] for command in uses} == {"run", "save", "image", "inspect"}
+    assert all('"$LOCAL_IMAGE"' in command for command in uses), uses
+    for name, other_job in workflow()["jobs"].items():
+        if name != "test":
+            assert "nemar-python:ci" not in step_commands(other_job)
+    (build,) = [s for s in job["steps"] if "docker/build-push-action" in s.get("uses", "")]
+    assert build["with"]["tags"] == "${{ env.LOCAL_IMAGE }}"
 
 
 @pytest.mark.parametrize("job", ["test", "publish", "sign"])
@@ -679,7 +828,7 @@ def test_apptainers_directories_go_on_the_largest_filesystem_and_the_archive_is_
     }
     lines = build["run"].splitlines()
     order = [
-        "docker save nemar-python:ci --output nemar-python.tar",
+        'docker save "$LOCAL_IMAGE" --output nemar-python.tar',
         "apptainer build nemar-python.sif docker-archive:nemar-python.tar",
         "df -h",  # the second reading, after the build
         "rm -f nemar-python.tar",
@@ -1001,6 +1150,7 @@ def test_the_sign_build_prints_the_sif_and_cache_sizes_and_the_disk_after_the_bu
         "APPTAINER_DOCKER_USERNAME": "${{ github.actor }}",
         "APPTAINER_DOCKER_PASSWORD": "${{ secrets.GITHUB_TOKEN }}",
         "APPTAINER_CACHEDIR": "${{ runner.temp }}/apptainer-cache",
+        "APPTAINER_TMPDIR": "${{ runner.temp }}",
     }
     lines = [line.strip() for line in step["run"].splitlines()]
     build = next(i for i, line in enumerate(lines) if line.startswith("apptainer build "))
@@ -1274,9 +1424,12 @@ def test_no_other_job_of_any_workflow_runs_on_a_self_hosted_runner():
         assert "self-hosted" not in json.dumps(job.get("runs-on")), (workflow_name, name)
         assert "nemar-process-gpu" not in json.dumps(job.get("runs-on")), (workflow_name, name)
     assert workflow()["jobs"]["release"]["runs-on"] == "ubuntu-24.04"
-    # the workflow-level group is unchanged: a newer push to a pull request still cancels its run
+    # A newer PR head still cancels its previous run. On dev, classify every push independently.
     assert workflow()["concurrency"] == {
-        "group": "image-nemar-python-${{ github.ref }}",
+        "group": (
+            "image-nemar-python-${{ github.ref == 'refs/heads/dev' && github.event_name == 'push' "
+            "&& github.sha || github.ref }}"
+        ),
         "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
     }
 
@@ -1289,9 +1442,18 @@ def test_the_actions_cache_is_used_on_a_hosted_runner_only_and_the_test_leg_buil
         steps = workflow()["jobs"][job]["steps"]
         (build,) = [s for s in steps if "docker/build-push-action" in s.get("uses", "")]
         assert build["with"]["builder"] == "${{ steps.buildx.outputs.name }}"
-        assert build["with"]["cache-from"] == ("${{ " + HOSTED + " && matrix.cache_from || '' }}")
+        cache = (
+            "matrix.cache_from"
+            if job == "publish"
+            else "matrix.flavor == 'cpu' && 'type=gha,scope=nemar-python-cpu'"
+        )
+        assert build["with"]["cache-from"] == ("${{ " + HOSTED + " && " + cache + " || '' }}")
     (build,) = [s for s in test if "docker/build-push-action" in s.get("uses", "")]
-    assert build["with"]["cache-to"] == "${{ " + HOSTED + " && matrix.cache_to || '' }}"
+    assert build["with"]["cache-to"] == (
+        "${{ "
+        + HOSTED
+        + " && matrix.flavor == 'cpu' && 'type=gha,scope=nemar-python-cpu,mode=max' || '' }}"
+    )
     # publish pushes from a BuildKit container on every runner, never made the default builder
     publish = workflow()["jobs"]["publish"]["steps"]
     (buildx,) = [s for s in publish if "docker/setup-buildx-action" in s.get("uses", "")]
@@ -1317,6 +1479,7 @@ def test_the_jobs_that_log_in_keep_the_docker_configuration_to_themselves_on_the
             'echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config"',
             'echo "APPTAINER_CONFIGDIR=$RUNNER_TEMP/apptainer-config"',
             'echo "TUF_ROOT=$RUNNER_TEMP/sigstore"',
+            'echo "TMPDIR=$RUNNER_TEMP"',
         ]
         # and cosign itself goes into the job's temporary directory, after this step
         (installer,) = [s for s in steps if "sigstore/cosign-installer" in s.get("uses", "")]
@@ -1340,7 +1503,7 @@ def test_the_self_hosted_legs_remove_what_they_made_last_and_whatever_happened(j
     step = cleanup(job)
     assert step["if"] == "always() && " + SELF_HOSTED
     run = step["run"]
-    assert "docker builder prune --builder default -f --max-used-space 40GB" in run
+    assert "docker builder prune --builder default -f --max-used-space 40GB || status=1" in run
     # the production runners' images are on the same daemon: nothing wider than this job's own
     for other in workflow()["jobs"].values():
         assert "system prune" not in step_commands(other)
@@ -1350,11 +1513,11 @@ def test_the_self_hosted_legs_remove_what_they_made_last_and_whatever_happened(j
     assert "--keep-storage" not in run  # deprecated: buildx reads it as --max-used-space
     assert 'exit "$status"' in run
     if job == "test":
-        assert "docker image rm nemar-python:ci" in run
+        assert 'docker image rm "$LOCAL_IMAGE"' in run
         # nemar-ica's containers wrote as the image's user: the image removes it as root
         assert (
             "docker run --rm --network none --user 0:0 --entrypoint rm "
-            '--volume "$dir:/scratch" nemar-python:ci -rf /scratch/product'
+            '--volume "$dir:/scratch" "$LOCAL_IMAGE" -rf /scratch/product'
         ) in run
     else:
         assert 'docker image rm "ghcr.io/nemarorg/nemar-python@${IMAGE_DIGEST}"' in run
@@ -1428,6 +1591,7 @@ def test_a_hosted_runner_still_downloads_and_installs_apptainer(tmp_path):
 def test_apptainers_directories_use_mnt_only_on_a_hosted_runner():
     run = the_step("test", DIRS_STEP)["run"]
     assert 'if [ "$RUNNER_ENVIRONMENT" = "github-hosted" ] && [ -d /mnt ]; then' in run
+    assert "sudo mktemp -d /mnt/nemar-apptainer.XXXXXXXX" in run
     # the only sudo of the step is inside that branch
     lines = run.splitlines()
     branch = next(i for i, line in enumerate(lines) if "[ -d /mnt ]" in line)
@@ -1441,7 +1605,7 @@ def test_the_gpu_smoke_runs_on_the_self_hosted_runner_only_and_demands_the_gpu()
     # the job reaches a self-hosted runner only through the GPU runner's label
     assert step["if"] == "matrix.flavor == 'cuda' && " + SELF_HOSTED
     run = step["run"]
-    assert "docker run --rm --gpus all nemar-python:ci python /opt/smoke.py > smoke-gpu.json" in run
+    assert 'docker run --rm --gpus all "$LOCAL_IMAGE" python /opt/smoke.py > smoke-gpu.json' in run
     assert "python3 scripts/check_smoke_pins.py --image --flavor cuda --gpu smoke-gpu.json" in run
     assert "--ica-device cuda --ica-max-iter 5" in run
     for fact in ('"device": "cuda"', '"device_reason": "requested"', '"fallback": False'):
@@ -1511,10 +1675,10 @@ def test_the_docs_say_where_the_image_jobs_run():
     docs = (ROOT / "docs" / "images.md").read_text(encoding="utf-8")
     for text in (
         "## Where the jobs run",
-        "the project's self-hosted GPU runner (label `nemar-process-gpu`)",
+        "self-hosted GPU runners (label `nemar-process-gpu`)",
         "Every pull request, from this repository or a fork, runs on GitHub-hosted runners",
         "all outside collaborators",
-        "A push to `dev` (for the same paths as a pull request) runs `test` only",
+        "A push to `dev` with image inputs builds and smoke-tests CPU",
         "--max-used-space 40GB",
     ):
         assert text in docs, text

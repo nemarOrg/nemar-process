@@ -745,7 +745,7 @@ def test_the_dockerfiles_write_the_build_file_with_the_writer_the_tests_run():
 TEST_STEP = ("test", "Check the build record and labels against the dev build")
 SIGN_STEP = ("sign", "Check the pushed digest's build record against the version step")
 PUSHED = "ghcr.io/nemarorg/nemar-python@" + DIGEST
-LOCAL = "nemar-python:ci"
+LOCAL = "nemar-python:ci-12345-2-{flavor}"
 BUILD_FILE_PATH = "/opt/nemar/build.json"
 CANNOT_READ = {
     "test": "the build file could not be read from the built image",
@@ -785,17 +785,19 @@ else:
 
 
 def step_env(job: dict, step: dict, flavor: str, version: str) -> dict[str, str]:
-    """`declared_env` of the publish guards' tests, given the two version expressions it lacks."""
-    versions = {
+    """Resolve the run identifiers and versions before the publish guard test helper runs."""
+    values = {
         "${{ steps.devbuild.outputs.version }}": version,
         "${{ needs.publish.outputs.version }}": version,
+        "${{ github.run_id }}": "12345",
+        "${{ github.run_attempt }}": "2",
     }
 
     def filled(env: dict) -> dict[str, str]:
         found = {}
         for key, value in env.items():
             text = str(value)
-            for expression, replacement in versions.items():
+            for expression, replacement in values.items():
                 text = text.replace(expression, replacement)
             found[key] = text
         return found
@@ -834,7 +836,7 @@ def run_step(
         **step_env(job, step, flavor, version),
         "PATH": "{}{}{}".format(bin_dir, os.pathsep, os.environ["PATH"]),
         "GITHUB_SHA": commit,
-        "STANDIN_IMAGE": LOCAL if which == TEST_STEP else PUSHED,
+        "STANDIN_IMAGE": LOCAL.format(flavor=flavor) if which == TEST_STEP else PUSHED,
         "STANDIN_LABELS": str(labels),
         "STANDIN_BUILD_FILE": str(build_file),
         "STANDIN_LOG": str(log),
@@ -872,7 +874,7 @@ def assert_two_reads_in_isolation(calls: list[list[str]], image: str) -> None:
     assert run[run.index("--entrypoint") + 1] == "cat"
     assert not NOT_ENVIRONMENT_OR_MOUNT & set(run)
     # and no other image: not a tag, not the other job's image
-    others = {PUSHED, LOCAL} - {image}
+    others = {PUSHED, *(LOCAL.format(flavor=flavor) for flavor in FLAVORS)} - {image}
     assert not [arg for call in calls for arg in call if arg in others]
 
 
@@ -907,7 +909,7 @@ def test_the_test_step_passes_on_a_dev_record_and_reads_the_image_it_built(
         )
         in done.stdout
     )
-    assert_two_reads_in_isolation(calls, LOCAL)
+    assert_two_reads_in_isolation(calls, LOCAL.format(flavor=flavor))
 
 
 def disagreeing_record(directory: Path, kind: str, expected: str):

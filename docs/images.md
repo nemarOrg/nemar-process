@@ -128,30 +128,32 @@ The controls that would stop that are the owner's and are not yet in place (see 
 
 ## What the workflow does
 
-`.github/workflows/image-nemar-python.yml` has four jobs, and the first three run once per flavor (a matrix over `cpu` and `cuda`, with `fail-fast: false`, so a flavor that fails does not stop the other and "Re-run failed jobs" runs only the leg that failed).
+`.github/workflows/image-nemar-python.yml` classifies changed files before building a pull request or a push to `dev`.
+The `test`, `publish` and `sign` jobs use a flavor matrix with `fail-fast: false`, so a flavor that fails does not stop the other.
 
 | Job | Runs on | Does |
 |---|---|---|
-| `test` | pull request, push to `dev`, tag, dispatch | builds the flavor's image without pushing, as a dev build, and runs `smoke.py` inside it (the `cuda` leg with no GPU visible, see "The two flavors"); checks the built image's build file and its version, revision and build labels against the dev build it named; builds a SIF from the local image (Apptainer's temporary directory and cache on the filesystem with the most space available, `df -h` printed before Apptainer is installed and after the build, the exported archive removed after the build), refuses a SIF at or over the size gate ("The SIF's size", below), and runs `smoke.py` in it under `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths` (the `cuda` leg with `--no-gpu` and without `--nv`); the `cpu` leg also runs the launch end to end in that SIF; on the self-hosted runner the `cuda` leg also runs `smoke.py` and one tiny `nemar-ica` run on the GPU ("Where the jobs run", below); on a hosted runner the `cuda` leg frees disk space first; the `cuda` leg has no GitHub Actions cache |
+| `test` | pull request or push to `dev` with image inputs, image tag, dispatch | builds the flavor's image without pushing, as a dev build, and runs `smoke.py` inside it (the `cuda` leg with no GPU visible, see "The two flavors"); checks the built image's build file and its version, revision and build labels against the dev build it named; builds a SIF from the local image, refuses a SIF at or over the size gate ("The SIF's size", below), and runs `smoke.py` in it under `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths` (the `cuda` leg with `--no-gpu` and without `--nv`); the `cpu` leg also runs the launch end to end in that SIF; on a self-hosted runner the `cuda` leg also runs `smoke.py` and one tiny `nemar-ica` run on the GPU ("Where the jobs run", below); on a hosted runner the `cuda` leg frees disk space first and has no GitHub Actions cache |
 | `publish` | tag, dispatch from `main` | fails unless the commit is reachable from `main`; fails unless the version is the `pyproject.toml` version at the commit, a release, and the git tag `v<version>` points at the commit; fails unless the registry says `<version>-<flavor>` is absent (`scripts/check_tag_absent.py`, below); pushes `ghcr.io/nemarorg/nemar-python:<version>-<flavor>` and captures the digest, as the output `digest_<flavor>` |
 | `sign` | after `publish` | refuses an empty digest, smoke-tests the pushed digest, refuses to sign unless the pushed digest's build file and labels equal the version step's version, the run's commit and `release`, and only then signs it and verifies the signature; each leg then builds the SIF from that digest, refuses it at or over the size gate, smoke-tests it (the `cuda` leg with `--no-gpu` and without `--nv`), fails unless the registry says the SIF tag is absent (the same script), pushes it to `oras://ghcr.io/nemarorg/nemar-python-sif:sha256-<hex>` and prints the push's wall time beside the SIF's size, fails unless the pushed artifact, fetched by its digest, is one layer whose digest is the SHA-256 of the SIF it built, signs and verifies the artifact, and writes its digest file |
 | `release` | tag only | attaches `nemar-python-<version>-cpu-digests.json` and `nemar-python-<version>-cuda-digests.json` to the release of the tag; an existing asset of either name is an error, never overwritten |
 
-A pull request runs `test` only: nothing on a pull request pushes, signs or releases, and it builds both flavors.
+A pull request with image inputs builds and smoke-tests both flavors on hosted runners.
 Only `sign` has `id-token: write`; only `publish` and `sign` have `packages: write`; only `release` has `contents: write`.
 The matrix does not touch the guards, the signing identity, the tag trigger or those permissions: every leg runs the same guard steps with no condition of their own, and `tests/release/test_workflows.py` pins their text.
 The image is pushed without provenance or SBOM (software bill of materials) attestations, so that the digest every consumer pins is the image's own and not an index's.
 
-A tag `image-nemar-python-vMAJOR.MINOR.PATCH` runs the whole chain, using the workflow file at the tagged commit, but only for a commit that is reachable from `main`: the first step of `publish` fails otherwise.
-It publishes and signs both flavors in the one run.
-Every publication therefore happens from `main`: a dispatch from `main`, or a tag on a commit of `main`.
-A manual dispatch runs it from `main` only, with the version as an input; it attaches the digest files to the workflow run (one artifact per flavor, `nemar-python-digests-cpu` and `nemar-python-digests-cuda`), not to a release.
+For every source release, the release bot pushes `image-nemar-python-vMAJOR.MINOR.PATCH` on the commit of `vMAJOR.MINOR.PATCH` after creating the source release ([release.md](release.md)).
+The tag starts one run using the workflow file at the tagged commit. The first step of `publish` requires that commit to be reachable from `main`.
+The run publishes, signs and verifies both image flavors and their SIF artifacts, then attaches both digest records to the release of the image tag.
+Manual publication of an existing source release can be dispatched from `main`, with the version as an input.
+In a dispatch, the digest files are available only as workflow run artifacts, `nemar-python-digests-cpu` and `nemar-python-digests-cuda`.
 A version is published once per flavor: a second run for the same version stops at the existing `<version>-cpu` or `<version>-cuda` tag.
 The version is the tag or the input, and the `publish` job refuses it unless it is also the `[project].version` of `pyproject.toml` at the built commit, has no `-devN` suffix, and the git tag `v<version>` exists and points at that commit.
 The image tag, the git tag and the version every record names are therefore one version.
 The source releases from `v0.1.1` on are tagged; image 0.1.2 passed the version step at `v0.1.2` (commit `715f4545`), image 0.1.4 at `v0.1.4` (commit `09fcdea5`), and image 0.1.6 at `v0.1.6` (commit `d751703d`).
 No image can pass the version step until the release process (the release bot, or the repository owner) has cut `vX.Y.Z` at the commit to publish.
-To publish image `X.Y.Z` after `main` has moved past `vX.Y.Z`, push the tag `image-nemar-python-vX.Y.Z` on the `vX.Y.Z` commit (a dispatch from `main` would build the newer commit and be refused).
+To publish an older source release that has no image tag after `main` has moved on, the owner can push `image-nemar-python-vX.Y.Z` on the `vX.Y.Z` commit. A dispatch requires the version at the head of `main`.
 The tag trigger, the "not on `main`" guard, the signing identity and the job permissions are unchanged by this check, so existing signatures stay valid: the identity names the workflow path and the ref, not the file's content.
 
 **The existence checks.** `scripts/check_tag_absent.py` asks the registry for the HTTP status of a manifest `HEAD` and reads nothing else.
@@ -162,15 +164,18 @@ No text in a reply is searched, so an error that merely contains "404", "unknown
 
 ### Where the jobs run
 
-`test`, `publish` and `sign` run on the project's self-hosted GPU runner (label `nemar-process-gpu`), at a lower priority than the production NEMAR runners on the same host.
-It has Docker with the `nvidia` runtime and Apptainer at the pinned version.
+`test`, `publish` and `sign` can run on several self-hosted GPU runners (label `nemar-process-gpu`) on one machine with one Docker daemon.
+The machine has Docker with the `nvidia` runtime and Apptainer at the pinned version.
 They moved there because the `cpu` leg's real pAMICA run took hours on a 4-core hosted runner, and because only there can the `cuda` leg also run on a GPU.
 `release` stays on `ubuntu-24.04`, and so does every job of the other workflows (`lint`, the recipe shards and the rest).
 
 The self-hosted runner runs these jobs for trusted refs only: a push to `dev`, a push of the `image-nemar-python-v*` tag, and a `workflow_dispatch` from `main`.
 The `runs-on` expression is an allowlist of the `push` and `workflow_dispatch` events: any other event runs on `ubuntu-24.04`, and `tests/images/test_workflow.py` fails if the workflow gains a trigger beyond `pull_request`, `push` and `workflow_dispatch`.
-A push to `dev` (for the same paths as a pull request) runs `test` only, at the full `nemar-ica` length, and publishes nothing: `publish` runs only for `main` or an image tag, and `sign` and `release` follow it.
-The release bot's `-devN` bump changes `pyproject.toml`, so every merge into `dev` runs `test` there once more; the workflow-level concurrency group keeps at most one run of `dev` waiting.
+A push to `dev` with image inputs builds and smoke-tests CPU at the full `nemar-ica` length.
+It also builds and smoke-tests CUDA when its build inputs change, such as the CUDA Dockerfile, copied recipes and smoke files, the Docker context settings, or dependency declarations.
+An unknown previous commit runs both flavors.
+Unrelated changes and changes to only the project's own version lines in `pyproject.toml` and `uv.lock` build neither flavor.
+Each dev push is classified independently, so an unrelated push cannot replace a queued image build.
 Every pull request, from this repository or a fork, runs on GitHub-hosted runners.
 The repository is public, and a pull request's code would otherwise run on a persistent host whose Docker daemon production shares;
 the `runs-on` expression gives a pull request `ubuntu-24.04`, where the legs run as they did before (the `cuda` leg frees disk space, the `cpu` leg uses the GitHub Actions cache, Apptainer is installed from its pinned package, and there is no GPU step).
@@ -179,15 +184,23 @@ The repository also requires approval before a workflow runs for a pull request 
 
 On the self-hosted runner:
 
-- The runner takes one job at a time and queues the others without canceling any, so `test`, `publish` and `sign` carry no job-level concurrency group (a group could cancel a pending release leg); the workflow-level group still cancels a superseded pull request run.
+- Each runner instance takes one job at a time with its own workspace and `RUNNER_TEMP`.
+  The `test` legs use local tags keyed by run ID, run attempt and flavor on the shared daemon.
+  The jobs carry no job-level concurrency group, so several legs can run at once without a pending release leg being replaced.
+  The workflow-level group still cancels a superseded pull request run.
 - `test` builds with the Docker daemon's own BuildKit (the `docker` driver), whose cache stays on the host between jobs; `publish` pushes from a BuildKit container that is not made the default builder and is removed, with its cache, at the end of the job, so the digest it reports is the pushed manifest's.
-- Nothing is installed with `sudo`: the "Install Apptainer" step fails unless the installed Apptainer is the pinned version, and Apptainer's directories stay under `RUNNER_TEMP`.
+- The "Install Apptainer" step checks the installed version.
+  Apptainer's directories stay under `RUNNER_TEMP` on self-hosted runners.
+  A hosted runner may use a unique temporary directory under `/mnt` if that filesystem has more room.
 - The end-to-end step sets `umask 0022`: the runner's service runs with umask 0002, and the launcher refuses a SIF directory its group can write (`sif_root_unsafe`).
 - uv's cache is the job's own, under `RUNNER_TEMP`: the runner user's cache is shared with every other uv process on the host, and a lock one of them held on a git source made the first run's `uv run` give up after 300 seconds.
 - `publish` and `sign` keep the Docker configuration (and `sign` the Apptainer configuration and cosign's Sigstore trust root cache, `TUF_ROOT`) under `RUNNER_TEMP`, so their registry logins never touch the runner user's own, which the production runners share; `sign` installs cosign under `RUNNER_TEMP` too, on every runner.
 - The `cuda` leg of `test` also runs `smoke.py` with the GPU visible (`docker run --gpus all`, checked with `check_smoke_pins.py --gpu`) and one 5-iteration `nemar-ica` run on the fixture with `--ica-device cuda`, whose record must say `device` `cuda`, `device_reason` `requested` and `fallback` false, and whose runner file must name the GPU; the log prints `GPU smoke: nemar-ica ran on <GPU name>`.
   The steps with no GPU visible run there too.
-- The last step of `test` and of `sign` runs whatever happened before it: it removes the image the leg built or pulled, the SIF, uv's cache and Apptainer's directories, removes the files `nemar-ica`'s containers wrote as the image's user (by running the image as root on that directory only), and bounds the daemon's build cache with `docker builder prune --builder default -f --max-used-space 40GB` (the meaning the deprecated `--keep-storage` now has).
+- The last step of `test` and of `sign` removes the image and files from that leg.
+  The test cleanup also removes files `nemar-ica` wrote as the image's user by running the image as root on that directory only.
+  Cache cleanup uses `docker builder prune --builder default -f --max-used-space 40GB`.
+  BuildKit skips cache records that concurrent builds are using.
   It never runs `docker system prune -a`: the production runners' images are on the same daemon.
 
 `tests/images/test_workflow.py` pins the `runs-on` expression, the absence of a job-level concurrency group, the conditions of these steps and the cleanup, and runs the "Install Apptainer" step's shell with stand-ins for both kinds of runner.
@@ -199,7 +212,7 @@ A SIF artifact is one layer, so a SIF over the first limit cannot be pushed.
 Right after each SIF build, in `test` and in `sign`, the step "Refuse a SIF at or over the size gate" prints `SIF size (<flavor>): <bytes> bytes` and fails when the file is 9,000,000,000 bytes or more (`SIF_MAX_BYTES` in the workflow).
 That is 90% of the limit, and under it whether GB or GiB is meant.
 In `sign` the step runs before the SIF tag is checked and before anything is pushed.
-The `test` job builds a SIF of each flavor from its local image on every pull request, so each flavor's size is read, and gated, before a release.
+On a pull request with image inputs, the `test` job builds a SIF of each flavor from its local image and checks both sizes.
 In `sign` the push prints `SIF push (<flavor>): <bytes> bytes in <seconds> seconds`, whether it passed or not, so the 10-minute limit is read from the log.
 `tests/images/test_workflow.py` runs the step's shell on files of the gate's size and one byte under it.
 
@@ -322,6 +335,9 @@ It carries `nemar-floor` `1.0.0-b2` and `nemar-ica` `1.0.0-b2` (common layer `1.
 Image 0.1.6 is the third release image.
 It was published by a manual dispatch from `main` at commit `d751703d` (source release `v0.1.6`) on 2026-12-03, in [run 47167758844](https://github.com/nemarOrg/nemar-process/actions/runs/47167758844); both flavors published and signed their image and their SIF in that one run, and the digest records are attached to the run, not to a release.
 It carries `nemar-floor` `1.0.0-b3` and `nemar-ica` `1.0.0-b3` (common layer `1.0.0-b2`), eegprep `0.5.0+172b4d48`, pamica `0.4.0` and torch `2.12.1`.
+Image 0.1.12 was published by manual dispatch from `main` in [run 49640786505](https://github.com/nemarOrg/nemar-process/actions/runs/49640786505).
+Its digest records are run artifacts, and there is no `image-nemar-python-v0.1.12` release.
+The digests are recorded in nemar-cli's fixtures and [nemar-cli #3146](https://github.com/nemarOrg/nemar-cli/issues/3146).
 The image `0.1.0-cpu` in the registry is a demonstration build, published from `main` before the version step existed: it is not a release, its records name `nemar-floor` `1.0.0` and carry no `process` block, and no recipe or common version counts it (the version rule of `docs/recipes.md`).
 
 | Version | Flavor | Image digest | SIF artifact digest | Run |
@@ -348,19 +364,19 @@ The image `0.1.0-cpu` in the registry is a demonstration build, published from `
 - **Whether `--nv` finds a workstation's driver.** No hosted runner has a GPU, so no SIF has run with `--nv`; the launcher passes it only for a job the runner put on the GPU. Whether Apptainer's `--nv` binds a workstation's driver into the CUDA SIF, and whether that driver runs the CUDA 12.9 wheels, is an operator's reading on that machine.
 - **Nothing in the signature ties the CUDA SIF to its image digest either.** As for the CPU SIF ("Installing the SIF"), the tie is the workflow's naming; the check before the signature closes the window between the push and the signature, and what is left is a tag moved after it. Both legs run the one signing step, so a signed annotation, once added, covers both.
 - **The sign-time build record check has run against three pushed releases (0.1.2, 0.1.4 and 0.1.6).** It runs only on a tag or a dispatch. On run 46053848809 both `sign` legs read the pushed digest's labels and build file and reported `build record agrees with the version step: build=release version=0.1.2 commit=715f4545014f427bb099fa20c76da697fa417f45`, on run 46236280912 both reported `build=release version=0.1.4 commit=09fcdea5106c8543bc8ffc8ce4fc6449e13c5d56`, and on run 47167758844 both reported `build=release version=0.1.6 commit=d751703d9d635a536b48ba70ec32afa3e0597c6c`. Between releases the same script, with the same two reads, runs in every pull request's `test` job against the image built there, and `tests/images/test_image_build_check.py` runs both steps against a stand-in `docker` that serves real files.
-- **The release attachment has not run.** The push and sign path ran on three dispatches, runs 46053848809, 46236280912 and 47167758844. The job that attaches the digest record to a release runs only on a tag, and was skipped on all three, so no release carries a digest record yet. The pull-request path (build, container smoke test, SIF, SIF smoke test) is what continuous integration exercises.
+- **Digest record attachments.** The tag run for [`image-nemar-python-v0.1.13`](https://github.com/nemarOrg/nemar-process/releases/tag/image-nemar-python-v0.1.13) attached both digest records. Manual dispatches skip the attachment job. Pull request runs exercise the build and smoke tests for both the container image and SIF.
 - **SIF compatibility with the cluster's Apptainer variant is unverified** until the operator tests a SIF from this image there. CI builds and runs the SIF with the community Apptainer 1.5.5; the cluster may run a commercial Singularity.
 - **Image environment under `--cleanenv`: observed once, with a limited scope.** On pull request 8 the `test` job of run 41909394410 built the image, built a SIF from the local image archive, and ran `smoke.py --image` under `apptainer exec --containall --cleanenv --no-home --no-mount bind-paths`; it passed, which shows the Dockerfile's `PATH`, thread counts, `PYTHONHASHSEED` and the `/opt/venv` prefix survive there. That is the community Apptainer 1.5.5 on a hosted runner, a SIF from a local archive and not from the pushed digest, and not the cluster's variant.
 - **cosign and GHCR: observed on three runs.** On run 46053848809, again on run 46236280912, and on run 47167758844 (image 0.1.6), the signing commands ran against GHCR, and the `cosign verify` in the same job passed for both image digests and both SIF artifact digests. The existence checks for the `<version>-<flavor>` tags (`<version>-cpu` and `<version>-cuda`, one per leg) and the SIF tag rely on GHCR answering a manifest `HEAD` for an absent tag with exactly 404, and on its token endpoint accepting the actor and the workflow's token as basic authentication for the `pull` scope. All three runs observed both: on each, every one of the four checks answered `is absent (HTTP 404)`. Whether the `nemar-python-sif` package existed before run 46053848809 is not recorded here, so a 404 from a package that does not exist yet is not separately confirmed. Any other answer stops the run before anything is pushed, so the failure mode is a first release that stops at the check, not one that overwrites; if that happens the check needs a change, and it is not to be bypassed.
 - **`apptainer push` and the SIF package.** Both legs push to the one package, `nemar-python-sif`. The SIF repository is created by `apptainer push`, which cannot set `org.opencontainers.image.source`, so GHCR does not link that package to this repository by itself. The first release image created the package with the workflow's token, and a later push needs the package linked to the repository (package settings) with write access for it. On run 46053848809 both legs pushed to it with the workflow's token (the `cpu` leg first), on run 46236280912, the second release image (0.1.4), both legs pushed to it again with the workflow's token (`SIF push (cpu)` and `SIF push (cuda)` in its log), and on run 47167758844, the third (0.1.6), both legs pushed to it once more (`SIF push (cpu)` and `SIF push (cuda)` in its log), so the access held then. Whether the package's settings were changed between the runs is not recorded here; if a later push is refused, "When a run fails after the image was pushed" says what to do then.
 
-### The owner's controls (not in place)
+### The owner's controls
 
 The publish guard in the workflow is a step in a file the tagged commit supplies; it stops a mistaken tag, not a determined one.
-These are the repository owner's to set, and none exists today (no ruleset, no branch protection on `main`, no environment):
+The `release-main` ruleset protects `main` and requires a pull request.
+The following settings are the owner's:
 
-- a tag ruleset on `image-nemar-python-v*` that limits who can create such a tag, and
-- branch protection or a ruleset on `main` that requires review, and
+- a tag ruleset on `image-nemar-python-v*` that limits who can create such a tag, including the release bot's token (the current `release-tags` ruleset covers `v*`), and
 - optionally an environment with required reviewers (and a deployment rule limited to `main` and those tags) on the `publish` and `sign` jobs; the workflow names no environment today, so using one needs a one-line change to each job.
 
 Also the owner's (release images 0.1.2, 0.1.4 and 0.1.6 have been published; whether each item is done is not recorded here):
