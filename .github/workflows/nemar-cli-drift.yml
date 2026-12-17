@@ -137,6 +137,39 @@ jobs:
             echo "the progress contract files are unchanged since the pin"
           fi
 
+  nemar-cli-manifest-pin:
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read the pipeline manifest pin
+        id: pin
+        run: echo "ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-manifest-pin.json"))["ref"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nemarOrg/nemar-cli
+          ref: ${{ steps.pin.outputs.ref }}
+          path: .nemar-cli-manifest
+          sparse-checkout: |
+            /shared/contract/pipeline-manifest.v1.schema.json
+            /shared/contract/pipeline-manifest-vectors.v1.json
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+      - name: Compare the pipeline manifest copies with the pin
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          pin = json.loads(Path("tests/contract/nemar-cli-manifest-pin.json").read_bytes())
+          for entry in pin["copies"].values():
+              source = Path(".nemar-cli-manifest") / entry["source"]
+              if source.read_bytes() != Path(entry["copy"]).read_bytes():
+                  raise SystemExit("the pipeline manifest copy differs from the pin: " + entry["copy"])
+              print(entry["copy"] + " equals the pinned nemar-cli source")
+          PY
+
   nemar-cli-runner-facts-latest:
     # Advisory: says, without failing, when nemar-cli's `dev` has changed the module the runner-fact lists
     # are copied from (shared/contract/derivative-public-view.ts) since the commit the pin

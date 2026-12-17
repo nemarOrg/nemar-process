@@ -1,0 +1,19 @@
+{
+  "comment": "The pipeline manifest schema and vectors are copied byte for byte from nemar-cli. Bump the pin when the upstream contract changes.",
+  "repository": "nemarOrg/nemar-cli",
+  "ref": "ccecfe49124d4fe9dcef17bc27ecc9fc07e5eded",
+  "copies": {
+    "schema": {
+      "source": "shared/contract/pipeline-manifest.v1.schema.json",
+      "copy": "recipes/nemar_process/common/contract/pipeline-manifest.v1.schema.json",
+      "sha256": "852f5aea54c91de944ea5b012c471ae694fda79e79101604e3f12b9ef754834b",
+      "bytes": 5209
+    },
+    "vectors": {
+      "source": "shared/contract/pipeline-manifest-vectors.v1.json",
+      "copy": "tests/contract/pipeline-manifest-vectors.v1.json",
+      "sha256": "f4712014c2786d3af5ece79a66a0a9cfc89a88d183728a8454b39ec1297d340e",
+      "bytes": 23899
+    }
+  }
+}
