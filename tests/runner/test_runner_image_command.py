@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -212,8 +215,21 @@ def test_check_of_an_expired_proof_requires_a_pull_to_refresh_it(world):
 
 
 @pytest.mark.parametrize("action", ["pull", "check"])
-@pytest.mark.parametrize("digest", ["sha256:ABC", "sha256:" + "a" * 63, "a" * 64])
+@pytest.mark.parametrize(
+    "digest",
+    [
+        "sha256:ABC",
+        "sha256:" + "a" * 63,
+        "a" * 64,
+        "sha256:" + "a" * 65,
+        DIGEST + "/../x",
+        " " + DIGEST,
+        "SHA256:" + HEX,
+        DIGEST + "\n",
+    ],
+)
 def test_malformed_digest_is_refused(world, action, digest):
+    config(world)
     assert run(world, action, digest) == (2, "image: refused reason=digest_invalid")
     assert not calls(world.bin)
     assert not calls(world.bin, "apptainer")
@@ -237,7 +253,60 @@ def test_two_processes_pull_once_for_the_same_digest(world):
     assert_clean(world)
 
 
-@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_next_pull_reclaims_scratch_after_sigkill(world):
+    config(world)
+    (world.bin / "pull.slow").write_text("2")
+    first = start(world, "pull")
+    try:
+        wait_for(lambda: calls(world.bin, "apptainer"), 5, "the first pull to start")
+    finally:
+        first.kill()
+        first.communicate(timeout=5)
+    assert first.returncode == -signal.SIGKILL
+    work = world.rig.root / (".image-pull-" + HEX)
+    assert work.is_dir()
+    assert stat.S_IMODE(work.stat().st_mode) == 0o700
+    lock_path = world.sif_root / ("." + HEX + ".sif.lock")
+    with lock_path.open("r+") as lock, pytest.raises(BlockingIOError):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    first_part = Path(calls(world.bin, "apptainer")[0]["argv"][1])
+    # The interrupted command's child can finish its part, but only the retry can publish.
+    wait_for(first_part.is_file, 5, "the orphaned pull to leave a part")
+    code, line = run(world, "pull")
+    assert code == 0
+    assert line.startswith("image: pulled " + label(world))
+    assert (world.sif_root / SIF).read_bytes() == SIF_CONTENT
+    assert_clean(world)
+
+
+def test_cosign_lock_is_shared_and_wait_is_interruptible(world):
+    config(world)
+    control(world.bin, "sleep", "8")
+    first = start(world, "pull")
+    try:
+        wait_for(lambda: calls(world.bin), 5, "cosign to start")
+        lock_path = world.rig.root / "cosign" / ".lock"
+        with lock_path.open("a") as lock, pytest.raises(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        other = "0" * 64
+        second = start(world, "pull", "sha256:" + other)
+        try:
+            waiting = world.rig.root / (".image-pull-" + other)
+            wait_for(waiting.is_dir, 5, "the second command to enter staging")
+        finally:
+            second.terminate()
+            observed_second = result(second)
+    finally:
+        first.terminate()
+        observed_first = result(first)
+    assert observed_first == observed_second == (1, "image: failed reason=interrupted")
+    assert len(calls(world.bin)) == 1
+    assert not calls(world.bin, "apptainer")
+    assert_clean(world)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT])
 def test_interrupt_stops_the_pull_and_cleans_up(world, signum):
     config(world)
     (world.bin / "pull.slow").write_text("8")
@@ -266,3 +335,68 @@ def test_runtime_failures_are_reported_as_fixed_words(world, runtime_file, reaso
     assert run(world, "pull") == (1, "image: failed reason=" + reason)
     assert not (world.sif_root / SIF).exists()
     assert_clean(world)
+
+
+def test_docker_configuration_refuses_a_pull(world):
+    config(world, runtime="docker", default_job_memory_mb=1024)
+    assert run(world, "pull") == (1, "image: failed reason=runtime_not_apptainer")
+    assert not calls(world.bin)
+    assert not calls(world.bin, "apptainer")
+    assert not world.sif_root.exists()
+
+
+@pytest.mark.parametrize("kind", ["file", "writable_directory"])
+def test_unsafe_sif_root_is_reported_by_both_commands(world, kind):
+    config(world)
+    if kind == "file":
+        world.sif_root.touch()
+    else:
+        world.sif_root.mkdir()
+        world.sif_root.chmod(0o770)
+    assert run(world, "pull") == (1, "image: failed reason=sif_root_unsafe")
+    assert run(world, "check") == (1, "image: unverified reason=sif_root_unsafe")
+    assert not calls(world.bin)
+    assert not calls(world.bin, "apptainer")
+
+
+def test_filesystem_errors_use_a_fixed_reason(world):
+    obstruction = world.rig.root / "file"
+    obstruction.touch()
+    config(world, sif_root=str(obstruction / "sifs"))
+    assert run(world, "pull") == (1, "image: failed reason=io_error")
+    assert run(world, "check") == (1, "image: unverified reason=io_error")
+    assert not calls(world.bin)
+    assert not calls(world.bin, "apptainer")
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root can remove the inaccessible directory")
+@pytest.mark.parametrize("bad_layer", [False, True])
+def test_cleanup_failure_preserves_the_primary_result(world, bad_layer):
+    config(world)
+    # A runtime can leave a directory deeper than scratch.discard's permission repair limit.
+    runtime = world.bin / "apptainer"
+    blocked = Path(*(["d"] * 210))
+    runtime.write_text(
+        runtime.read_text()
+        + "\nif argv[:1] == ['pull']:\n"
+        + "    os.makedirs({0!r})\n    os.chmod({0!r}, 0)\n".format(str(blocked / "child"))
+    )
+    if bad_layer:
+        body, digest, _layers = sif_manifest(b"a different SIF")
+        world.registry.manifests[digest] = body
+        control(world.bin, "tag_digest", digest)
+    try:
+        code, line = run(world, "pull")
+        if bad_layer:
+            assert (code, line) == (1, "image: failed reason=layer_mismatch scratch=left")
+        else:
+            assert code == 0
+            assert re.fullmatch(
+                r"image: pulled " + label(world) + r" seconds=\d+ scratch=left", line
+            )
+        assert run(world, "pull") == (1, "image: failed reason=scratch_unremoved")
+    finally:
+        for pull in calls(world.bin, "apptainer"):
+            path = Path(pull["cwd"]) / blocked / "child"
+            if path.exists():
+                path.chmod(0o700)

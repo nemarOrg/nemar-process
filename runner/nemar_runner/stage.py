@@ -8,9 +8,7 @@ import os
 import signal
 import stat
 import subprocess
-import tempfile
 import time
-from dataclasses import replace
 from functools import lru_cache
 from typing import IO
 
@@ -20,6 +18,7 @@ from .contract import IMAGE_DIGEST_RE
 from .logs import Log
 
 _PULL_JOB = "image-pull"
+_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
 def command(action: str, digest: str, path: str, output: IO[str], tuning: Tuning) -> int:
@@ -45,8 +44,7 @@ def command(action: str, digest: str, path: str, output: IO[str], tuning: Tuning
         return "interrupted" if stopped else None
 
     digest_hex = digest[len("sha256:") :]
-    int_handler = signal.signal(signal.SIGINT, stopping)
-    term_handler = signal.signal(signal.SIGTERM, stopping)
+    handlers = {signum: signal.signal(signum, stopping) for signum in _STOP_SIGNALS}
     try:
         with contextlib.closing(Log(None, stream=io.StringIO())) as log:
             if action == "check":
@@ -54,8 +52,8 @@ def command(action: str, digest: str, path: str, output: IO[str], tuning: Tuning
             else:
                 code, line = _pull(config, tuning, log, digest_hex, interrupted)
     finally:
-        signal.signal(signal.SIGTERM, term_handler)
-        signal.signal(signal.SIGINT, int_handler)
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
     output.write(line + "\n")
     return code
 
@@ -69,81 +67,85 @@ def _check(
 ) -> tuple[int, str]:
     path = images.sif_path(config, digest_hex)
     try:
-        if not stat.S_ISREG(os.stat(path).st_mode):
-            return 1, "image: unverified reason=file_unreadable"
+        os.stat(config.sif_root)  # an uncreated image directory means the image is absent
         if images.dir_problem(config.sif_root) is not None:
+            return 1, "image: unverified reason=sif_root_unsafe"
+        if not stat.S_ISREG(os.stat(path).st_mode):
             return 1, "image: unverified reason=file_unreadable"
         if not config.verify_images:
             return 1, "image: unverified reason=verification_off"
-        # The same cache policy as sif_proof, without its fallback to cosign and cache writes.
-        entry = verify.Verifier(config, tuning, log)._fresh(digest_hex, "sif")
-        if entry is None:
+        proof = verify.Verifier(config, tuning, log).cached_sif_proof(digest_hex)
+        if proof is None:
             return 1, "image: unverified reason=proof_missing"
-        layer = entry["sif_layer"]
-        images.check_layer(path, layer, interrupted)
+        images.check_layer(path, proof.layer, interrupted)
     except FileNotFoundError:
         return 1, "image: absent"
     except OSError:
-        return 1, "image: unverified reason=file_unreadable"
+        return 1, "image: unverified reason=io_error"
     except images.Unverified as error:
         return 1, "image: unverified reason=" + error.reason
     except images.Interrupted:
         return 1, "image: unverified reason=interrupted"
-    return 0, "image: present " + _image_label(digest_hex, layer)
+    return 0, "image: present " + _image_label(digest_hex, proof.layer)
 
 
 def _pull(
     config: Config, tuning: Tuning, log: Log, digest_hex: str, interrupted: verify.Interrupt
 ) -> tuple[int, str]:
     if config.runtime != "apptainer":
-        return 1, "image: failed reason=runtime_missing"
-    config = replace(config, sif_pull=True)
+        return 1, "image: failed reason=runtime_not_apptainer"
     began = time.monotonic()
     pulled = False
+    scratch_left = False
     verifier = verify.Verifier(config, tuning, log)
     prove = lru_cache(maxsize=1)(images.sif_prover(verifier, _PULL_JOB, digest_hex, interrupted))
+    # Agent.prepare sweeps jobs/ on startup. Keep staging scratch outside that tree.
+    work = os.path.join(config.root, ".image-pull-" + digest_hex)
     try:
-        os.makedirs(config.sif_root, mode=0o700, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            os.makedirs(config.sif_root, mode=0o700, exist_ok=True)
         if images.dir_problem(config.sif_root) is not None:
-            return 1, "image: failed reason=pull_failed"
-        # Agent.prepare sweeps jobs/ on startup. Give this independent command its own temporary
-        # state root so a service restart cannot delete the scratch of a live pull.
-        work = tempfile.mkdtemp(prefix=".image-pull-", dir=config.root)
-        try:
-            dirs = scratch.make_job_dirs(work, _PULL_JOB, "stage")
-
-            def run_process(argv: list[str], env: dict[str, str], _label: str) -> int:
-                nonlocal pulled
-                pulled = True
-                return _run_pull(argv, env, dirs.job, tuning, interrupted)
-
-            images.ensure_sif(
-                config,
-                tuning,
-                log,
-                images.PullLocks(),
-                digest_hex,
-                _PULL_JOB,
-                dirs.scratch,
-                dirs.home,
-                run_process,
-                interrupted,
-                prove,
-            )
-        finally:
+            return 1, "image: failed reason=sif_root_unsafe"
+        with images.PullLocks().hold(config.sif_root, digest_hex, interrupted) as lock_fd:
             if not scratch.discard(work)[0]:
-                raise OSError("image pull scratch could not be removed")
-    except (images.ImageError, images.Unverified) as error:
-        return 1, "image: failed reason=" + error.reason
-    except images.Interrupted:
-        return 1, "image: failed reason=interrupted"
-    except OSError:
-        return 1, "image: failed reason=pull_failed"
+                return 1, "image: failed reason=scratch_unremoved"
+            os.mkdir(work, 0o700)
+            try:
+                dirs = scratch.make_job_dirs(work, _PULL_JOB, "stage")
 
-    label = _image_label(digest_hex, prove().layer)
-    if pulled:
-        return 0, "image: pulled {} seconds={}".format(label, int(time.monotonic() - began))
-    return 0, "image: present " + label
+                def run_process(argv: list[str], env: dict[str, str], _label: str) -> int:
+                    nonlocal pulled
+                    pulled = True
+                    return _run_pull(argv, env, dirs.job, tuning, interrupted, lock_fd)
+
+                images.ensure_sif_locked(
+                    config,
+                    tuning,
+                    log,
+                    digest_hex,
+                    _PULL_JOB,
+                    dirs.scratch,
+                    dirs.home,
+                    run_process,
+                    interrupted,
+                    prove,
+                )
+            finally:
+                scratch_left = not scratch.discard(work)[0]
+    except (images.ImageError, images.Unverified) as error:
+        code, line = 1, "image: failed reason=" + error.reason
+    except images.Interrupted:
+        code, line = 1, "image: failed reason=interrupted"
+    except OSError:
+        code, line = 1, "image: failed reason=io_error"
+    else:
+        code = 0
+        label = _image_label(digest_hex, prove().layer)
+        if pulled:
+            line = "image: pulled {} seconds={}".format(label, int(time.monotonic() - began))
+        else:
+            line = "image: present " + label
+    return code, line + (" scratch=left" if scratch_left else "")
 
 
 def _run_pull(
@@ -152,6 +154,7 @@ def _run_pull(
     cwd: str,
     tuning: Tuning,
     interrupted: verify.Interrupt,
+    lock_fd: int,
 ) -> int:
     deadline = time.monotonic() + tuning.pull_timeout_seconds
     reason = interrupted()
@@ -165,7 +168,7 @@ def _run_pull(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
-        close_fds=True,
+        pass_fds=(lock_fd,),  # keep the scratch and part locked if the command itself is killed
     )
     try:
         while True:

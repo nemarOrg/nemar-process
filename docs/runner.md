@@ -140,7 +140,8 @@ The file `<sif_root>/<hex>.sif` is run only if it hashes to the one layer of the
 2. The runner reads that manifest from the registry by its digest, with an anonymous pull token, and requires that its bytes hash to the digest cosign named and that it holds exactly one layer.
 3. A file already in `sif_root` is hashed (`sha256`, a megabyte at a time, and the job's stop ends it) and must equal that layer, or the job ends (`layer_mismatch`) and the file is left alone: the runner never deletes or replaces an image it did not write.
    A file an operator built is therefore refused, because a SIF is not byte-reproducible.
-4. A missing file is pulled (with `sif_pull` true): `apptainer pull <sif_root>/.<hex>.sif.<pid>.part oras://ghcr.io/nemarorg/nemar-python-sif@sha256:<manifest digest>` (`singularity` when there is no `apptainer`), with its cache and temporary directories inside the job's `scratch/`, never by a tag.
+4. A missing file is pulled (with `sif_pull` true): `apptainer pull <sif_root>/.<hex>.sif.<pid>.part oras://ghcr.io/nemarorg/nemar-python-sif@sha256:<manifest digest>` (`singularity` when there is no `apptainer`), never by a tag.
+   Jobs keep the cache and temporary directories in their own `scratch/`. An explicit pull uses its own directory under the runner's state root.
    The part file must hash to the layer before it is renamed into place, or it is deleted and the job ends (`layer_mismatch`).
 
 The part name is unique to the process, a lock file beside the image (`.<hex>.sif.lock`, an advisory lock held across jobs and runner processes) makes two jobs or two runners pull one image once, a part file of a dead run is deleted under the lock, and waiting for the lock, for cosign and for the hash stops when the job is stopped or its deadline passes.
@@ -183,14 +184,21 @@ The value is derived, never copied from the runner's own environment.
 
 #### Staging an image before it is used
 
-Run `nemar-runner image pull sha256:<the CUDA image digest of the release>` on every runner host before a canary or a promotion; with `sif_pull` true a job pulls a missing image itself, at the cost of its own time.
-Use the release's CUDA image digest printed by nemar-cli's `nemar admin compute release show`.
+Run `image pull` on every runner host before a canary or a promotion. With `sif_pull` true a job pulls a missing image itself, at the cost of its own time.
+Use the CUDA image digest from `nemar admin compute release list` for the current release, or the CUDA image digest supplied to `nemar admin compute release candidate` for the canary.
 The explicit pull replaces placing the SIF by hand and works when jobs have `sif_pull` disabled.
-Both commands accept `--config <file>`.
+Run the commands as the runner service's user with the service's configuration file.
 
 ```sh
-nemar-runner image pull sha256:0000000000000000000000000000000000000000000000000000000000000000
-nemar-runner image check sha256:0000000000000000000000000000000000000000000000000000000000000000
+/usr/bin/python3 -I -S <prefix>/bin/boot.py image pull sha256:0000000000000000000000000000000000000000000000000000000000000000 --config <file>
+/usr/bin/python3 -I -S <prefix>/bin/boot.py image check sha256:0000000000000000000000000000000000000000000000000000000000000000 --config <file>
+```
+
+From a source checkout, run either command from its root with the corresponding `python3 -m` invocation.
+
+```sh
+cd runner && python3 -m nemar_runner image pull sha256:0000000000000000000000000000000000000000000000000000000000000000 --config <file>
+cd runner && python3 -m nemar_runner image check sha256:0000000000000000000000000000000000000000000000000000000000000000 --config <file>
 ```
 
 - `image pull` uses the same signed manifest, layer hash and lock as a job's Apptainer pull.
@@ -202,6 +210,19 @@ nemar-runner image check sha256:000000000000000000000000000000000000000000000000
   If the proof is missing or expired (`proof_missing`), run `image pull` to refresh it and verify the existing SIF.
 - Both commands refuse an invalid digest or configuration with `image: refused reason=<word>` (exit 2).
   `image pull` also refuses with `reason=verification_off` (exit 2) when signature verification is disabled.
+
+Staging uses a private `<root>/.image-pull-<hex>/` directory for scratch, including the Apptainer cache and temporary files.
+The same image lock protects scratch cleanup and the pull. If a process dies, the next `image pull` for that digest removes the leftover scratch directory under the lock.
+The service and staging also share `<root>/cosign/.lock` to serialize verification that uses the same trust root.
+If cleanup leaves scratch behind, `image pull` appends `scratch=left` to the outcome line and preserves its exit code.
+
+| Exit | Reason words |
+|---|---|
+| 1, signature or layer verification | `reference_refused`, `digest_mismatch`, `cosign_missing`, `cosign_failed`, `cosign_timeout`, `manifest_mismatch`, `layer_mismatch` (see the verification table above) |
+| 1, pull failure | `pull_failed` (runtime failed), `pull_empty` (no bytes), `runtime_missing` (Apptainer and Singularity unavailable), `runtime_not_apptainer` (configured runtime is Docker or Podman), `scratch_unremoved` (leftover scratch blocked the pull) |
+| 1, check could not verify | `proof_missing` (no current cached proof), `file_unreadable` (SIF path is not a regular file), `verification_off` (signature verification disabled) |
+| 1, either command | `sif_root_unsafe` (unsafe image directory), `io_error` (filesystem or process I/O failure), `interrupted` (signal received) |
+| 2, command refused | `config_invalid`, `digest_invalid`, `verification_off` (pull only) |
 
 ## While a job runs
 

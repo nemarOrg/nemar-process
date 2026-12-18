@@ -32,6 +32,7 @@ Standard library only, Python 3.9 or newer.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import http.client
 import json
@@ -405,16 +406,16 @@ class Verifier:
         and the digest of its one layer), or ``Unverified``. ``use_cache`` False asks cosign again
         (`doctor` does, and a stale entry does)."""
         if use_cache:
-            entry = self._fresh(digest_hex, "sif")
-            if entry is not None:
+            cached = self.cached_sif_proof(digest_hex)
+            if cached is not None:
                 self._verified(job_id, digest_hex, cached=True)
-                return SifProof(entry["sif_manifest"], entry["sif_layer"])
+                return cached
         with self._exclusive(interrupted):
             if use_cache:
-                entry = self._fresh(digest_hex, "sif")
-                if entry is not None:
+                cached = self.cached_sif_proof(digest_hex)
+                if cached is not None:
                     self._verified(job_id, digest_hex, cached=True)
-                    return SifProof(entry["sif_manifest"], entry["sif_layer"])
+                    return cached
             tag = "{}:sha256-{}".format(SIF_REPOSITORY, digest_hex)
             digests = parse_digests(self._cosign(tag, interrupted))
             manifest = digests[0]
@@ -428,6 +429,13 @@ class Verifier:
         self._verified(job_id, digest_hex, cached=False)
         return proof
 
+    def cached_sif_proof(self, digest_hex: str) -> SifProof | None:
+        """Read a fresh SIF proof under the current policy without running cosign or writing."""
+        entry = self._fresh(digest_hex, "sif")
+        if entry is None:
+            return None
+        return SifProof(entry["sif_manifest"], entry["sif_layer"])
+
     # ---- cosign ------------------------------------------------------------------------------------
 
     @contextlib.contextmanager
@@ -437,7 +445,27 @@ class Verifier:
             if reason is not None:
                 raise Interrupted(reason)
         try:
-            yield
+            # A staging command and the service use the same Sigstore trust root.
+            path = os.path.join(cosign_home(self._config), ".lock")
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            except OSError:
+                raise Unverified("cosign_failed", "lock_unavailable") from None
+            try:
+                while True:
+                    reason = interrupted()
+                    if reason is not None:
+                        raise Interrupted(reason)
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        time.sleep(self._tuning.tick_seconds)
+                    except OSError:
+                        raise Unverified("cosign_failed", "lock_unavailable") from None
+                yield
+            finally:
+                os.close(fd)
         finally:
             self._turn.release()
 
