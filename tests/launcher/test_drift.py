@@ -101,11 +101,30 @@ def test_the_copies_match_nemar_cli_at_the_pinned_ref():
     assert (ROOT / PIN["schema"]["copy"]).read_bytes() == theirs
 
 
+def items(source: str, body: str) -> list:
+    """The members of a TypeScript array body, in order: a string literal is itself, and a bare
+    constant name is the string `export const NAME = "word";` gives it in ``source`` (nemar-cli
+    names a word once, as RUNNER_STOPPING_DETAIL, and lists the name). A name that is not such a
+    constant fails, so a member cannot be dropped unread; a spread is left to the caller."""
+    body = re.sub(r"/\*.*?\*/|//[^\n]*", "", body, flags=re.DOTALL)
+    found = []
+    for literal, spread, name in re.findall(r'"([^"]+)"|(\.\.\.\w+)|\b([A-Z][A-Z0-9_]*)\b', body):
+        if spread:
+            continue
+        if literal:
+            found.append(literal)
+            continue
+        constant = re.search(r'export const {} = "([^"]+)";'.format(re.escape(name)), source)
+        assert constant, "{} is not a string constant of the file".format(name)
+        found.append(constant.group(1))
+    return found
+
+
 def words(source: str, name: str) -> list:
     pattern = r"export const {} = \[(.*?)\] as const;".format(re.escape(name))
     found = re.search(pattern, source, re.DOTALL)
     assert found, name
-    return re.findall(r'"([^"]+)"', found.group(1))
+    return items(source, found.group(1))
 
 
 def test_the_failure_codes_and_exit_numbers_are_nemar_clis():
@@ -161,7 +180,7 @@ def ts_details(source: str) -> dict:
     spread = words(source, "RESULT_REFUSAL_DETAILS")
     table = {}
     for name, body in re.findall(r"\n  (\w+): \[(.*?)\],", block.group(0) + "\n", re.DOTALL):
-        listed = re.findall(r'"([^"]+)"', body)
+        listed = items(source, body)
         table[name] = spread + listed if "...RESULT_REFUSAL_DETAILS" in body else listed
     return table
 

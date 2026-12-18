@@ -19,7 +19,7 @@ The steps, each with its own way to stop:
    stopping and when the resident memory of the process tree passes the job's `memory_mb` (without
    enforced limits), and SIGKILL 30 s after any SIGTERM;
 5. the job's whole directory is deleted in a `finally`, whatever happened, and only then is the job
-   completed (a lost lease is not completed).
+   completed (a lost lease or a claim left to expire is not completed).
 
 Nothing the launcher or the job wrote is logged: a line holds ids, counts, fixed words and exception
 class names.
@@ -130,33 +130,37 @@ def launch_environment(
     return env
 
 
-def read_result(path: str) -> tuple[str | None, str | None]:
-    """The launcher's `failure_code` and `detail` from `result.json`, or (None, None) when the file is
-    absent or not what the launcher writes. The file is read without following a link."""
+def read_result(path: str) -> tuple[str | None, str | None, bool]:
+    """Read the launcher's `failure_code`, `detail`, and whether it reported success.
+
+    An absent or invalid result is (None, None, False). The file is read without following a link."""
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError:
-        return None, None
+        return None, None, False
     try:
         raw = os.read(fd, _RESULT_MAX_BYTES + 1)
     finally:
         os.close(fd)
     if len(raw) > _RESULT_MAX_BYTES:
-        return None, None
+        return None, None, False
     try:
         document = json.loads(raw.decode("utf-8"))
     except ValueError:
-        return None, None
+        return None, None, False
     if not isinstance(document, dict):
-        return None, None
+        return None, None, False
     code, detail = document.get("failure_code"), document.get("detail")
-    if code not in contract.FAILURE_CODES:  # None (no failure) is not a code either
-        return None, None
+    if code is None and detail is None and {"failure_code", "detail"} <= document.keys():
+        number = document.get("exit_number")
+        return None, None, type(number) is int and number == 0
+    if code not in contract.FAILURE_CODES:
+        return None, None, False
     if detail is not None and (
         not isinstance(detail, str) or contract.WORD_RE.fullmatch(detail) is None
     ):
-        return None, None
-    return code, detail
+        return None, None, False
+    return code, detail, False
 
 
 def pdeathsig_hook(parent: int | None = None) -> Callable[[], None] | None:
@@ -518,6 +522,9 @@ class JobRunner:
     # ---- the steps ----------------------------------------------------------------------------------
 
     def _execute(self, dirs: scratch.JobDirs) -> Outcome:
+        reason = self._stop_reason()
+        if reason is not None:
+            return self._stopped_before_launch(reason)
         job = self.job
         problem = self._spec_problem()
         if problem is not None:
@@ -572,14 +579,13 @@ class JobRunner:
             return "runner_stopping"
         return None
 
-    def _stopped_outcome(self) -> Outcome | None:
-        """The outcome of a job that is being stopped (a lost lease is not completed, the rest are refused as
-        `terminated`), or None to go on."""
-        reason = self._stop_reason()
-        if reason is None:
-            return None
-        if reason == "lease_lost":
+    def _stopped_before_launch(self, reason: str) -> Outcome:
+        """On shutdown, let the Worker release the unstarted claim when its lease expires."""
+        if reason == "lease_lost" or self.lease_lost.is_set():
             return Outcome(0, None, None, usage.ZERO, False, lease_lost=True)
+        self.log.info("job_stopped_before_launch", job=self.job.id, reason=reason)
+        if reason == "runner_stopping":
+            return Outcome(0, None, None, usage.ZERO, False, abandoned=True)
         return refusal("terminated")
 
     def _end_time(self) -> int:
@@ -621,10 +627,7 @@ class JobRunner:
                 # launcher will pull is proven signed first
                 self.verifier.verify_image(job.id, job.image_uri, digest, interrupted)
         except images.Interrupted as stopped:
-            if self.lease_lost.is_set():
-                return Outcome(0, None, None, usage.ZERO, False, lease_lost=True)
-            self.log.info("job_stopped_before_launch", job=job.id, reason=str(stopped))
-            return refusal("terminated")
+            return self._stopped_before_launch(str(stopped))
         except images.ImageError as error:
             self.log.error("image_unavailable", job=job.id, reason=str(error))
             return refusal("image_missing")
@@ -649,9 +652,9 @@ class JobRunner:
             if abandoned is not None:
                 return abandoned
         # a job that is already being stopped takes no sample (a window is up to its whole time)
-        stopped = self._stopped_outcome()
-        if stopped is not None:
-            return stopped
+        reason = self._stop_reason()
+        if reason is not None:
+            return self._stopped_before_launch(reason)
         device = self._choose_device(term_at)
         enforce = sif is not None and self.limits.proven(sif, dirs.home)
         env = launch_environment(job, dirs, config, tuning, enforce, self.runner_label, device)
@@ -663,9 +666,9 @@ class JobRunner:
             BOOT,
             config.launcher_dir,
         ]
-        stopped = self._stopped_outcome()
-        if stopped is not None:  # stopped while the image was being made: do not start
-            return stopped
+        reason = self._stop_reason()
+        if reason is not None:
+            return self._stopped_before_launch(reason)
         death = pdeathsig_hook()
         if death is None:
             self.log.warn("pdeathsig_unavailable", job=job.id)
@@ -696,8 +699,15 @@ class JobRunner:
         )
         measured = usage.measure(wall, rusage) if rusage is not None else usage.ZERO
         self._usage = measured
-        number = usage.exit_number(status)
-        code, detail = read_result(result_path)
+        launcher_exit = usage.exit_number(status)
+        launcher_code, detail, reported_success = read_result(result_path)
+        number, code = launcher_exit, launcher_code
+        if why == "runner_stopping":
+            if reported_success:
+                number = 0
+            else:
+                number = 10 + contract.FAILURE_CODES.index("runtime_error")
+                code, detail = "runtime_error", why
         partial = config.runtime != "apptainer"
         if partial:
             self.log.info("usage_partial", job=job.id, runtime=config.runtime)
@@ -707,6 +717,8 @@ class JobRunner:
             exit=number,
             stopped_for=why,
             failure_code=code,
+            launcher_exit=launcher_exit,
+            launcher_code=launcher_code,
             wall_seconds=measured.wall_seconds,
             cpu_seconds=measured.cpu_seconds,
             max_rss_mb=measured.max_rss_mb,
@@ -761,7 +773,7 @@ class JobRunner:
 
     def _await_room(self, term_at: float) -> Outcome | None:
         """Wait, inside the lease, until the host has room for this job: None to go on (room, or a
-        stop that the caller turns into a refusal), or the abandoned outcome.
+        stop that the caller handles), or the abandoned outcome.
 
         The same rules as before a claim, for the job's own memory, but not the backoff. While they
         fail the check is repeated every `poll_seconds`, until `lease_abandon_seconds` after the claim
@@ -782,7 +794,7 @@ class JobRunner:
                 )
             now = time.monotonic()
             if self._stop_reason() is not None:
-                return None  # `_launch` refuses a stopped job right after this
+                return None  # `_launch` handles a stopped job right after this
             if now - self._began >= tuning.lease_abandon_seconds or now >= term_at:
                 gate.start_backoff()  # first, so no claim can slip out between the line and the backoff
                 self.log.warn(
