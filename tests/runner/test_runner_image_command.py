@@ -253,7 +253,8 @@ def test_two_processes_pull_once_for_the_same_digest(world):
     assert_clean(world)
 
 
-def test_next_pull_reclaims_scratch_after_sigkill(world):
+@pytest.mark.parametrize("retry_hex", [HEX, "0" * 64], ids=["same-digest", "other-digest"])
+def test_next_pull_reclaims_scratch_after_sigkill(world, retry_hex):
     config(world)
     (world.bin / "pull.slow").write_text("2")
     first = start(world, "pull")
@@ -270,12 +271,27 @@ def test_next_pull_reclaims_scratch_after_sigkill(world):
     with lock_path.open("r+") as lock, pytest.raises(BlockingIOError):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     first_part = Path(calls(world.bin, "apptainer")[0]["argv"][1])
-    # The interrupted command's child can finish its part, but only the retry can publish.
-    wait_for(first_part.is_file, 5, "the orphaned pull to leave a part")
-    code, line = run(world, "pull")
+
+    # Another digest can clean the scratch only after the orphan releases its lock.
+    def orphan_exited():
+        with lock_path.open("r+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            return True
+
+    wait_for(orphan_exited, 5, "the orphaned pull to release its lock")
+    assert first_part.is_file()
+    (world.bin / "pull.slow").unlink()
+    code, line = run(world, "pull", "sha256:" + retry_hex)
     assert code == 0
-    assert line.startswith("image: pulled " + label(world))
-    assert (world.sif_root / SIF).read_bytes() == SIF_CONTENT
+    assert line.startswith("image: pulled image=" + retry_hex[:12] + " ")
+    assert (world.sif_root / (retry_hex + ".sif")).read_bytes() == SIF_CONTENT
+    assert not work.exists()
+    if retry_hex != HEX:
+        assert not (world.sif_root / SIF).exists()
+        assert run(world, "pull")[0] == 0  # the next pull of this image reclaims its own .part
     assert_clean(world)
 
 
@@ -294,6 +310,7 @@ def test_cosign_lock_is_shared_and_wait_is_interruptible(world):
         try:
             waiting = world.rig.root / (".image-pull-" + other)
             wait_for(waiting.is_dir, 5, "the second command to enter staging")
+            assert (world.rig.root / (".image-pull-" + HEX)).is_dir()
         finally:
             second.terminate()
             observed_second = result(second)
@@ -304,6 +321,20 @@ def test_cosign_lock_is_shared_and_wait_is_interruptible(world):
     assert len(calls(world.bin)) == 1
     assert not calls(world.bin, "apptainer")
     assert_clean(world)
+
+
+def test_scratch_sweep_skips_an_image_with_a_symlink_lock(world):
+    config(world)
+    other = "0" * 64
+    work = world.rig.root / (".image-pull-" + other)
+    work.mkdir()
+    target = world.rig.root / "unrelated-lock"
+    target.touch()
+    world.sif_root.mkdir()
+    (world.sif_root / ("." + other + ".sif.lock")).symlink_to(target)
+
+    assert run(world, "pull")[0] == 0
+    assert work.is_dir()
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT])
@@ -389,12 +420,17 @@ def test_cleanup_failure_preserves_the_primary_result(world, bad_layer):
         code, line = run(world, "pull")
         if bad_layer:
             assert (code, line) == (1, "image: failed reason=layer_mismatch scratch=left")
+            assert run(world, "pull") == (1, "image: failed reason=scratch_unremoved")
         else:
             assert code == 0
             assert re.fullmatch(
                 r"image: pulled " + label(world) + r" seconds=\d+ scratch=left", line
             )
-        assert run(world, "pull") == (1, "image: failed reason=scratch_unremoved")
+            backdate(world, 86401)
+            assert run(world, "pull") == (0, "image: present " + label(world) + " scratch=left")
+            (world.sif_root / SIF).write_bytes(b"corrupt")
+            assert run(world, "pull") == (1, "image: failed reason=layer_mismatch scratch=left")
+        assert len(calls(world.bin, "apptainer")) == 1
     finally:
         for pull in calls(world.bin, "apptainer"):
             path = Path(pull["cwd"]) / blocked / "child"

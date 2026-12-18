@@ -212,14 +212,20 @@ cd runner && python3 -m nemar_runner image check sha256:000000000000000000000000
   `image pull` also refuses with `reason=verification_off` (exit 2) when signature verification is disabled.
 
 Staging uses a private `<root>/.image-pull-<hex>/` directory for scratch, including the Apptainer cache and temporary files.
-The same image lock protects scratch cleanup and the pull. If a process dies, the next `image pull` for that digest removes the leftover scratch directory under the lock.
+The image lock protects both scratch cleanup and the pull.
+Every `image pull` tries to reclaim leftover scratch for any digest and skips other digests whose image locks are still held.
+If the staging command is killed and its `apptainer pull <sif_root>/.<hex>.sif.<pid>.part` child survives, the child holds the image lock with no time limit.
+The next pull and jobs waiting to pull that image wait until the child exits.
+To end a stuck pull, kill that Apptainer process group.
 The service and staging also share `<root>/cosign/.lock` to serialize verification that uses the same trust root.
-If cleanup leaves scratch behind, `image pull` appends `scratch=left` to the outcome line and preserves its exit code.
+If cleanup at the end of a pull leaves scratch behind, `image pull` appends `scratch=left` to the outcome line and preserves its exit code.
+If leftover scratch cannot be removed, `image pull` still reports `image: present image=<12 hex> layer=<12 hex> scratch=left` (exit 0) when it verifies an existing SIF.
+If staging fails with `scratch_unremoved`, wait for any pull using the directory to exit, then as the service user run `chmod -R u+rwx` followed by `rm -rf` on `<root>/.image-pull-<hex>` and retry.
 
 | Exit | Reason words |
 |---|---|
 | 1, signature or layer verification | `reference_refused`, `digest_mismatch`, `cosign_missing`, `cosign_failed`, `cosign_timeout`, `manifest_mismatch`, `layer_mismatch` (see the verification table above) |
-| 1, pull failure | `pull_failed` (runtime failed), `pull_empty` (no bytes), `runtime_missing` (Apptainer and Singularity unavailable), `runtime_not_apptainer` (configured runtime is Docker or Podman), `scratch_unremoved` (leftover scratch blocked the pull) |
+| 1, pull failure | `pull_failed` (runtime failed), `pull_empty` (no bytes), `runtime_missing` (Apptainer and Singularity unavailable), `runtime_not_apptainer` (configured runtime is Docker or Podman), `scratch_unremoved` (leftover `<root>/.image-pull-<hex>` blocked the pull) |
 | 1, check could not verify | `proof_missing` (no current cached proof), `file_unreadable` (SIF path is not a regular file), `verification_off` (signature verification disabled) |
 | 1, either command | `sif_root_unsafe` (unsafe image directory), `io_error` (filesystem or process I/O failure), `interrupted` (signal received) |
 | 2, command refused | `config_invalid`, `digest_invalid`, `verification_off` (pull only) |

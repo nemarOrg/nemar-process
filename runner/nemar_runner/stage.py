@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
+import glob
 import io
 import os
 import signal
@@ -18,6 +20,7 @@ from .contract import IMAGE_DIGEST_RE
 from .logs import Log
 
 _PULL_JOB = "image-pull"
+_SCRATCH_PREFIX = ".image-pull-"
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
@@ -89,6 +92,23 @@ def _check(
     return 0, "image: present " + _image_label(digest_hex, proof.layer)
 
 
+def _reclaim_other_scratch(config: Config, digest_hex: str) -> None:
+    pattern = os.path.join(glob.escape(config.root), _SCRATCH_PREFIX + "*")
+    for work in glob.iglob(pattern):
+        other = os.path.basename(work)[len(_SCRATCH_PREFIX) :]
+        if other == digest_hex or IMAGE_DIGEST_RE.fullmatch("sha256:" + other) is None:
+            continue
+        lock = os.path.join(config.sif_root, ".{}.sif.lock".format(other))
+        # A live pull or its surviving child can hold the lock. Never wait on another digest.
+        with contextlib.suppress(OSError):
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                scratch.discard(work)
+            finally:
+                os.close(fd)
+
+
 def _pull(
     config: Config, tuning: Tuning, log: Log, digest_hex: str, interrupted: verify.Interrupt
 ) -> tuple[int, str]:
@@ -100,15 +120,22 @@ def _pull(
     verifier = verify.Verifier(config, tuning, log)
     prove = lru_cache(maxsize=1)(images.sif_prover(verifier, _PULL_JOB, digest_hex, interrupted))
     # Agent.prepare sweeps jobs/ on startup. Keep staging scratch outside that tree.
-    work = os.path.join(config.root, ".image-pull-" + digest_hex)
+    work = os.path.join(config.root, _SCRATCH_PREFIX + digest_hex)
     try:
         with contextlib.suppress(FileExistsError):
             os.makedirs(config.sif_root, mode=0o700, exist_ok=True)
         if images.dir_problem(config.sif_root) is not None:
             return 1, "image: failed reason=sif_root_unsafe"
+        _reclaim_other_scratch(config, digest_hex)
         with images.PullLocks().hold(config.sif_root, digest_hex, interrupted) as lock_fd:
             if not scratch.discard(work)[0]:
-                return 1, "image: failed reason=scratch_unremoved"
+                scratch_left = True
+                final = images.sif_path(config, digest_hex)
+                if not os.path.isfile(final):
+                    return 1, "image: failed reason=scratch_unremoved"
+                layer = prove().layer
+                images.check_layer(final, layer, interrupted)
+                return 0, "image: present " + _image_label(digest_hex, layer) + " scratch=left"
             os.mkdir(work, 0o700)
             try:
                 dirs = scratch.make_job_dirs(work, _PULL_JOB, "stage")
