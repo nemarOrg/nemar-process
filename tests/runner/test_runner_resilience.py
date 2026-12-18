@@ -528,7 +528,8 @@ def test_a_job_waiting_for_another_runners_pull_lock_stops_when_the_runner_does(
         thread.join(10)
         assert not thread.is_alive()
         agent.release()
-        assert rig.routes.bodies("complete")[0]["launcher_detail"] == "terminated"
+        assert rig.routes.count("complete") == 0
+        assert rig.routes.count("heartbeat") == 0
         os.close(lock)
     finally:
         rig.close()

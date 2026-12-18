@@ -77,8 +77,15 @@ def test_a_job_past_its_end_time_gets_sigterm_then_sigkill_when_it_ignores_it(tm
         rig.close()
 
 
-def test_the_deadline_adds_its_grace_before_the_term(tmp_path):
-    rig = build(tmp_path, "time.sleep(600)\n")
+def test_a_job_terminated_at_its_deadline_keeps_the_launchers_time_limit(tmp_path):
+    rig = build(
+        tmp_path,
+        "def stop(*_):\n"
+        "    write_result('time_limit', None, 15)\n"
+        "    sys.exit(15)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "time.sleep(600)\n",
+    )
     try:
         rig.tuning = retune(rig.tuning, deadline_grace_seconds=1.5)
         agent = rig.agent()
@@ -88,6 +95,12 @@ def test_the_deadline_adds_its_grace_before_the_term(tmp_path):
         agent.release()
         # the end time is at most a second away and at least now; the term waits for the grace after it
         assert stamp(rig.events("terminating")[0]) - started >= 1.5 - 0.05
+        [done] = rig.routes.bodies("complete")
+        assert (done["exit_number"], done["launcher_failure_code"], done["launcher_detail"]) == (
+            15,
+            "time_limit",
+            None,
+        )
     finally:
         rig.close()
 
@@ -101,6 +114,32 @@ def test_a_job_inside_its_time_is_not_touched(tmp_path):
         agent.release()
         assert rig.events("terminating") == []
         assert rig.routes.bodies("complete")[0]["exit_number"] == 0
+    finally:
+        rig.close()
+
+
+def test_a_launcher_terminated_by_its_own_signal_keeps_its_detail(tmp_path):
+    rig = build(
+        tmp_path,
+        "def stop(*_):\n"
+        "    write_result('runtime_error', 'terminated', 13)\n"
+        "    sys.exit(13)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "os.kill(os.getpid(), signal.SIGTERM)\n",
+    )
+    try:
+        agent = rig.agent()
+        try:
+            runner_for(rig, claim_job(1), agent).run()
+        finally:
+            agent.release()
+        assert rig.events("terminating") == []
+        [done] = rig.routes.bodies("complete")
+        assert (done["exit_number"], done["launcher_failure_code"], done["launcher_detail"]) == (
+            13,
+            "runtime_error",
+            "terminated",
+        )
     finally:
         rig.close()
 
@@ -176,19 +215,33 @@ def test_a_revoked_runner_is_treated_like_a_lost_lease(tmp_path):
 
 
 def test_stopping_the_runner_terminates_the_job_and_completes_it(tmp_path):
-    rig = build(tmp_path, "time.sleep(600)\n")
+    ready = tmp_path / "ready"
+    rig = build(
+        tmp_path,
+        "def stop(*_):\n"
+        "    write_result('runtime_error', 'terminated', 13)\n"
+        "    sys.exit(13)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        f"open({str(ready)!r}, 'w').close()\n"
+        "time.sleep(600)\n",
+    )
     try:
         rig.routes.claims.append({"jobs": [claim_job(1)], "min_runner_version": "0.1.0"})
         agent = rig.agent()
         thread = threading.Thread(target=agent.run_forever)
         thread.start()
-        wait_for(lambda: rig.routes.count("heartbeat") >= 1, 10, "the job to start")
+        wait_for(ready.exists, 10, "the launcher to install its SIGTERM handler")
         agent.stop.set()
         thread.join(15)
         assert not thread.is_alive()
         agent.release()
         assert rig.events("terminating")[0]["reason"] == "runner_stopping"
-        assert rig.routes.count("complete") == 1
+        [done] = rig.routes.bodies("complete")
+        assert (done["exit_number"], done["launcher_failure_code"], done["launcher_detail"]) == (
+            13,
+            "runtime_error",
+            "runner_stopping",
+        )
         assert not (job_dir(rig, 1)).exists()
     finally:
         rig.close()

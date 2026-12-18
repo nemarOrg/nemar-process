@@ -21,7 +21,9 @@ cd runner && python3 -m nemar_runner run         # claim until stopped (SIGTERM 
 ```
 
 `--config <file>` names another configuration file.
-SIGTERM, SIGHUP or SIGINT stops claiming, terminates the jobs still running (SIGTERM to each job's process group, SIGKILL 30 seconds later), completes them, deletes their directories, and exits.
+SIGTERM, SIGHUP or SIGINT stops claiming and terminates the jobs still running (SIGTERM to each job's process group, SIGKILL 30 seconds later).
+The runner completes those jobs with `runner_stopping`, deletes their directories, and exits.
+It leaves claims whose launcher has yet to start for the Worker's lease sweep to release on expiry, subject to the job's claim limit.
 
 | Exit | Meaning |
 |---|---|
@@ -303,7 +305,15 @@ So Podman's state lives in the account's one rootless store (under the account's
 `os.wait4` gives the wall time, the CPU time (user plus system) and the largest resident set of the child.
 Seconds are rounded to the nearest whole second and memory up to a whole megabyte.
 Under Docker or Podman the container's processes are the runtime daemon's, not the launcher's children, so `usage_partial` is true and the log has `usage_partial runtime=<runtime>`.
-The completion's `exit_number` is the launcher's exit status (128 plus the signal for a signal death); `launcher_failure_code` and `launcher_detail` are read from `result.json` only when it holds one of the seven codes and a fixed-word detail.
+Normally the completion's `exit_number` is the launcher's exit status (128 plus the signal for a signal death), and `launcher_failure_code` and `launcher_detail` come from `result.json` when it holds one of the seven codes and a fixed-word detail.
+If the supervisor signals the launcher because the runner is stopping, it reports a platform failure and logs `stopped_for: "runner_stopping"` in `job_exited`.
+
+| Exit | `launcher_failure_code` | `launcher_detail` | Meaning |
+|---|---|---|---|
+| 13 | `runtime_error` | `runner_stopping` | The runner stopped a started job during its own shutdown. |
+| 13 | `runtime_error` | `terminated` | The launcher reported termination by a signal. |
+| 15 | `time_limit` | `null` | The launcher reported that the job reached its time limit. |
+
 The runner discards the launcher's standard output and error; why an entry exited is in the launcher's own `launcher.log`, which keeps a bounded, sanitized tail of the entry's standard error when it exits non-zero ([launcher.md](launcher.md#the-container)).
 
 ## The claim
@@ -346,7 +356,7 @@ The release order: nemarOrg/nemar-cli#3052 (card SIG1c), which accepts the field
 A workstation is often not dedicated to this runner: other people compute on it, their processor use is rare, their memory use can be large, and a deadline can make the graphics processing unit (GPU) busy for days.
 The runner is built to be a good neighbor there.
 The registration is still the ceiling (NEMAR never hands this runner more than it registered, and this section changes no route and no protocol field); what follows only makes the runner claim, and start, less.
-Nothing preempts a job: a job that has started runs to its end, its deadline, a cancel or a revoke.
+The availability checks apply before launch. A job that has started runs until it ends, reaches its deadline, is cancelled, loses its lease, or the runner stops.
 
 ### Before each claim
 
