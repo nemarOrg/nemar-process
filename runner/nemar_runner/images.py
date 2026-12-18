@@ -23,10 +23,14 @@ import subprocess
 import threading
 import time
 from collections.abc import Generator
-from typing import Callable, NamedTuple
+from functools import partial
+from typing import TYPE_CHECKING, Callable, NamedTuple
 
 from .config import Config, Tuning
 from .logs import Log
+
+if TYPE_CHECKING:
+    from .verify import Verifier
 
 SIF_REPOSITORY = "oras://ghcr.io/nemarorg/nemar-python-sif"
 
@@ -64,6 +68,10 @@ PROBE_COMMAND = ("/bin/sh", "-c", PROBE_SCRIPT)
 class ImageError(Exception):
     """The image cannot be made available; the message is a fixed phrase for the log."""
 
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 class Interrupted(Exception):
     """The job was stopped (cancelled, lease lost, runner stopping) while the image was pulled."""
@@ -87,6 +95,13 @@ class SifProof(NamedTuple):
 
     manifest: str
     layer: str
+
+
+def sif_prover(
+    verifier: Verifier, job_id: str, digest_hex: str, interrupted: Callable[[], str | None]
+) -> Callable[[], SifProof]:
+    """Bind the signed SIF proof that a job or an explicit pull asks for."""
+    return partial(verifier.sif_proof, job_id, digest_hex, interrupted)
 
 
 _CHUNK_BYTES = 1024 * 1024
@@ -240,17 +255,17 @@ def ensure_sif(
     if _present(final):
         if prove is None:
             return final
-        return _checked(final, prove(), interrupted)
+        return check_layer(final, prove().layer, interrupted)
     if not config.sif_pull:
-        raise ImageError("the image file is not in sif_root and sif_pull is off")
+        raise ImageError("pull_disabled", "the image file is not in sif_root and sif_pull is off")
     with locks.hold(config.sif_root, digest_hex, interrupted):
         if _present(final):
             if prove is None:
                 return final  # another job or runner pulled it while this one waited
-            return _checked(final, prove(), interrupted)
+            return check_layer(final, prove().layer, interrupted)
         binary = runtime_binary(config, tuning)
         if binary is None:
-            raise ImageError("no container runtime on the launch PATH")
+            raise ImageError("runtime_missing", "no container runtime on the launch PATH")
         # the signature comes first: nothing is pulled that was not signed
         proof = prove() if prove is not None else None
         # the lock is held, so any other part file of this image is a dead run's
@@ -281,9 +296,9 @@ def ensure_sif(
         try:
             status = run_process(argv, env, "image_pull")
             if status != 0:
-                raise ImageError("the image pull failed")
+                raise ImageError("pull_failed", "the image pull failed")
             if not os.path.isfile(part) or os.path.getsize(part) == 0:
-                raise ImageError("the image pull wrote nothing")
+                raise ImageError("pull_empty", "the image pull wrote nothing")
             if proof is not None and file_sha256(part, interrupted) != _layer_hex(proof):
                 raise Unverified("layer_mismatch", "pulled")
             os.replace(part, final)
@@ -294,9 +309,9 @@ def ensure_sif(
         return final
 
 
-def _checked(path: str, proof: SifProof, interrupted: Callable[[], str | None]) -> str:
+def check_layer(path: str, layer: str, interrupted: Callable[[], str | None]) -> str:
     """``path`` if it hashes to the proof's layer, else ``Unverified``."""
-    if file_sha256(path, interrupted) != _layer_hex(proof):
+    if "sha256:" + file_sha256(path, interrupted) != layer:
         raise Unverified("layer_mismatch", "placed")
     return path
 

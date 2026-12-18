@@ -46,7 +46,7 @@ Every key but `launcher_dir`, `default_job_memory_mb`, `sif_pull`, `verify_image
 | `arch` | `amd64` or `arm64` |
 | `max_scratch_gb` | the runner does not claim while free space under `root` is below this |
 | `default_job_memory_mb` | a positive whole number of megabytes: the memory size of a job that the claim gives none, REQUIRED when `runtime` is `docker` or `podman` (the runner refuses to start without it), optional under Apptainer, where it is never applied |
-| `sif_pull` | optional boolean, default `true`: a missing Apptainer image is pulled, and the pulled file is checked against its signature before it is used; when false the runner never pulls and a missing image fails the job as `image_missing` ([The image](#the-image)) |
+| `sif_pull` | optional boolean, default `true`: a job pulls a missing Apptainer image and checks it against its signature before use; when false a missing image fails the job as `image_missing` ([The image](#the-image)) |
 | `verify_images` | optional boolean, default `true`: before an image is pulled or run, the runner proves with cosign that the image workflow signed it, and a job whose image does not verify ends as `image_unverified`; `false` is refused unless `api_base` is a loopback `http://` address (the local stack and CI) ([The image](#the-image)) |
 | `cosign_path` | optional absolute path of the `cosign` binary that the verification of an image ([The image](#the-image)) and `self-update` run: when it is set it is used and any cosign on the launch PATH is not (it is not a fallback), and it is required when `cosign` is not on `/usr/local/bin:/usr/bin:/bin`; `install` ignores it and takes `--cosign-path` ([a configuration for the service](#a-configuration-for-the-service)) |
 | `launcher_dir` | optional: the directory that holds the `nemar_launch` package and its `schema` directory (default: the `launcher` directory of this checkout) |
@@ -180,6 +180,28 @@ A no is logged as `limits_probe_failed reason=<word>`, so an image without `/bin
 Either answer holds only while the runtime directory and the session bus it was probed with stay the same: they are re-read at each launch, and a change is logged as `limits_environment_changed`. After a yes, that launch runs with `NEMAR_ENFORCE_LIMITS=0` and the next launch probes again; after a no (say the bus appeared after the runner started), the launch probes again at once.
 Its environment is `PATH`, `LANG`, `HOME`, the user's checked `XDG_RUNTIME_DIR` and, only when `<XDG_RUNTIME_DIR>/bus` is a socket the user owns and not a link, `DBUS_SESSION_BUS_ADDRESS=unix:path=<XDG_RUNTIME_DIR>/bus`: rootless Apptainer applies `--memory` and `--cpus` under cgroup v2 through the user's systemd instance, over that session bus.
 The value is derived, never copied from the runner's own environment.
+
+#### Staging an image before it is used
+
+Run `nemar-runner image pull sha256:<the CUDA image digest of the release>` on every runner host before a canary or a promotion; with `sif_pull` true a job pulls a missing image itself, at the cost of its own time.
+Use the release's CUDA image digest printed by nemar-cli's `nemar admin compute release show`.
+The explicit pull replaces placing the SIF by hand and works when jobs have `sif_pull` disabled.
+Both commands accept `--config <file>`.
+
+```sh
+nemar-runner image pull sha256:0000000000000000000000000000000000000000000000000000000000000000
+nemar-runner image check sha256:0000000000000000000000000000000000000000000000000000000000000000
+```
+
+- `image pull` uses the same signed manifest, layer hash and lock as a job's Apptainer pull.
+  It prints `image: pulled image=<12 hex> layer=<12 hex> seconds=<n>` or `image: present image=<12 hex> layer=<12 hex>` on success (exit 0).
+  A failure prints `image: failed reason=<word>` (exit 1).
+- `image check` reads the SIF and hashes it against the cached proof under the current policy.
+  It prints `image: present image=<12 hex> layer=<12 hex>` (exit 0), `image: absent` (exit 1), or `image: unverified reason=<word>` (exit 1).
+  It makes no registry requests and writes nothing to the runner's state or SIF directory.
+  If the proof is missing or expired (`proof_missing`), run `image pull` to refresh it and verify the existing SIF.
+- Both commands refuse an invalid digest or configuration with `image: refused reason=<word>` (exit 2).
+  `image pull` also refuses with `reason=verification_off` (exit 2) when signature verification is disabled.
 
 ## While a job runs
 

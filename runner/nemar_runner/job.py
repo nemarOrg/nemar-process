@@ -600,11 +600,9 @@ class JobRunner:
         def interrupted() -> str | None:
             return self._interrupt(term_at)
 
-        def prove() -> images.SifProof:
-            return self.verifier.sif_proof(job.id, digest, interrupted)
-
         try:
             if config.runtime == "apptainer":
+                prove = images.sif_prover(self.verifier, job.id, digest, interrupted)
                 sif = images.ensure_sif(
                     config,
                     tuning,
