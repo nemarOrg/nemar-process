@@ -306,13 +306,16 @@ So Podman's state lives in the account's one rootless store (under the account's
 Seconds are rounded to the nearest whole second and memory up to a whole megabyte.
 Under Docker or Podman the container's processes are the runtime daemon's, not the launcher's children, so `usage_partial` is true and the log has `usage_partial runtime=<runtime>`.
 Normally the completion's `exit_number` is the launcher's exit status (128 plus the signal for a signal death), and `launcher_failure_code` and `launcher_detail` come from `result.json` when it holds one of the seven codes and a fixed-word detail.
-If the supervisor signals the launcher because the runner is stopping, it reports a platform failure and logs `stopped_for: "runner_stopping"` in `job_exited`.
+If the supervisor signals the launcher because the runner is stopping, it reports `runtime_error` / `runner_stopping`, which the Worker classifies as the platform's.
+A successful `result.json` is reported as success even if the launcher receives that signal.
+The `job_exited` log records `stopped_for` as `runner_stopping` in both cases and preserves the launcher process's actual exit number and result file's failure code in `launcher_exit` and `launcher_code`.
 
 | Exit | `launcher_failure_code` | `launcher_detail` | Meaning |
 |---|---|---|---|
 | 13 | `runtime_error` | `runner_stopping` | The runner stopped a started job during its own shutdown. |
-| 13 | `runtime_error` | `terminated` | The launcher reported termination by a signal. |
+| 13 | `runtime_error` | `terminated` | The launcher reported termination by a signal, or the runner recorded a cancel before launch. |
 | 15 | `time_limit` | `null` | The launcher reported that the job reached its time limit. |
+| 128 + signal | `null` | `null` | A cancel, memory kill, or `SIGKILL` after the grace period killed the launcher without a `result.json`. |
 
 The runner discards the launcher's standard output and error; why an entry exited is in the launcher's own `launcher.log`, which keeps a bounded, sanitized tail of the entry's standard error when it exits non-zero ([launcher.md](launcher.md#the-container)).
 
@@ -402,7 +405,8 @@ While they fail the runner asks again every 15 seconds (`start_waiting` once per
 Then no heartbeat has been sent and none will be, so the job is abandoned exactly as a pull that outlasted the lease is: nothing is completed, the lease expires, and the Worker releases the claim and counts it (a job has three).
 The log line is `claim_abandoned` with the reason and the numbers, and the runner sets a backoff: no claim for `backoff_seconds` (half an hour), so one busy host never spends the same job's three claims in a row.
 The backoff lives only in the running process: a restart clears it, so the service's restart after an exit, its daily update's restart and every `once` start with none.
-A job whose wait ends because the runner is stopping is refused as it is when a stop reaches it during a pull.
+If the runner stops during the wait or pull, it sends no completion.
+The Worker releases the claim when the lease expires, spending one of the job's three claims.
 
 ### Pausing it
 

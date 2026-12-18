@@ -242,6 +242,9 @@ def test_stopping_the_runner_terminates_the_job_and_completes_it(tmp_path):
             "runtime_error",
             "runner_stopping",
         )
+        [exited] = rig.events("job_exited")
+        assert exited["launcher_exit"] == 13
+        assert exited["launcher_code"] == "runtime_error"
         assert not (job_dir(rig, 1)).exists()
     finally:
         rig.close()
