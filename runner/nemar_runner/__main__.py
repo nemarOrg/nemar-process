@@ -16,7 +16,7 @@ import signal
 import sys
 import time
 
-from . import __version__, availability, doctor, gpu, install
+from . import __version__, availability, doctor, gpu, install, stage
 from .agent import EXIT_CONFIG, Agent
 from .config import ConfigError, Tuning, default_config_path, load_config, read_secret
 from .logs import Log
@@ -37,6 +37,16 @@ def build_parser() -> argparse.ArgumentParser:
     config_option(
         commands.add_parser("gpu-check", help="take the GPU idle check once and say what it found")
     )
+    image = commands.add_parser("image", help="stage or check an Apptainer image")
+    config_option(image)
+    image_commands = image.add_subparsers(dest="image_command", required=True)
+    for action, help_text in (
+        ("pull", "stage a signed SIF"),
+        ("check", "check a staged SIF"),
+    ):
+        child = image_commands.add_parser(action, help=help_text)
+        config_option(child)
+        child.add_argument("digest", help="the release's CUDA image digest")
     config_option(commands.add_parser("once", help="claim once, run what was claimed, and exit"))
     config_option(commands.add_parser("run", help="claim jobs until stopped"))
     install.add_commands(commands, config_option)
@@ -106,6 +116,8 @@ def main(argv: list[str] | None = None, tuning: Tuning | None = None) -> int:
         return availability_command(path, tuning)
     if args.command == "gpu-check":
         return gpu_check_command(path, tuning)
+    if args.command == "image":
+        return stage.command(args.image_command, args.digest, path, sys.stdout, tuning or Tuning())
     if args.command in ("install", "self-update"):
         return install.command(args, path, sys.stdout, sys.stderr, tuning=tuning)
     try:
