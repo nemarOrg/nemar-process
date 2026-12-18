@@ -129,9 +129,11 @@ OUTPUTS_REQUEST_MAX_BYTES = OUTPUTS_BODY_CEILING_BYTES
 # when it is one of these. Any other refusal becomes `outputs_refused` or `complete_refused`.
 RESULT_REFUSAL_DETAILS = ("results_too_large", "results_quota_exceeded", "too_many_outputs")
 
-# EVERY detail the launcher can emit, per failure code, and nothing else: a detail is a fixed word
-# and part of the shared contract (nemar-cli: LAUNCHER_DETAILS in shared/compute-state.ts, compared
-# by tests/launcher/test_drift.py), so NEMAR decides who pays from a table and not from a guess.
+# EVERY detail a job's result can carry, per failure code, and nothing else: the launcher's own
+# words and the few only the runner writes (`image_unverified`, `runner_stopping`). A detail is a
+# fixed word and part of the shared contract (nemar-cli: LAUNCHER_DETAILS in
+# shared/compute-state.ts, compared by tests/launcher/test_drift.py), so NEMAR decides who pays
+# from a table and not from a guess.
 # A transport fault (a status, a timeout, a dropped connection) is `fetch_failed`, with the exact
 # word in the log line only; a route's own refusal is `outputs_refused` or `complete_refused`.
 LAUNCHER_DETAILS: dict[str, tuple[str, ...]] = {
@@ -170,6 +172,8 @@ LAUNCHER_DETAILS: dict[str, tuple[str, ...]] = {
     "runtime_error": (
         "entry_failed",
         "terminated",
+        # the runner's word: the runner service stopped while the job was its responsibility
+        "runner_stopping",
         "outputs_unreadable",
         "invalid_spec",
         "unsupported_runtime",
@@ -206,6 +210,7 @@ LAUNCHER_DETAILS: dict[str, tuple[str, ...]] = {
 # failed or was terminated, outputs that cannot be read, and the results NEMAR refused for their
 # size or count.
 PLATFORM_LAUNCHER_DETAILS = (
+    "runner_stopping",
     "invalid_spec",
     "unsupported_runtime",
     "scratch_in_output",
