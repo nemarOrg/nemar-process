@@ -700,7 +700,7 @@ Exactly these seven codes, in nemar-cli's order; the first failure wins.
 | `entry_not_found`, `out_of_memory`, `time_limit` | none |
 
 `image_unverified` is the runner's word and never the launcher's: a runner ends a job with it, without launching, when the image's signature does not verify ([runner.md](runner.md#the-image)); the table lists it because NEMAR declares it for the launcher's code `runtime_error`.
-`runner_stopping` is also the runner's word and never the launcher's: the runner records it under `runtime_error` when its own service stops while the job is its responsibility ([runner.md](runner.md)); it is the platform's, so the job is refunded.
+`runner_stopping` is also the runner's word and never the launcher's: the runner records it under `runtime_error` when its own service stops while the job is its responsibility ([runner.md](runner.md)); it is attributed to the platform, so the failure does not count against the dataset and the run can be retried.
 A transport fault (a status, a timeout, a dropped connection, a refused redirect) is `fetch_failed`, and a Worker route's own refusal is `outputs_refused` or `complete_refused`; the exact word (`http_503`, `timeout`, the route's `code`) is kept in the log line only.
 The three results refusals `results_too_large`, `results_quota_exceeded` and `too_many_outputs` are recorded as the route named them.
 
