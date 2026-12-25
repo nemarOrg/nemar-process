@@ -1554,6 +1554,19 @@ At the move to the commit of sccn/eegprep#1139 ([upstream.md](upstream.md)), the
 At the move to the commit of sccn/eegprep#832 ([upstream.md](upstream.md)), ICLabel's top class, and with it nemar-quality's share of brain components (`pct_brain_components`), may change for a recording whose first decomposed channel has no position (its theta or radius not one finite number), because `topoplot` now leaves such a channel out before it scales the head.
 On the public dataset of 240 recordings behind `steps.ASR_GAIN_LIMIT`, every channel typed EEG in every recording has a position, so none of them is such a recording.
 
+## `nemar-import` 1.0.0-b1: can eegprep read each recording
+
+**Draft, not registered with NEMAR's backend.** nemar-cli's registry and counting vectors do not name `nemar-import` yet, so `tests/recipes/test_checkpoints.py` fails for it until they do and the progress pin is bumped ([contracts.md](contracts.md)).
+
+`nemar-recipe run nemar-import --dataset-dir DIR --out DIR` loads every supported EEG recording of a dataset directory with the loader every recipe uses (`common/io.py`: eegprep's `pop_load_frombids`, or `pop_loadset` for a set) and says, per recording, whether the load passed.
+It has one step, `load`, at the one checkpoint `import`; it cleans nothing, runs no plugin and writes no samples.
+
+- A recording eegprep reads is `succeeded` in the recordings table (`desc-nemarimport_recordings.tsv`), with its channels, signal channels, samples, duration, sampling rate, located channels and the source of the locations, and gets two files beside it: `<entities>_desc-nemarimport_import.json` (what was read, with `"imported": true`) and its signalJourney record `<entities>_desc-nemarimport_signalJourney.json`.
+- A recording eegprep cannot read is `failed` at the step `load` with the command's failure code (`load_failed`, `out_of_memory`, or a header refusal) and a one-word detail, writes no file, and does not stop the other recordings.
+- The dataset record, the dataset `dataQuality` document, the exit codes, `aggregate` and live progress are the command's, as for every recipe.
+
+The Zarr input is not read by this recipe (`--input` is not one of its options).
+
 ## Known limits
 
 - eegprep-lean's `to_eeg` at the pin does not carry the channel types a store's group states (sccn/eegprep#668).
