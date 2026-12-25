@@ -3,9 +3,11 @@ watchdog, the heartbeat's phases, and usage, each on a real child process."""
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 
+import pytest
 from nemar_runner import job, usage
 from runner_support import (
     SIF,
@@ -248,6 +250,92 @@ def test_stopping_the_runner_terminates_the_job_and_completes_it(tmp_path):
         assert not (job_dir(rig, 1)).exists()
     finally:
         rig.close()
+
+
+def stop_when_ready(tmp_path, body):
+    """The completion and the `job_exited` line of a job whose runner stops once ``body`` is ready."""
+    ready = tmp_path / "ready"
+    rig = build(tmp_path, body + f"open({str(ready)!r}, 'w').close()\ntime.sleep(600)\n")
+    try:
+        rig.routes.claims.append({"jobs": [claim_job(1)], "min_runner_version": "0.1.0"})
+        agent = rig.agent()
+        thread = threading.Thread(target=agent.run_forever)
+        thread.start()
+        wait_for(ready.exists, 10, "the launcher to be ready")
+        agent.stop.set()
+        thread.join(15)
+        assert not thread.is_alive()
+        agent.release()
+        [done] = rig.routes.bodies("complete")
+        [exited] = rig.events("job_exited")
+        assert exited["stopped_for"] == "runner_stopping"
+        return (
+            done["exit_number"],
+            done["launcher_failure_code"],
+            done["launcher_detail"],
+        ), exited
+    finally:
+        rig.close()
+
+
+def test_a_success_written_before_an_upload_that_was_killed_is_not_reported_as_success(tmp_path):
+    done, exited = stop_when_ready(
+        tmp_path, "signal.signal(signal.SIGTERM, signal.SIG_IGN)\nwrite_result()\n"
+    )
+    assert exited["launcher_exit"] == 137
+    assert done == (13, "runtime_error", "runner_stopping")
+
+
+@pytest.mark.parametrize(
+    ("code", "detail", "number"),
+    [
+        ("time_limit", None, 15),
+        ("entry_not_found", None, 12),
+        ("runtime_error", "entry_failed", 13),
+    ],
+)
+@pytest.mark.parametrize("killed", [False, True])
+def test_a_failure_recorded_before_the_runner_stops_is_kept(tmp_path, code, detail, number, killed):
+    handler = "signal.SIG_IGN" if killed else f"lambda *_: sys.exit({number})"
+    done, exited = stop_when_ready(
+        tmp_path,
+        f"signal.signal(signal.SIGTERM, {handler})\nwrite_result({code!r}, {detail!r}, {number})\n",
+    )
+    assert exited["launcher_exit"] == (137 if killed else number)
+    assert done == (number, code, detail)
+
+
+def test_a_time_limit_the_stop_signal_caused_is_the_runners_stop(tmp_path):
+    # near its end time the launcher records any SIGTERM as `time_limit`
+    done, exited = stop_when_ready(
+        tmp_path,
+        "def stop(*_):\n"
+        "    write_result('time_limit', None, 15)\n"
+        "    sys.exit(15)\n"
+        "signal.signal(signal.SIGTERM, stop)\n",
+    )
+    assert exited["launcher_code"] == "time_limit"
+    assert done == (13, "runtime_error", "runner_stopping")
+
+
+@pytest.mark.parametrize(
+    ("document", "expected"),
+    [
+        ({"failure_code": None, "detail": None, "exit_number": 0}, (None, None, True)),
+        ({"failure_code": None, "detail": None, "exit_number": 13}, (None, None, False)),
+        ({"failure_code": None, "detail": None, "exit_number": False}, (None, None, False)),
+        ({"failure_code": None, "detail": None}, (None, None, False)),
+        ({"exit_number": 0}, (None, None, False)),
+        (
+            {"failure_code": "runtime_error", "detail": "terminated", "exit_number": 13},
+            ("runtime_error", "terminated", False),
+        ),
+    ],
+)
+def test_only_a_complete_success_document_is_a_success(tmp_path, document, expected):
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps(document))
+    assert job.read_result(str(path)) == expected
 
 
 # ---- the heartbeat ------------------------------------------------------------------------------------------

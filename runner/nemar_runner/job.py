@@ -56,6 +56,9 @@ PROGRESS_RELATIVE = ("launcher", "progress.json")
 PROGRESS_MAX_FILE_BYTES = 16 * 1024
 PROGRESS_READ_SECONDS = 15.0  # how often the reader refreshes the snapshot the heartbeat carries
 _RESULT_MAX_BYTES = 65_536
+# The launcher writes a success `result.json` before it uploads and catches SIGTERM until the upload
+# has ended: only these exits say that a success it wrote was also delivered.
+_UPLOAD_ENDED_EXITS = (0, 128 + signal.SIGTERM)
 
 
 class Outcome(NamedTuple):
@@ -449,6 +452,8 @@ class JobRunner:
         self.cancel = threading.Event()
         self.lease_lost = threading.Event()
         self._usage = usage.ZERO
+        # the code and detail `result.json` held just before a runner stop signalled the launcher
+        self._recorded_failure: tuple[str | None, str | None] = (None, None)
         self._heartbeat: Heartbeat | None = None
 
     @property
@@ -703,8 +708,12 @@ class JobRunner:
         launcher_code, detail, reported_success = read_result(result_path)
         number, code = launcher_exit, launcher_code
         if why == "runner_stopping":
-            if reported_success:
+            recorded_code, recorded_detail = self._recorded_failure
+            if reported_success and launcher_exit in _UPLOAD_ENDED_EXITS:
                 number = 0
+            elif recorded_code is not None:
+                code, detail = recorded_code, recorded_detail
+                number = 10 + contract.FAILURE_CODES.index(recorded_code)
             else:
                 number = 10 + contract.FAILURE_CODES.index("runtime_error")
                 code, detail = "runtime_error", why
@@ -949,6 +958,10 @@ class JobRunner:
                     if held is not None and held / 1024.0 > memory_mb:
                         reason = "memory"
                 if reason is not None:
+                    if reason == "runner_stopping" and result_path is not None:
+                        # read before the signal: a failure the launcher writes after it may only be
+                        # the signal's own doing
+                        self._recorded_failure = read_result(result_path)[:2]
                     why, term_sent = reason, now
                     self._signal_group(proc, signal.SIGTERM)  # signal first, log after
                     self.log.warn("terminating", job=self.job.id, reason=reason)
