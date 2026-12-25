@@ -711,7 +711,8 @@ class JobRunner:
             recorded_code, recorded_detail = self._recorded_failure
             if reported_success and launcher_exit in _UPLOAD_ENDED_EXITS:
                 number = 0
-            elif recorded_code is not None:
+            elif recorded_code is not None and recorded_detail != "terminated":
+                # `terminated` says only that something signalled the launcher: here, the same shutdown
                 code, detail = recorded_code, recorded_detail
                 number = 10 + contract.FAILURE_CODES.index(recorded_code)
             else:

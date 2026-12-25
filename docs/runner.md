@@ -309,6 +309,7 @@ Normally the completion's `exit_number` is the launcher's exit status (128 plus 
 If the supervisor signals the launcher because the runner is stopping, it reports `runtime_error` / `runner_stopping`, which the Worker classifies as the platform's, with two exceptions:
 
 - A failure `result.json` already held before the signal is reported as it is, with that code's exit number: the job had failed on its own.
+  `terminated` is not kept: it says only that something signalled the launcher, most likely the same shutdown.
 - A successful `result.json` is reported as success only if the launcher exited 0 or died of the SIGTERM itself (143).
   The launcher writes that file before it uploads, and it catches SIGTERM until the upload has ended, so any other exit (137 above all) may have cut the upload short.
 

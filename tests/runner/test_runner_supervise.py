@@ -252,18 +252,19 @@ def test_stopping_the_runner_terminates_the_job_and_completes_it(tmp_path):
         rig.close()
 
 
-def stop_when_ready(tmp_path, body):
+def stop_when_ready(tmp_path, body, grace=10.0):
     """The completion and the `job_exited` line of a job whose runner stops once ``body`` is ready."""
     ready = tmp_path / "ready"
     rig = build(tmp_path, body + f"open({str(ready)!r}, 'w').close()\ntime.sleep(600)\n")
     try:
+        rig.tuning = retune(rig.tuning, kill_grace_seconds=grace)
         rig.routes.claims.append({"jobs": [claim_job(1)], "min_runner_version": "0.1.0"})
         agent = rig.agent()
         thread = threading.Thread(target=agent.run_forever)
         thread.start()
         wait_for(ready.exists, 10, "the launcher to be ready")
         agent.stop.set()
-        thread.join(15)
+        thread.join(grace + 15)
         assert not thread.is_alive()
         agent.release()
         [done] = rig.routes.bodies("complete")
@@ -280,7 +281,7 @@ def stop_when_ready(tmp_path, body):
 
 def test_a_success_written_before_an_upload_that_was_killed_is_not_reported_as_success(tmp_path):
     done, exited = stop_when_ready(
-        tmp_path, "signal.signal(signal.SIGTERM, signal.SIG_IGN)\nwrite_result()\n"
+        tmp_path, "signal.signal(signal.SIGTERM, signal.SIG_IGN)\nwrite_result()\n", grace=0.6
     )
     assert exited["launcher_exit"] == 137
     assert done == (13, "runtime_error", "runner_stopping")
@@ -300,9 +301,29 @@ def test_a_failure_recorded_before_the_runner_stops_is_kept(tmp_path, code, deta
     done, exited = stop_when_ready(
         tmp_path,
         f"signal.signal(signal.SIGTERM, {handler})\nwrite_result({code!r}, {detail!r}, {number})\n",
+        grace=0.6 if killed else 10.0,
     )
     assert exited["launcher_exit"] == (137 if killed else number)
     assert done == (number, code, detail)
+
+
+def test_a_success_whose_upload_ends_during_the_grace_is_a_success(tmp_path):
+    done, exited = stop_when_ready(
+        tmp_path, "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\nwrite_result()\n"
+    )
+    assert exited["launcher_exit"] == 0
+    assert done == (0, None, None)
+
+
+def test_a_termination_recorded_just_before_the_runner_stops_is_the_runners_stop(tmp_path):
+    # a host shutting down may signal the launcher and the runner at once
+    done, exited = stop_when_ready(
+        tmp_path,
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(13))\n"
+        "write_result('runtime_error', 'terminated', 13)\n",
+    )
+    assert exited["launcher_exit"] == 13
+    assert done == (13, "runtime_error", "runner_stopping")
 
 
 def test_a_time_limit_the_stop_signal_caused_is_the_runners_stop(tmp_path):
