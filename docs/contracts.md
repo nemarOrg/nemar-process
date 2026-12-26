@@ -95,8 +95,8 @@ It records the nemar-cli commit, and the SHA-256 of the schema and of the two fi
   In CI the deploy group of the `static` job checks out exactly the pinned commit (sparse) and sets `NEMAR_REQUIRE_OBSERVATION_DRIFT=1`, which turns that skip into a failure.
 - `ObserverRoute.bodies()` in `tests/observer_support.py` checks every document the observer posts against the schema, so each observer test that reads a body also proves it valid.
   `tests/observer/test_observation_schema.py` adds the failure shapes (a command that fails, is missing, hangs or prints another format, an export cut to 1 MiB, odd `sacct` rows), pins the schema's words to the constants in `observe.py`, and refuses documents the observer does not write.
-- An advisory CI job, `nemar-cli-observation-latest` (in `nemar-cli-drift.yml`), warns without failing when nemar-cli's compute epic branch has changed the schema or the fixtures since the pinned commit (or when the comparison cannot be made).
-  That epic branch merged into nemar-cli's `dev` (nemarOrg/nemar-cli#2063) and is gone, so the job, which still names it, can only warn that the comparison could not be made until it is moved to `dev`.
+- An advisory CI job, `nemar-cli-observation-latest` (in `nemar-cli-drift.yml`), warns without failing when the schema or a fixture on nemar-cli's `dev` differs from the one at the pinned commit (or when the comparison cannot be made).
+  It compares the blobs of the whole tree at both refs, as `nemar-cli-tapis-latest` and `nemar-cli-progress-latest` do, because GitHub's compare API lists at most 300 files.
 - The committed fixtures must be what the observer writes now; `NEMAR_WRITE_OBSERVATION_FIXTURES=1` rewrites them.
 
 To bump the pin:
@@ -136,7 +136,7 @@ The pins name `e7d4c3cf`, the squash commit with which nemarOrg/nemar-cli#3206 l
 - `test_each_copy_matches_nemar_cli_at_the_pinned_ref` and the constant tests compare with nemar-cli's own files at the pinned commit through `git show`, using a checkout named by `NEMAR_CLI_PROGRESS_DIR`, else `NEMAR_CLI_DIR`, else a `nemar-cli` directory beside this checkout; the runner schema's comparison (`tests/contract/test_runner_drift.py`) uses `NEMAR_CLI_RUNNER_DIR`, else `NEMAR_CLI_DIR`, the same way.
   Without one they skip with a message that says the check did not run; `NEMAR_REQUIRE_PROGRESS_DRIFT=1` (`NEMAR_REQUIRE_RUNNER_DRIFT=1` for the runner schema) or `NEMAR_REQUIRE_DRIFT=1` turns that skip into a failure, so `NEMAR_CLI_DIR=<checkout> NEMAR_REQUIRE_DRIFT=1 uv run pytest tests/contract` skips nothing.
   In CI the `launcher` job checks out exactly the pinned commit (sparse, `shared/` and the job-token callbacks) and names it in both directory variables, with both requirements set.
-- An advisory CI job, `nemar-cli-progress-latest` (in `nemar-cli-drift.yml`), warns without failing when nemar-cli's `dev` branch has changed the schema, the vectors, the counting rules, the recipe checkpoint maps or the runner schema since the pinned commit (or when the comparison cannot be made).
+- An advisory CI job, `nemar-cli-progress-latest` (in `nemar-cli-drift.yml`), warns without failing when nemar-cli's `dev` branch has changed the schema, the vectors, the counting rules, the recipe checkpoint maps, the runner schema or any other file the progress pin copies (the `.bzx` packing vectors and fixtures among them) since the pinned commit (or when the comparison cannot be made).
 
 ### Bumping the progress pin
 
