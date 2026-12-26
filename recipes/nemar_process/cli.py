@@ -609,8 +609,20 @@ def finalize(
         raise RuntimeError("the dataset record does not pass its checks")
     # a SIGTERM whose SystemExit a callback discarded above: a run that was ended writes no record
     termination.check()
-    files.write_json(out / naming.dataset_path(label, "signalJourney", "json"), record)
-    dataquality.write(recipe, out, record, rows)  # after the record: it names the record by digest
+    record_path = out / naming.dataset_path(label, "signalJourney", "json")
+    # both documents or neither: a dataset record says that the run ended, so it never stays without
+    # its dataQuality document
+    try:
+        files.write_json(record_path, record)
+        dataquality.write(recipe, out, record, rows)  # it names the record by digest
+        # as above, for a signal during these two writes; a run signaled after this is complete
+        termination.check()
+    except BaseException:
+        for path in (record_path, out / dataquality.path(recipe)):
+            # what ended the run is raised, not what its cleanup met
+            with contextlib.suppress(BaseException):
+                path.unlink(missing_ok=True)
+        raise
     return (
         record,
         sum(1 for row in rows if row["code"] == UNSUPPORTED_FORMAT),
