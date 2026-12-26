@@ -25,7 +25,7 @@ from release_support import (
     run_steps,
     shim_bin,
 )
-from repo_paths import ROOT
+from repo_paths import IMAGE_WORKFLOW, ROOT
 
 HUMAN = {
     "GIT_AUTHOR_NAME": "a person",
@@ -552,6 +552,67 @@ def test_work_that_landed_on_dev_after_the_sync_is_not_undone_by_a_rerun(release
     assert again.failed is None, again.log
     assert released.remote("rev-parse", "dev") == before
     assert released.version("dev") == "0.2.1-dev2"
+
+
+IMAGE = load(IMAGE_WORKFLOW.name)
+
+
+def image_test_runs(world: World, before: str) -> bool:
+    """Whether the image workflow's self-hosted ``test`` job runs for the push to dev that moved it
+    from ``before`` to its tip: the workflow's own classifier, then the job's own condition."""
+    head = world.remote("rev-parse", "dev")
+    assert head != before
+    push = {
+        "github.event_name": "push",
+        "github.ref": "refs/heads/dev",
+        "github.event.before": before,
+    }
+    outcome = run_steps(
+        IMAGE, "image-inputs", world.clone(detach=head), push, world.env(GITHUB_SHA=head)
+    )
+    classified = {f"steps.paths.outputs.{k}": v for k, v in outcome.outputs["paths"].items()}
+    outputs = {
+        f"needs.image-inputs.outputs.{name}": render(value, {**push, **classified})
+        for name, value in IMAGE["jobs"]["image-inputs"]["outputs"].items()
+    }
+    result = "success" if outcome.failed is None else "failure"
+    return job_runs(IMAGE, "test", {**push, **outputs, "needs.image-inputs.result": result})
+
+
+def test_the_image_test_runs_for_a_merge_and_not_for_the_bots_bump_after_it(dev):
+    before = dev.remote("rev-parse", "dev")
+    merged = dev.commit("dev", files={"recipes/nemar_process/x.py": "X = 1\n"})
+    assert image_test_runs(dev, before)
+    assert bump_dev(dev).failed is None
+    assert dev.remote("log", "-1", "--format=%ae", "dev") == BOT_EMAIL
+    assert not image_test_runs(dev, merged)
+
+
+def test_the_image_test_does_not_run_for_the_bots_sync_after_a_release(released):
+    before = released.remote("rev-parse", "dev")
+    assert sync(released).failed is None
+    assert not image_test_runs(released, before)
+
+
+def test_the_image_test_runs_for_a_sync_that_brings_a_fix_from_main(released):
+    released.commit("main", files={"recipes/nemar_process/x.py": "X = 2\n"})
+    before = released.remote("rev-parse", "dev")
+    assert sync(released).failed is None
+    assert released.remote("log", "-1", "--format=%ae", "dev") == BOT_EMAIL
+    assert image_test_runs(released, before)
+
+
+def test_the_image_test_runs_when_the_push_cannot_be_classified(dev):
+    assert bump_dev(dev).failed is None
+    assert image_test_runs(dev, "0" * 40)  # no such commit: the classifier selects every flavor
+    # a base without the version checker: the classifier itself fails
+    path = dev.clone("dev")
+    dev.git("rm", "-q", "scripts/bump_version.py", cwd=path)
+    dev.git("commit", "-qm", "a dev without the checker", cwd=path)
+    dev.git("push", "-q", "origin", "HEAD:refs/heads/dev", cwd=path)
+    before = dev.remote("rev-parse", "dev")
+    dev.commit("dev", version="0.2.0-dev9")
+    assert image_test_runs(dev, before)
 
 
 def last_clone(world: World) -> Path:
