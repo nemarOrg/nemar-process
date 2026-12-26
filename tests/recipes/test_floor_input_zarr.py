@@ -504,7 +504,7 @@ def test_the_reader_is_named_with_the_commit_the_lock_pins():
         (ROOT / "pyproject.toml").read_text(encoding="utf-8"),
     )
     assert pin
-    assert zarr_input.reader_string() == "eegprep-lean@0.5.0+" + pin.group(1)
+    assert zarr_input.reader_string() == "eegprep-lean@0.6.0+" + pin.group(1)
 
 
 def test_the_nm000145_shape_fits_its_job_grant(cli, monkeypatch, tmp_path):
