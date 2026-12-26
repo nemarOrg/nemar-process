@@ -1105,6 +1105,12 @@ def test_the_recipe_command_must_print_the_versions_this_source_declares(recipe)
     )
 
 
+def test_each_recipes_version_is_read_from_its_own_source():
+    """The two versions are often equal, so a source named for the wrong recipe would not show."""
+    for name, source in pins.RECIPE_SOURCES.items():
+        assert 'RECIPE_ID = "{}"\n'.format(name) in source.read_text(encoding="utf-8")
+
+
 def test_a_recipe_this_source_does_not_declare_is_refused():
     unknown = both_recipes()
     unknown["recipe_command"]["version"]["recipes"]["nemar-other"] = PINNED_RECIPE_VERSION
