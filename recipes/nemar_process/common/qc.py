@@ -531,6 +531,12 @@ def _by_frequency(values: dict[int, float | None]) -> dict[str, float | None]:
     return {str(frequency): rounded(value, 3) for frequency, value in sorted(values.items())}
 
 
+# The unit of the samples a recipe is handed: every loader of either input converts to microvolts, so it
+# is never the unit a store states its own values in.
+UNIT = "uV"
+SPECTRUM_UNIT = "dB of power spectral density, {}^2/Hz"
+
+
 def floor_metrics(
     *,
     work: dict[str, Any],
@@ -548,7 +554,6 @@ def floor_metrics(
     line_after: dict[int, float | None],
     removed_hz: Sequence[float],
     line: Mapping[str, Any],
-    unit: str,
     duration_s: float,
     srate_hz: float,
 ) -> dict[str, Any]:
@@ -584,12 +589,12 @@ def floor_metrics(
             "roundsKept": line["roundsKept"],
         },
         "robustAmplitude": {
-            "unit": unit,
+            "unit": UNIT,
             "names": list(robust_names),
             "values": [rounded(value, 4) for value in robust],
         },
         "spectrum": {
-            "unit": "dB of power spectral density, {}^2/Hz".format(unit),
+            "unit": SPECTRUM_UNIT.format(UNIT),
             **spectrum_summary(work),
         },
         "durationS": rounded(duration_s, 6),

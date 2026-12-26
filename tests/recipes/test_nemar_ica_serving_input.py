@@ -221,7 +221,7 @@ def reference_content_sha256(served, path: str) -> str:
     """The content digest of a store, from its files (``nemar.store-content.v1``)."""
     group, level0 = store_files(served, path)
     channels = group.attrs["channels"]
-    (unit,) = {entry["unit"] for entry in channels}
+    stated = {entry["unit"] for entry in channels}
     labels = [entry["label"] for entry in channels]
     counts = np.asarray(level0[:]).astype(np.float64)
     scale = np.asarray(level0.attrs["scale"], dtype=np.float64)[:, None]
@@ -231,7 +231,7 @@ def reference_content_sha256(served, path: str) -> str:
         "nemar.store-content.v1",
         "shape {} {}".format(*values.shape),
         "rate " + struct.pack(">d", float(group.attrs["rate"])).hex(),
-        "unit " + unit,
+        "unit " + stated.pop() if len(stated) == 1 else "unit",  # shared by every row, or none
         *("label " + label for label in labels),
         "data float64-le",
     ]
@@ -353,7 +353,7 @@ def test_the_folding_holds_for_any_unmixing_and_unit(stand_in, unit):
     raw, _ = store_values(stand_in, STORE, labels)
     unmixing = np.random.default_rng(3).normal(size=(len(labels) - 1, len(labels)))
     assert np.max(np.abs(unmixing.sum(axis=1))) > 1e-3  # not orthogonal to the common mode
-    browser = outputs.serving_unmixing(unmixing, unit) @ raw
+    browser = outputs.serving_unmixing(unmixing, [MICROVOLTS_PER[unit]] * len(labels)) @ raw
     decomposition = unmixing @ referenced(raw * MICROVOLTS_PER[unit])
     assert worst_relative(browser, decomposition) <= RELATIVE
 
@@ -454,7 +454,12 @@ def test_the_loaded_store_names_its_content_unit_and_rows(stand_in, no_fence_mod
     source = opened(stand_in, STORE_MV)
     serving = source.load(STORE_MV).serving
     assert serving == zarr_input.ServingStore(
-        STORE_MV, GROUP, source.contents[STORE_MV].sha256, "mV", ORDER
+        STORE_MV,
+        GROUP,
+        source.contents[STORE_MV].sha256,
+        "mV",
+        ORDER,
+        (zarr_input.RowUnit("mV", 1e3, "stated"),) * len(ORDER),
     )
 
 
@@ -659,7 +664,7 @@ def test_apply_types_refuses_a_count_or_a_label_that_is_not_the_windows():
 def test_the_floors_own_read_types_the_rows_too_and_leaves_the_ecg_row_out(
     stand_in, no_fence_module
 ):
-    """Every Zarr read types the rows the same way (an interim until the lean pin moves past sccn/eegprep#669), so nemar-floor
+    """Every Zarr read types the rows the same way (``apply_types``), so nemar-floor
     on its own leaves the ECG row out of its signal channels too."""
     from nemar_process.nemar_floor import pipeline as floor
 

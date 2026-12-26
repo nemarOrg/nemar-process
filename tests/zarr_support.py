@@ -484,12 +484,13 @@ def add_store(
     scale: float | tuple[float, ...] = 0.5,
     offset: float | tuple[float, ...] = 0.0,
     types: tuple[str | None, ...] | None = None,
+    units: tuple[str, ...] | None = None,
 ) -> None:
     """One more EEG store under a running stand-in's root, listed in its index (rewritten, so the
     index's digest changes): one channel group of ``data``'s channels and samples, with the labels given
     (``LABELS`` for eight channels, else ``C1``, ``C2``, ...), the root attributes given
-    (``root_attributes``; none by default), level 0's conversion and each channel's type
-    (``write_group``)."""
+    (``root_attributes``; none by default), level 0's conversion and each channel's type and unit
+    (``write_group``; ``unit`` for every channel by default)."""
     import zarr
     from zarr.storage import LocalStore
 
@@ -507,6 +508,7 @@ def add_store(
         scale=scale,
         offset=offset,
         types=types,
+        units=units,
     )
     document = json.loads(served.index_bytes)
     channels, samples = data.shape

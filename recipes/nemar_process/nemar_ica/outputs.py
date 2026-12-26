@@ -49,7 +49,7 @@ import functools
 import math
 import numbers
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -73,6 +73,7 @@ from nemar_process.common.errors import INTERNAL_ERROR, RecordingError
 from nemar_process.common.io import Loaded, Recording
 from nemar_process.common.params import jsonable
 from nemar_process.common.recipe import RecipeInfo, RecipeMetric, RecordingProduct, RunContext
+from nemar_process.common.zarr_input import STATED, RowUnit
 from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor.pipeline import FloorResult
 from nemar_process.nemar_ica import floor_source, pipeline, steps, tally
@@ -133,20 +134,40 @@ def class_column(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
-def serving_unmixing(unmixing: np.ndarray, unit: str | None) -> np.ndarray:
+def serving_unmixing(unmixing: np.ndarray, factors: Sequence[float]) -> np.ndarray:
     """The browser's matrix: ``unmixing`` (components by kept channels, from microvolts) times the
-    average reference over those channels, times the factor from the store's ``unit`` to microvolts.
+    average reference over those channels, each column then times its own channel's factor from the
+    unit of its store row to microvolts (``factors``, one per kept channel).
 
     ``unmixing @ (I - J/n)`` is the unmixing less each row's mean, so the browser's activations,
     this matrix times the store's physical values of the kept channels, are ``unmixing`` times the
-    average-referenced values in microvolts, with no step of its own. The factor is eegprep-lean's
-    (``microvolts_per``, the one ``to_eeg`` applied when the store was read).
+    average-referenced values in microvolts, with no step of its own. The reference comes first: it is
+    over the channels in microvolts, which rows of different units are only after their factors.
     """
-    from eegprep_lean.eeg import microvolts_per
-
     values = np.asarray(unmixing, dtype=np.float64)
     referenced = values - values.mean(axis=1, keepdims=True)
-    return referenced * microvolts_per(unit)
+    return referenced * np.asarray(factors, dtype=np.float64)
+
+
+def kept_units(fit: pipeline.Decomposition) -> list[RowUnit]:
+    """How the reader read the unit of each kept channel's store row, in column order: the factors
+    ``to_eeg`` applied when the store was read, never a second estimate."""
+    assert fit.serving is not None
+    assert fit.store_rows is not None
+    return [fit.serving.units[row] for row in fit.store_rows]
+
+
+def matrix_unit(fit: pipeline.Decomposition) -> str | None:
+    """The one unit the browser's matrix takes, or None when it takes none: microvolts on a dataset
+    directory; on the serving copy the unit the kept channels' rows state, in the first one's spelling.
+    None when those rows state different units or none, because each column then takes its own row's
+    values and no single unit is true of the matrix."""
+    if fit.serving is None:
+        return steps.INPUT_UNIT
+    kept = kept_units(fit)
+    if any(row.source != STATED for row in kept) or len({row.factor for row in kept}) != 1:
+        return None
+    return kept[0].stated
 
 
 def browser_unavailable(fit: pipeline.Decomposition) -> str | None:
@@ -189,7 +210,7 @@ def browser_transform(
         "match": "store_row" if on_serving else "label",
         "rows": fit.store_rows,
         "columns": channel_labels(fit.good_channels),
-        "unit": fit.serving.unit if fit.serving is not None else steps.INPUT_UNIT,
+        "unit": matrix_unit(fit),
         "caption": None if on_serving else steps.BROWSER_CAPTION_UNCHECKED,
         "shaded": {
             "label": steps.BURST_LABEL,
@@ -504,16 +525,22 @@ def serving_products(
     components: list[str],
     channels: list[str],
 ) -> tuple[views.ViewFile, floor_outputs.Product]:
-    """The browser's matrix (``serving_unmixing``): on the serving copy in the store's own unit, on a
-    dataset directory in microvolts (``browser_transform`` says how its columns are matched)."""
-    unit = fit.serving.unit if fit.serving is not None else steps.INPUT_UNIT
+    """The browser's matrix (``serving_unmixing``): on the serving copy each column in its store row's
+    own unit, on a dataset directory in microvolts (``browser_transform`` says how its columns are
+    matched)."""
+    if fit.serving is None:
+        factors = [1.0] * len(channels)
+    else:
+        factors = [row.factor for row in kept_units(fit) if row.factor is not None]
+        if len(factors) != len(channels):
+            raise ValueError("a kept channel's store row was never converted to microvolts")
     return matrix_file(
         recording,
         steps.SERVING_UNMIXING,
         "ica",
         "Unmixing for the serving copy: components by the kept channels, with the average "
         "reference folded in, from the store's physical unit (or microvolts, matched by label)",
-        serving_unmixing(unmixing, unit),
+        serving_unmixing(unmixing, factors),
         components,
         channels,
     )
@@ -874,7 +901,10 @@ def recipe_views(
     both are skipped with ``no_serving_index``, and without a row with the resolution's word
     (``not_in_serving_index``, ``serving_index_stale``). ``icactivity`` is skipped with
     ``labels_unusable`` when the channel labels cannot head the matrix's columns (they fell back to
-    ``Ch001`` and so on, so no column could be matched to the serving copy's), and ``midsegment`` with
+    ``Ch001`` and so on, so no column could be matched to the serving copy's), and with
+    ``no_shared_unit`` when the kept channels' store rows state different units or none
+    (``matrix_unit``): the view's transform names one unit and converts each row to it by the row's own
+    unit, which this matrix has already folded in, column by column. ``midsegment`` is skipped with
     ``no_good_window`` when no two seconds lie inside the good-sample mask. A view over the caps is
     skipped with ``cap_exceeded`` (``ViewSet.add_recipe_view``); any other refusal is the recipe's
     fault and raises ``views.ViewRefused``.
@@ -920,6 +950,8 @@ def recipe_views(
         fit.good_channels
     ):
         found.skip(steps.ICACTIVITY_VIEW, views.IC_ACTIVITY, steps.BROWSER_LABELS_UNUSABLE)
+    elif block["browser_transform"]["unit"] is None:
+        found.skip(steps.ICACTIVITY_VIEW, views.IC_ACTIVITY, steps.NO_SHARED_UNIT)
     else:
         found.add_recipe_view(
             steps.ICACTIVITY_VIEW,

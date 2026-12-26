@@ -1078,18 +1078,73 @@ def test_a_failing_ldd_fails_the_smoke(runtime_python, tmp_path):
     assert "ldd" in done.stderr
 
 
+def both_recipes() -> dict:
+    """The smoke document of an image that registers both recipes, as every image does."""
+    document = expected_document()
+    version = document["recipe_command"]["version"]
+    version["recipes"] = {
+        "nemar-floor": PINNED_RECIPE_VERSION,
+        "nemar-ica": PINNED_ICA_RECIPE_VERSION,
+    }
+    version["checkpoints"] = {
+        name: copy.deepcopy(entry["checkpoints"])
+        for name, entry in PROGRESS_VECTORS["maps"].items()
+    }
+    return document
+
+
+@pytest.mark.parametrize("recipe", ["nemar-floor", "nemar-ica"])
+def test_the_recipe_command_must_print_the_versions_this_source_declares(recipe):
+    """An image built from other source prints another recipe version, and the check says which."""
+    assert pins.check(both_recipes(), PYPROJECT, LOCK) == []
+    other = both_recipes()
+    other["recipe_command"]["version"]["recipes"][recipe] = "1.0.0-b999"
+    (problem,) = pins.check(other, PYPROJECT, LOCK)
+    assert problem.startswith(
+        "nemar-recipe says {} 1.0.0-b999 and this source declares ".format(recipe)
+    )
+
+
+def test_each_recipes_version_is_read_from_its_own_source():
+    """The two versions are often equal, so a source named for the wrong recipe would not show."""
+    for name, source in pins.RECIPE_SOURCES.items():
+        assert 'RECIPE_ID = "{}"\n'.format(name) in source.read_text(encoding="utf-8")
+
+
+def test_a_recipe_this_source_does_not_declare_is_refused():
+    unknown = both_recipes()
+    unknown["recipe_command"]["version"]["recipes"]["nemar-other"] = PINNED_RECIPE_VERSION
+    problems = pins.check(unknown, PYPROJECT, LOCK)
+    assert "nemar-recipe lists nemar-other, which this source does not declare" in problems
+
+
+def test_the_declared_version_is_read_from_the_source_without_importing_it(tmp_path):
+    source = tmp_path / "steps.py"
+    source.write_text('import nothing_here\n\nRECIPE_VERSION = "2.0.0-b3"\n')
+    assert pins.declared_version(source) == "2.0.0-b3"
+    source.write_text("RECIPE_VERSION = compute()\n")
+    with pytest.raises(ValueError, match="RECIPE_VERSION"):
+        pins.declared_version(source)
+
+
+def test_the_vectors_version_is_not_compared_when_the_maps_are_equal(monkeypatch, tmp_path):
+    """The vectors carry the version of nemar-cli's frozen fallback (nemar-cli ADR 0190), so a recipe
+    moves without them: here they are at a version no recipe has, with the same maps."""
+    older = copy.deepcopy(PROGRESS_VECTORS)
+    for entry in older["maps"].values():
+        entry["version"] = "1.0.0-b1"
+    path = tmp_path / "vectors.json"
+    path.write_text(json.dumps(older), encoding="utf-8")
+    monkeypatch.setattr(pins, "PROGRESS_VECTORS", path)
+    assert pins.check(both_recipes(), PYPROJECT, LOCK) == []
+
+
 def test_the_recipe_command_must_print_the_pinned_checkpoint_maps():
-    """A recipe the image registers with another version or checkpoint map than nemar-cli's (the progress
-    pin's vectors) reports progress the Worker refuses: the image check fails on it (ADR 0134)."""
-    assert pins.check(expected_document(), PYPROJECT, LOCK) == []
+    """A recipe the image registers with another checkpoint map than the pinned vectors' (ADR 0134) is
+    not the one the launcher's counting rules are tested on: the image check fails on it."""
     missing = copy.deepcopy(expected_document())
     del missing["recipe_command"]["version"]["checkpoints"]
     assert any("checkpoint maps" in p for p in pins.check(missing, PYPROJECT, LOCK))
     moved = copy.deepcopy(expected_document())
     moved["recipe_command"]["version"]["checkpoints"]["nemar-floor"][0]["steps"].append("drift")
     assert any("checkpoint map of nemar-floor" in p for p in pins.check(moved, PYPROJECT, LOCK))
-    bumped = copy.deepcopy(expected_document())
-    other = "1.0.0-b999"  # a version the pin's map is not for
-    assert other != PINNED_RECIPE_VERSION
-    bumped["recipe_command"]["version"]["recipes"]["nemar-floor"] = other
-    assert any("bump the progress pin" in p for p in pins.check(bumped, PYPROJECT, LOCK))

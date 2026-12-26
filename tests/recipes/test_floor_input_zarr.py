@@ -154,7 +154,7 @@ def test_every_eeg_store_is_processed_or_counted(ran):
     # a class name, never the address; the reader asks for the store root (its electrode attributes)
     # before the signal, so a store with no files fails there, as a transport error
     assert rows[z.MISSING]["detail"] == "TransportError"
-    assert rows[z.BAD_UNIT]["detail"] == "ValueError"
+    assert rows[z.BAD_UNIT]["detail"] == "units_unusable"
     # a scale so large that the values overflow: refused when the read is named by its content, which
     # is before the loader's own check of the values (`non_finite_samples`) is reached
     assert rows[z.NON_FINITE]["detail"] == "undigestable_metadata"
@@ -492,10 +492,12 @@ def test_the_loaded_recording_holds_the_physical_values_whatever_the_microvolt_s
         assert loaded.power_line_hz_declared == (50.0 if path == z.EEG_ONE else None)
 
 
-def test_the_recipe_passes_the_unit_through_and_renames_nothing():
+def test_the_recipe_passes_the_unit_through_and_changes_only_the_types_of_a_window():
     assert not hasattr(zarr_input, "MICROVOLT_SPELLINGS")
     source = (ROOT / "recipes" / "nemar_process" / "common" / "zarr_input.py").read_text()
-    assert "dataclasses.replace" not in source
+    assert re.findall(r"dataclasses\.replace\((.*)\),", source) == [
+        "window, types=reader_types(stated)"
+    ]
 
 
 def test_the_reader_is_named_with_the_commit_the_lock_pins():
@@ -504,7 +506,7 @@ def test_the_reader_is_named_with_the_commit_the_lock_pins():
         (ROOT / "pyproject.toml").read_text(encoding="utf-8"),
     )
     assert pin
-    assert zarr_input.reader_string() == "eegprep-lean@0.5.0+" + pin.group(1)
+    assert zarr_input.reader_string() == "eegprep-lean@0.6.0+" + pin.group(1)
 
 
 def test_the_nm000145_shape_fits_its_job_grant(cli, monkeypatch, tmp_path):
@@ -611,20 +613,25 @@ def stored_zarr_floor(cli, tmp_path, monkeypatch, no_fence):  # noqa: F811
         stand_in.close()
 
 
-def set_stored_zarr_load(document, version, group):
+def set_stored_zarr_load(document, version, group, max_bytes=None):
     from nemar_process.common import plan
     from nemar_process.nemar_floor import decisions
 
     document["recipe"]["version"] = version
     load = document["steps"][0]
     assert load["step_id"] == "load"
-    load["parameters"] = {"group": group, "max_bytes": 2147483648}
+    load["parameters"] = {
+        "group": group,
+        **({} if max_bytes is None else {"max_bytes": max_bytes}),
+    }
     document["plan_hash"] = plan.plan_hash(decisions.plan_of(document))
     resigned(document)
 
 
-@pytest.mark.parametrize("version", ["1.0.0-b5", "1.0.0-b6"])
-def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, tmp_path):
+@pytest.mark.parametrize("version", ["1.0.0-b5", "1.0.0-b6", "1.0.0-b7", "1.0.0-b8"])
+def test_ica_replays_the_zarr_load_plan_of_every_accepted_floor(
+    stored_zarr_floor, version, cli, tmp_path
+):
     from nemar_process.nemar_floor import decisions
 
     found, document, source = stored_zarr_floor
@@ -632,7 +639,8 @@ def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, 
         assert document["steps"].pop()["step_id"] == "signal"
         document["inputs"] = source.load(z.EEG_ONE).inputs
     found["recipe"]["version"] = version
-    set_stored_zarr_load(document, version, None)
+    legacy = version in ("1.0.0-b5", "1.0.0-b6")  # b7 took the read limit out of the plan
+    set_stored_zarr_load(document, version, None, *([2147483648] if legacy else []))
     stored = tmp_path / "decisions.json"
     stored.write_text(decisions.dataset_text(found), encoding="utf-8")
     out = tmp_path / "ica"
@@ -656,7 +664,8 @@ def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, 
     assert code == 0, err
     (path,) = out.glob("sub-*/eeg/*_desc-nemarica_signalJourney.json")
     record = json.loads(path.read_text())
-    assert record["processingSteps"][0]["parameters"] == {"group": None, "max_bytes": 2147483648}
+    parameters = {"group": None, "max_bytes": 2147483648} if legacy else {"group": None}
+    assert record["processingSteps"][0]["parameters"] == parameters
     assert record["extensions"]["nemar"]["ica"]["floor"]["plan_hash"] == document["plan_hash"]
 
 
@@ -664,7 +673,7 @@ def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, 
     ("version", "step_id", "key", "value"),
     [
         ("1.0.0-b6", "load", "group", "another_group"),
-        ("1.0.0-b7", "load", "max_bytes", 2147483648),
+        ("1.0.0-b8", "load", "max_bytes", 2147483648),
         ("1.0.0-b6", "signal", "dtype", "float32"),
     ],
 )
@@ -677,7 +686,7 @@ def test_ica_refuses_other_zarr_plan_changes(stored_zarr_floor, version, step_id
 
     _, document, source = stored_zarr_floor
     if version == "1.0.0-b6":
-        set_stored_zarr_load(document, version, None)
+        set_stored_zarr_load(document, version, None, 2147483648)
     changed = next(step for step in document["steps"] if step["step_id"] == step_id)
     changed["parameters"][key] = value
     document["plan_hash"] = plan.plan_hash(decisions.plan_of(document))

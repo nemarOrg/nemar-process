@@ -98,6 +98,13 @@ def resolved_row(recording):
     return index, row
 
 
+def microvolt_rows(labels):
+    """A store's units when every row states microvolts, as ``ServingStore`` holds them."""
+    from nemar_process.common.zarr_input import RowUnit
+
+    return (RowUnit("uV", 1.0, "stated"),) * len(labels)
+
+
 def vectors(name):
     return json.loads((VECTORS / "{}.v1.json".format(name)).read_text(encoding="utf-8"))
 
@@ -1466,7 +1473,12 @@ def test_the_serving_copy_takes_no_serving_index(recording, fixture_fit, tmp_pat
         fixture_fit,
         decomposition_input={**fixture_fit.decomposition_input, "source": "serving_copy"},
         serving=ServingStore(
-            recording.path, SERVING_GROUP, "a" * 64, "uV", tuple(fixture_fit.good_channels)
+            recording.path,
+            SERVING_GROUP,
+            "a" * 64,
+            "uV",
+            tuple(fixture_fit.good_channels),
+            microvolt_rows(fixture_fit.good_channels),
         ),
     )
     with pytest.raises(ValueError, match="not an index"):
@@ -1537,7 +1549,9 @@ def test_no_good_window_on_the_serving_copy_skips_the_signal_window_with_a_word(
             "source": "serving_copy",
             "store": store,
         },
-        serving=ServingStore(recording.path, SERVING_GROUP, "a" * 64, "uV", tuple(labels)),
+        serving=ServingStore(
+            recording.path, SERVING_GROUP, "a" * 64, "uV", tuple(labels), microvolt_rows(labels)
+        ),
         store_rows=list(range(len(labels))),
         window=None,
     )
@@ -1703,7 +1717,12 @@ def test_labels_that_fall_back_skip_the_activations_on_the_serving_copy_too(
         eeg={**fixture_fit.eeg, "chanlocs": chanlocs},
         decomposition_input=given,
         serving=ServingStore(
-            recording.path, store["group"], store["content_sha256"], "uV", tuple(labels)
+            recording.path,
+            store["group"],
+            store["content_sha256"],
+            "uV",
+            tuple(labels),
+            microvolt_rows(labels),
         ),
         store_rows=list(range(len(labels))),
     )
@@ -2056,7 +2075,9 @@ def test_the_serving_copys_positions_in_those_frames_are_read_as_stated():
         n_channels_with_locations=8,
         power_line_hz_declared=None,
         inputs=[],
-        serving=ServingStore(RECORDING, "eeg_250hz", "a" * 64, "uV", tuple(SENSORS)),
+        serving=ServingStore(
+            RECORDING, "eeg_250hz", "a" * 64, "uV", tuple(SENSORS), microvolt_rows(SENSORS)
+        ),
     )
     assert pipeline.position_facts(loaded) == {
         "source": "electrodes.tsv",

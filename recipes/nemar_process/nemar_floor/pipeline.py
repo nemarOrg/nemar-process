@@ -53,6 +53,7 @@ from nemar_process.common.errors import (
     guarded,
 )
 from nemar_process.common.io import Loaded
+from nemar_process.common.zarr_input import ESTIMATED, NO_UNIT_BESIDE_STATED
 from nemar_process.nemar_floor import linenoise, steps
 from nemar_process.nemar_floor import mains as mains_rule
 from nemar_process.nemar_floor.mains import Mains
@@ -93,8 +94,6 @@ class FloorResult:
     # the all-channel flat stretches the flatline step flagged, as [start, stop) sample indices of the
     # samples read (``flat_stretches``); they are bad segments beside the window step's
     flat_stretches: list[tuple[int, int]]
-    # the unit of the samples, as the input states it (``unit_of``)
-    unit: str
 
     @property
     def line(self) -> dict[str, Any]:
@@ -161,19 +160,6 @@ class Opened:
         dead copy alive through the steps after it, the line-noise engine's among them."""
         work, self.work = self.work, {}
         return work
-
-
-# eegprep's unit: its loaders hand the floor microvolts; the serving copy states its own.
-LOADER_UNIT = "uV"
-UNIT_NOT_STATED = "not stated"
-
-
-def unit_of(loaded: Loaded) -> str:
-    """The unit of the samples as the input states it: the unit the store of a recording of the serving
-    copy states (``not stated`` when it states none), else the loaders' microvolts."""
-    if loaded.serving is None:
-        return LOADER_UNIT
-    return loaded.serving.unit or UNIT_NOT_STATED
 
 
 # Samples compared at a time when the all-channel flat stretches are looked for, so the comparison
@@ -259,8 +245,12 @@ def open_recording(recipe: plans.Plan, loaded: Loaded) -> Opened:
                 "powerLineHzDeclared": loaded.power_line_hz_declared,
             },
         )
+    by_unit = [
+        {"name": all_names[row], "reason": reason}
+        for row, reason in sorted(loaded.excluded.items())
+    ]
     with guarded("signal_channels"):
-        indices = io.signal_channel_indices(eeg)
+        indices = [i for i in io.signal_channel_indices(eeg) if i not in loaded.excluded]
         if not indices:
             raise RecordingSkipped(NO_SIGNAL_CHANNELS)
         if len(indices) == n_input:
@@ -277,9 +267,16 @@ def open_recording(recipe: plans.Plan, loaded: Loaded) -> Opened:
                     "nInputChannels": n_input,
                     "nSignalChannels": len(indices),
                     "excludedChannels": [n for i, n in enumerate(all_names) if i not in indices],
+                    # only when there is one, so a recording without any is recorded as before
+                    **({"excludedByUnit": by_unit} if by_unit else {}),
                 },
             )
             recipe.add_rule("signal-channels-typed")
+            left_out = sum(row["reason"] == NO_UNIT_BESIDE_STATED for row in by_unit)
+            if 2 * left_out > len(indices) + len(by_unit):  # of the EEG and untyped rows
+                recipe.add_rule(steps.MOST_ROWS_WITHOUT_UNIT)
+        if loaded.serving and any(row.source == ESTIMATED for row in loaded.serving.units):
+            recipe.add_rule(steps.UNIT_ESTIMATED)
         signal_names = [all_names[i] for i in indices]
     del eeg
     return Opened(work, n_input, srate, duration, all_names, all_types, indices, signal_names)
@@ -882,7 +879,6 @@ def process(
     """
     recipe = plans.Plan(recipe_id, recipe_version)
     power_line_hz_declared = loaded.power_line_hz_declared
-    unit = unit_of(loaded)
     opened = open_recording(recipe, loaded)
     srate, signal_names = opened.srate, opened.signal_names
     work, kept_after_flatline, stretches = flatline(recipe, opened.take(), signal_names)
@@ -952,7 +948,6 @@ def process(
             line_after=line_after,
             removed_hz=removed_hz,
             line=line,
-            unit=unit,
             duration_s=opened.duration,
             srate_hz=srate,
         )
@@ -979,5 +974,4 @@ def process(
         line_before=line_before,
         line_after=line_after,
         flat_stretches=stretches,
-        unit=unit,
     )

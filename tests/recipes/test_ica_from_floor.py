@@ -353,7 +353,7 @@ def other_dataset_version(found: dict) -> None:
     ("change", "word"),
     [
         (other_floor_version, "floor_version_refused"),
-        (lambda f: unknown_floor_version(f, "1.0.0-b8"), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-b9"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b4"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b3"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b5 "), "floor_version_refused"),
@@ -364,7 +364,7 @@ def other_dataset_version(found: dict) -> None:
     ],
     ids=[
         "version",
-        "b8",
+        "b9",
         "b4, the last floor before b5",
         "b3",
         "b5 and a space",
@@ -639,9 +639,12 @@ def test_the_replayed_result_names_the_mains_the_stored_floor_decided_with(both,
 def test_only_the_floors_since_its_last_change_of_decision_are_replayed():
     """1.0.0-b5 changed the floor's decisions (the line-noise step, the flat-line rule, the window
     step's call), so nothing of an earlier floor is reused; 1.0.0-b6 changed none (the golden
-    decisions moved by their version alone), so the accepted set is those two versions."""
+    decisions moved by their version alone), and what 1.0.0-b8 decides anew is refused recording by
+    recording, so the accepted set is every version since b5."""
     assert floor_steps.RECIPE_VERSION in steps.FLOOR_VERSIONS_ACCEPTED
-    assert frozenset({"1.0.0-b5", "1.0.0-b6", "1.0.0-b7"}) == steps.FLOOR_VERSIONS_ACCEPTED
+    assert (
+        frozenset({"1.0.0-b5", "1.0.0-b6", "1.0.0-b7", "1.0.0-b8"}) == steps.FLOOR_VERSIONS_ACCEPTED
+    )
 
 
 @pytest.fixture(scope="module")

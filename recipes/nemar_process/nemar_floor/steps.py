@@ -23,7 +23,12 @@ from nemar_process.common.determinism import SEEDS
 from nemar_process.common.params import signature_defaults
 
 RECIPE_ID = "nemar-floor"
-RECIPE_VERSION = "1.0.0-b7"
+RECIPE_VERSION = "1.0.0-b8"
+
+# Rules of the Zarr input's units (``pipeline.open_recording``): the reader estimated a unit for a row
+# that states none, and rows left out for that reason are more than half of the EEG and untyped rows.
+UNIT_ESTIMATED = "unit-estimated"
+MOST_ROWS_WITHOUT_UNIT = "most-eeg-rows-without-unit"
 
 # The order of the steps (docs/recipes.md). Flatline runs on the unfiltered copy, before the drift
 # filter: after it, a flat stretch is no longer constant to within 20 machine epsilons, and none

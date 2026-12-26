@@ -32,10 +32,13 @@ import numpy as np
 import pytest
 import zarr_support as z
 from eegprep_lean import ElectrodePositionsNotAnObject, IndexError_
+from floor_replay_support import zarr_floor_document
 from nemar_process import cli as command
 from nemar_process import sj
-from nemar_process.common import qc, records, zarr_hosts, zarr_input
+from nemar_process.common import determinism, qc, records, zarr_hosts, zarr_input
 from nemar_process.common.errors import RecordingError
+from nemar_process.nemar_floor import pipeline as floor
+from nemar_process.nemar_ica import floor_source
 from recipe_support import DATASET, loaded_fixture
 
 CAPTRAK = "CapTrak"
@@ -44,6 +47,7 @@ ELECTRODES_FILE = "sub-01/eeg/sub-01_electrodes.tsv"
 COORDSYSTEM_FILE = "sub-01/eeg/sub-01_coordsystem.json"
 CROSS = "sub-14/eeg/sub-14_task-rest_eeg.edf"  # the EEG fixture's labels and its electrodes.tsv
 STANDARD = "sub-15/eeg/sub-15_task-rest_eeg.edf"  # the fixture's labels, no root attributes
+NLIN6 = "sub-50/eeg/sub-50_task-rest_eeg.edf"  # the frame eegprep-lean gained at 7c6ade29
 BAD_UNITS = "sub-16/eeg/sub-16_task-rest_eeg.edf"
 BAD_SYSTEM = "sub-17/eeg/sub-17_task-rest_eeg.edf"
 NO_MATCH = "sub-18/eeg/sub-18_task-rest_eeg.edf"
@@ -146,6 +150,7 @@ def located(tmp_path_factory, bids):
     z.add_store(stand_in, CROSS, data, labels=labels, attributes=cross)
     z.add_store(stand_in, STANDARD, data, labels=labels)
     for path, given in (
+        (NLIN6, attributes(system="MNI152NLin6Asym")),
         (BAD_UNITS, attributes(units="furlongs")),
         (BAD_SYSTEM, attributes(system="Other")),
         (NO_MATCH, attributes({"X{}".format(i): (1.0, 2.0, 3.0) for i in range(1, 9)})),
@@ -293,6 +298,35 @@ def test_the_reader_records_what_the_store_stated_and_how_many_channels_it_locat
         "file": ELECTRODES_FILE,
         "located": 19,
     }
+
+
+def test_a_store_in_mni152nlin6asym_is_located_and_an_earlier_floor_of_it_is_refused(
+    located, tmp_path
+):
+    """The reader reads this frame since its pin at 7c6ade29 (BIDS 1.11.0's spelling; the older
+    ``MNI152NLin6ASym`` it always read). A floor stored before had no positions and judged the channels
+    without them, so nemar-ica does not replay it."""
+    source = opened(located, NLIN6)
+    loaded = source.load(NLIN6)
+    assert (loaded.location_source, loaded.n_channels_with_locations) == ("electrodes.tsv", 8)
+    assert source.reader_locations[NLIN6] == {
+        "coordinate_system": "MNI152NLin6Asym",
+        "coordinate_units": "mm",
+        "located": 8,
+    }
+    with determinism.pinned_threads(1), command.quiet():
+        assert floor.process(loaded).bad_channels_branch == "ransac"
+        before = source.load(NLIN6)  # as the earlier reader handed it over
+        for chanloc in before.eeg["chanlocs"]:
+            for key in set(chanloc) - {"labels", "type"}:
+                del chanloc[key]
+        before.n_channels_with_locations, before.location_source = 0, "none"
+        document = zarr_floor_document(source, before, "1.0.0-b7", tmp_path)
+        (step,) = [step for step in document["steps"] if step["step_id"] == "bad_channels"]
+        assert step["quality"]["branch"] == "nolocs"
+        with pytest.raises(RecordingError) as caught:
+            floor_source.replayed(source.load(NLIN6), document)
+    assert (caught.value.code, caught.value.detail) == ("floor_refused", "replay_mismatch")
 
 
 # ---- what the load reports --------------------------------------------------------------------

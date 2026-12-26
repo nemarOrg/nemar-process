@@ -102,7 +102,8 @@ def test_the_channels_and_keep_vectors_are_the_same(case_run):
 def test_the_flat_stretches_and_the_unit_are_the_same(case_run):
     ref, rep = case_run.reference, case_run.replayed
     assert rep.flat_stretches == ref.flat_stretches
-    assert rep.unit == ref.unit == "uV"
+    assert rep.metrics["robustAmplitude"]["unit"] == "uV"
+    assert ref.metrics["robustAmplitude"]["unit"] == "uV"
     assert outputs.segment_texts(rep) == outputs.segment_texts(ref)
 
 

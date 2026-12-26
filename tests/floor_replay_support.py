@@ -423,3 +423,33 @@ def resigned(document: dict[str, Any]) -> dict[str, Any]:
     ]
     decisions.verify(document)
     return document
+
+
+def zarr_floor_document(
+    source: Any, loaded: Any, version: str, directory: Path, unit: str | None = None
+) -> dict[str, Any]:
+    """The decisions of a floor of ``version`` stored for a recording of the serving copy, made by this
+    code: the plan is hashed under that version, and ``unit`` is what its files call the amplitudes'
+    unit, as floors before 1.0.0-b8 named the store's own."""
+    import dataclasses
+
+    from nemar_process.common import determinism
+    from nemar_process.nemar_floor import decisions, outputs
+    from nemar_process.nemar_floor.pipeline import process
+
+    recording = source.recording(source.index.store(loaded.serving.path))
+    inputs = loaded.inputs
+    info = dataclasses.replace(outputs.INFO, version=version)
+    with determinism.pinned_threads(1):
+        result = process(loaded, recipe_version=version)
+        product = outputs.write_product(
+            recording, make_context(), directory, result, inputs, info=info
+        )
+    text = decisions.text(decisions.from_product(directory, product.record_path, product.row))
+    document = decisions.loads(text.encode("utf-8"))
+    if unit is None:
+        return document
+    metrics = document["metrics"]
+    metrics["robustAmplitude"]["unit"] = unit
+    metrics["spectrum"]["unit"] = "dB of power spectral density, {}^2/Hz".format(unit)
+    return resigned(document)

@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 RECIPE_ID = "nemar-ica"
-RECIPE_VERSION = "1.0.0-b7"
+RECIPE_VERSION = "1.0.0-b8"
 
 # The floor nemar-ica starts from: ``nemar-floor`` with the floor's own values, either run in the job (at
 # ``FLOOR_VERSION``, the floor's current version) or replayed from a stored floor's decisions
@@ -28,7 +28,7 @@ RECIPE_VERSION = "1.0.0-b7"
 # floor's part of the plan hashed under the floor's name and the version of the floor it came from (the
 # stored floor's, or ``FLOOR_VERSION`` in the job), which is that floor's own plan hash.
 FLOOR_RECIPE_ID = "nemar-floor"
-FLOOR_VERSION = "1.0.0-b7"
+FLOOR_VERSION = "1.0.0-b8"
 # The stored floor versions nemar-ica replays, written out (an exact set, never a pattern).
 # 1.0.0-b5 changed the floor's line-noise step,
 # its flatline step, its window step's call and what its files state, so nothing of 1.0.0-b3 or
@@ -37,11 +37,16 @@ FLOOR_VERSION = "1.0.0-b7"
 # floor's last decision (nemar-cli ADR 0176), and decided nothing differently, so the floor products
 # stored at 1.0.0-b5 stay usable. 1.0.0-b7 replaced the fixed Zarr read limit with a job-specific bound
 # and removed ``max_bytes`` from the recorded load parameters. Replay uses the old plan's ``max_bytes``
-# for the parameter and hash checks, while the current job supplies the actual read bound.
+# for the parameter and hash checks, while the current job supplies the actual read bound. 1.0.0-b8
+# reads each store row by its own unit and its own words for no type, and labels amplitudes in
+# microvolts. The recordings it decides anew are those an earlier floor failed (their row ends the
+# recording as the floor ended it) and stores with rows typed ``nan`` or positions in the frame
+# MNI152NLin6Asym (``replay_mismatch``, as for a floor that labeled microvolts ``V`` or ``mV``); every
+# other stored floor replays as it is.
 # A floor version that changes a decision is added here only if
 # nemar-ica's version moves with it; ``tests/recipes/test_nemar_ica.py`` holds the set to contain
 # ``FLOOR_VERSION``.
-FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b5", "1.0.0-b6", "1.0.0-b7"})
+FLOOR_VERSIONS_ACCEPTED = frozenset({"1.0.0-b5", "1.0.0-b6", "1.0.0-b7", "1.0.0-b8"})
 
 STEP_ORDER = ("asr", "reref", "ica", "iclabel")
 
@@ -187,6 +192,9 @@ LINE_NOISE_BEYOND_FLOOR = "line_noise_beyond_floor"
 # labeled with the warning `source_notched` (the owner's ruling of 2026-12-05). The floor's `cleaned`,
 # `no_line` and `frequency_not_measurable` warn of nothing.
 SOURCE_NOTCHED = "source_notched"
+# More than half of the EEG and untyped rows of a store state no unit beside rows that state a voltage,
+# and were left out (the floor's rule ``most-eeg-rows-without-unit``): the recording may have lost EEG.
+MOST_ROWS_WITHOUT_UNIT = "most_eeg_rows_without_unit"
 DEFAULT_MAX_ITER = 4000
 # The components' scale: on both engines and on a fit moved to the CPU alike, each component is scaled
 # so that its mixing column (of `icawinv`) has a root mean square of 1, by eegprep's own function, which
@@ -272,7 +280,7 @@ PREPROCESSING_FUNCTIONS = (
 SERVING_ROWS_MISMATCH = "serving_rows_mismatch"
 
 # The browser's matrix (docs/recipes.md, "The browser weights"): on the serving copy only, the unmixing
-# with the average reference over the kept channels and the store unit's factor to microvolts folded
+# with the average reference over the kept channels and each store row's factor to microvolts folded
 # in, so that the browser multiplies the store's physical values of the kept channels by it and
 # applies no preprocessing. Its activations approximate the decomposition input's, which was filtered
 # and repaired.
@@ -338,6 +346,9 @@ MIDSEGMENT_DURATION_S = 2
 # Why a recording has no signal window: no two seconds of it lie inside the good-sample mask. A word of
 # nemar-process's own, which dataQuality admits beside neuroschema's and a renderer shows as it is.
 NO_GOOD_WINDOW = "no_good_window"  # views.OWN_SKIP_REASONS
+# Why a recording of the serving copy has no activations view: the kept channels' store rows state
+# different units or none, and the view's transform names one unit for the whole matrix.
+NO_SHARED_UNIT = "no_shared_unit"  # views.OWN_SKIP_REASONS
 # Why a recording of a dataset directory has no view of the serving copy (``icactivity`` and
 # ``midsegment``): the run was given no serving index (``--serving-index``); the index it was given has no
 # row for the recording (``serving_index.ServingIndex.resolve``: another dataset's index, no store at the

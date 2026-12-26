@@ -20,9 +20,10 @@ by the same eegprep calls in the same order (docs/recipes.md, "The floor's decis
 7. the channels the table calls bad removed as eegprep's ``clean_channels`` and
    ``clean_channels_nolocs`` remove the channels they flag (``remove_channels``), RANSAC and the
    no-locations criterion are not run;
-8. the bad windows, the line-noise excess and the metrics read from the decisions, not measured; the
-   mask grid the decisions state must be the replayed copy's (``outputs.mask_grid`` with the stored
-   profile, which is the input's: its length and rate), whether or not the window step ran.
+8. the bad windows, the line-noise excess and the metrics read from the decisions, not measured (their
+   amplitudes must be in microvolts, ``_in_microvolts``); the mask grid the decisions state must be
+   the replayed copy's (``outputs.mask_grid`` with the stored profile, which is the input's: its
+   length and rate), whether or not the window step ran.
 
 Whatever is recomputed is held to what the decisions state, and at the end every step's function,
 parameters and measurements, the skipped steps, the rules and the plan hash are held to them too: a
@@ -62,6 +63,8 @@ from nemar_process.nemar_floor.pipeline import Branch, FloorResult
 # What ``_filters.json`` lacks when it has no ``lineNoise.zapline`` key at all (a key holding null is a
 # recording whose line-noise step was skipped).
 MISSING = object()
+# Microvolts as a stored floor may spell it: ASCII, the micro sign and the Greek mu.
+MICROVOLTS = ("uV", "\u00b5V", "\u03bcV")
 
 
 class ReplayMismatch(Exception):
@@ -155,7 +158,6 @@ def replay(
     line_stored = filters_stored["lineNoise"]
     recipe = plans.Plan(recipe_id, recipe_version)
     power_line_hz_declared = loaded.power_line_hz_declared
-    unit = pipeline.unit_of(loaded)
 
     # 1 load and 2 signal channels, as the floor runs them
     opened = pipeline.open_recording(recipe, loaded)
@@ -269,7 +271,7 @@ def replay(
         pipeline.windows_step(recipe, sample_mask)
 
     # 9 qc: the stored metrics
-    metrics = dict(document["metrics"])
+    metrics = _in_microvolts(document["metrics"])
     pipeline.qc_step(recipe, metrics)
 
     filters = pipeline.filters_of(
@@ -299,7 +301,6 @@ def replay(
         line_before=line_before,
         line_after=line_after,
         flat_stretches=stretches,
-        unit=unit,
     )
     # the grid the floor read, whole, on every recording: the profile is the input's, so it is the
     # stored one, and the length and rate must be the copy's
@@ -310,6 +311,20 @@ def replay(
     if outputs.line_frequency(result) != row["line_hz"]:
         raise ReplayMismatch("line_noise_measure", "line_hz")
     return result
+
+
+def _in_microvolts(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """The stored metrics, their amplitudes labeled ``qc.UNIT``. Before 1.0.0-b8 the Zarr floor labeled
+    them with the unit its store states: another spelling of microvolts is the same unit, but ``V`` or
+    ``mV`` on values in microvolts is a floor whose files are wrong, which is not replayed."""
+    amplitude, spectrum = stored.get("robustAmplitude", {}), stored.get("spectrum", {})
+    if amplitude.get("unit") not in MICROVOLTS:
+        raise ReplayMismatch("qc", "unit")
+    return {
+        **stored,
+        "robustAmplitude": {**amplitude, "unit": qc.UNIT},
+        "spectrum": {**spectrum, "unit": qc.SPECTRUM_UNIT.format(qc.UNIT)},
+    }
 
 
 def _hold_plan(recipe: plans.Plan, document: Mapping[str, Any]) -> None:
@@ -324,6 +339,7 @@ def _hold_plan(recipe: plans.Plan, document: Mapping[str, Any]) -> None:
     if document["mask_grid"]["profile"] == "serving" and named["version"] in {
         "1.0.0-b6",
         "1.0.0-b7",
+        "1.0.0-b8",
     }:
         if stored and stored[-1]["step_id"] == signal.STEP_ID:
             export, stored = stored[-1], stored[:-1]
