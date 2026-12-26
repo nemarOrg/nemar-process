@@ -607,6 +607,8 @@ def finalize(
     problems = records.check(record, context.validator)
     if problems:
         raise RuntimeError("the dataset record does not pass its checks")
+    # a SIGTERM whose SystemExit a callback discarded above: a run that was ended writes no record
+    termination.check()
     files.write_json(out / naming.dataset_path(label, "signalJourney", "json"), record)
     dataquality.write(recipe, out, record, rows)  # after the record: it names the record by digest
     return (

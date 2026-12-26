@@ -1066,6 +1066,56 @@ def test_a_sigterm_in_a_recording_finalizer_still_ends_the_run(
         assert not (out / "sub-03").exists(), tail
 
 
+def test_a_sigterm_discarded_inside_finalize_writes_no_dataset_record(tmp_path):
+    """The recipe's data gate runs inside ``finalize``, after the check made before it."""
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        textwrap.dedent("""\
+            import signal
+            import sys
+            from dataclasses import replace
+
+            from nemar_process.cli import main
+            from nemar_process.nemar_floor import RECIPE
+            from nemar_process.recipes import REGISTRY
+
+
+            class Interrupt:
+                def __del__(self):
+                    signal.raise_signal(signal.SIGTERM)
+
+
+            def data_gate(rows, out):
+                interrupt = Interrupt()
+                del interrupt
+                print("the gate returned", file=sys.stderr)
+                return RECIPE.data_gate(rows, out)
+
+
+            REGISTRY["interrupted-floor"] = replace(RECIPE, data_gate=data_gate)
+            sys.exit(main(["run", "interrupted-floor", *sys.argv[1:], "--floor-parallel", "1"]))
+            """),
+        encoding="utf-8",
+    )
+    out = tmp_path / "product"
+    result = subprocess.run(
+        [sys.executable, str(driver), "--dataset-dir", str(DATASET), "--out", str(out)],
+        # An environment built from nothing, by project rule.
+        env={"PYTHONPATH": str(Path(command.__file__).parent.parent)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    tail = result.stderr[-8000:]
+    assert "Exception ignored" in tail, tail
+    assert "SystemExit" in tail, tail
+    assert "the gate returned" in tail, tail  # the handler's exit was discarded, inside finalize
+    assert result.returncode == 128 + signal.SIGTERM, tail
+    assert not (out / "desc-nemarfloor_signalJourney.json").exists(), tail
+    assert [row["status"] for row in table_rows(out)] == ["succeeded"], tail
+
+
 def test_terminated_as_exit_resets_the_flag_on_entry_and_exit():
     from nemar_process.common import termination
 
