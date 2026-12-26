@@ -477,7 +477,6 @@ def assembled(**overrides):
             "roundsKept": 2,
             "roundsFitted": 2,  # not a metric: the block holds more than the metrics read
         },
-        "unit": "uV",
         "duration_s": 30.0,
         "srate_hz": 200.0,
     }
@@ -511,13 +510,13 @@ def test_the_floor_metrics_are_the_counts_the_line_noise_and_the_rounded_measure
     assert (metrics["durationS"], metrics["samplingRateHz"]) == (30.0, 200.0)
 
 
-def test_the_amplitude_and_the_spectrum_state_the_unit_the_input_states():
-    """In place of "as loaded": the unit is the one handed in, which the floor reads from the input
-    (the loaders' microvolts, or what a store of the serving copy states)."""
-    metrics = assembled(unit="mV")
-    assert metrics["robustAmplitude"]["unit"] == "mV"
-    assert metrics["spectrum"]["unit"] == "dB of power spectral density, mV^2/Hz"
+def test_the_amplitude_and_the_spectrum_state_microvolts_and_take_no_other_unit():
+    """Every loader hands the floor microvolts, so no caller can label them with a store's own unit."""
+    metrics = assembled()
+    assert metrics["robustAmplitude"]["unit"] == "uV"
     assert "as loaded" not in json.dumps(metrics)
+    with pytest.raises(TypeError):
+        assembled(unit="mV")
 
 
 def test_a_skipped_line_noise_step_states_its_word_and_no_peak():
