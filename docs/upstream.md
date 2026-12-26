@@ -262,7 +262,7 @@ Public wording only: "a processing pipeline wants X".
 
 | Issue | Gap | What the recipe does meanwhile |
 |---|---|---|
-| [sccn/eegprep#669](https://github.com/sccn/eegprep/issues/669) | eegprep-lean's `to_eeg` set no channel type, though the store states one per row | closed at the pin since 2026-12-26: `to_eeg` types each row and gives the same signal channels, but in its own text (`n/a` is no type, a type is stripped), and the record and its digest keep the store's, so `common/zarr_input.py` still reads the group's metadata again and applies it (`apply_types`) |
+| [sccn/eegprep#669](https://github.com/sccn/eegprep/issues/669) | eegprep-lean's `to_eeg` set no channel type, though the store states one per row | closed at the pin since 2026-12-26: `to_eeg` types each row, but in its own text (`n/a` is no type, a type is stripped) and with fewer words for no type than the recipe (`none` is a type to it), and the record and its digest keep the store's text, so `common/zarr_input.py` still reads the group's metadata again, hands the reader a blank for every word for no type (`reader_types`) and records the store's text (`apply_types`) |
 | [sccn/eegprep#671](https://github.com/sccn/eegprep/issues/671) | `pop_runica(icatype='pamica')` does not return pAMICA's good-sample set, so a fit with sample rejection on cannot say how many samples it dropped | closed by sccn/eegprep#674, at the pin since 2026-11-26: `etc.pamica`, which the `pamica` block copies whole, holds `rejection_passes`, `n_good_samples` and `n_rejected_samples`, and leaves out `best_ll` and `best_iter` when the rejection is on; AMICA's rejection stays off (the owner's choice), so nothing is dropped, and turning it on needs the record's top-level copy of `best_ll` and `best_iter` changed |
 | [sccn/eegprep#680](https://github.com/sccn/eegprep/issues/680) | `runamica._write_param_file` writes a float outside its scientific-format list with `%f`, so `min_dll=1e-9` and `min_grad_norm=1e-7` reach the `amica15` binary as `0.000000` and its convergence stops are inert | fixed at the pin since 2026-11-26 (`develop` commit `d0dea04e`, the issue still open): the binary reads the values as passed, which `test_the_binary_reads_amicas_convergence_thresholds_as_passed` now holds; the end-to-end run still caps the binary's leg, as a bound on its time |
 | [sccn/eegprep#684](https://github.com/sccn/eegprep/issues/684) | `clean_asr` returns the repaired data and its state, not which samples its repair changed | `common/qc.py` (`asr_repaired`) applies eegprep's own rule from `clean_artifacts` to the data before and after: a sample whose summed change across the channels is at least 1e-8 µV; `asrBurstFraction` is the share of those samples |
@@ -295,11 +295,13 @@ No issue was filed with them; each is a request to make of sccn/eegprep, and goe
 
 ### The move of eegprep-lean to sccn/eegprep#1714 (units row by row, 2026-12-26)
 
-Only the reader moves: `eegprep-lean` is pinned at `7c6ade29961c82cdee1933da23ec1df77ae85f05`, the head of sccn/eegprep#1714 (its own version `0.6.0`), and eegprep, the engine the records name, stays at `67ee52f3`.
+The engine does not move: `eegprep-lean` is pinned at `7c6ade29961c82cdee1933da23ec1df77ae85f05`, the head of sccn/eegprep#1714 (its own version `0.6.0`), and eegprep, the engine the records name, stays at `67ee52f3`.
 #1714 merges with a merge commit, so the pinned commit stays reachable.
 `to_eeg` at the old pin, `2736f992`, refused every store whose rows do not all state one voltage unit, so every recording of such a dataset ended `convert_failed` at `load` (nemarOrg/nemar-process#209).
 The new pin converts each row by its own unit, estimates a unit for EEG rows that state none, and carries the types of #669 (nemarOrg/nemar-process#147); [recipes.md](recipes.md) ("Units") says what the recipes make of it.
-On three synthetic stores of one unit each (microvolts, millivolts, and one with an electrocardiogram and an untyped row), `nemar-floor` and `nemar-ica` wrote the same files at both pins, except the reader's text and the clocks, run identifiers and digests that follow them.
+It also reads positions in one more frame, `MNI152NLin6Asym` (the spelling of BIDS 1.11.0; `MNI152NLin6ASym` was read before), so a store in it gains positions and its bad channels can be judged by RANSAC in place of the no-locations criterion.
+On 2026-12-26 no dataset stated either spelling: one EEG store was read of each of the 931 public datasets whose serving copy has one, and the frame of any other store of those datasets was not.
+On three synthetic stores of one unit each (microvolts, millivolts, and one with an electrocardiogram and an untyped row), `nemar-floor` and `nemar-ica` wrote the same files at both pins before the recipes moved to `1.0.0-b8`, except the reader's text and the clocks, run identifiers and digests that follow them.
 
 ### The Zarr reader (`nemar-floor --input zarr`, 2026-11-13)
 
