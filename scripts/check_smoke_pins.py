@@ -15,8 +15,9 @@ declares, so the tests, the pull-request job and the release job all ask the sam
   ``+cpu`` build alone), and in the CUDA flavor the CUDA 12.9 build (which also lists its GPU
   architectures); Python is the 3.12 series;
 * the recipe command ran and names the pinned eegprep (its version with the commit it was taken from,
-  ``recorded_versions``) and the recipes the repository registers (``recipe_command``), and with
-  ``--image`` it was the script ``nemar-recipe`` on the path;
+  ``recorded_versions``), each recipe at the version this repository's source declares for it and
+  with the checkpoint map of nemar-cli's pinned vectors (``recipe_command``), and with ``--image`` it
+  was the script ``nemar-recipe`` on the path;
 * with ``--image``: the thread and hash environment the Dockerfile sets, the environment at
   ``/opt/venv``, the flavor the image says it is (``--flavor`` names the one expected), and the
   native AMICA binary: its SHA-256 is the pinned one, ``ldd`` lists nothing as not found, and one
@@ -36,6 +37,7 @@ installing anything.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -213,30 +215,67 @@ def expected_versions(
     return expected
 
 
-# The live progress contract's counting vectors (ADR 0134): each recipe version's checkpoint map, as
-# nemar-cli's registry holds it at the commit tests/contract/nemar-cli-progress-pin.json names.
+# Where the repository declares each recipe's version (``RECIPE_VERSION``). Read from the source, never
+# imported: the package needs the runtime environment, which a hosted runner does not have.
+RECIPE_SOURCES = {
+    "nemar-floor": ROOT / "recipes" / "nemar_process" / "nemar_floor" / "steps.py",
+    "nemar-ica": ROOT / "recipes" / "nemar_process" / "nemar_ica" / "steps.py",
+}
+
+
+def declared_version(source: Path) -> str:
+    """The text ``RECIPE_VERSION`` is assigned at the top level of a recipe's source."""
+    for node in ast.parse(source.read_text(encoding="utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and [ast.unparse(target) for target in node.targets] == ["RECIPE_VERSION"]
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            return node.value.value
+    raise ValueError("{} assigns no text to RECIPE_VERSION".format(source))
+
+
+def recipe_version_problems(version: dict) -> list[str]:
+    """Each recipe the recipe command prints must be at the version this repository declares for it: an
+    image built from other source prints another version, or a recipe this source does not have."""
+    problems = []
+    for name, printed in sorted((version.get("recipes") or {}).items()):
+        if name not in RECIPE_SOURCES:
+            problems.append(
+                "nemar-recipe lists {}, which this source does not declare".format(name)
+            )
+            continue
+        declared = declared_version(RECIPE_SOURCES[name])
+        if printed != declared:
+            problems.append(
+                "nemar-recipe says {} {} and this source declares {}: the image was built from "
+                "other source".format(name, printed, declared)
+            )
+    return problems
+
+
+# The live progress contract's counting vectors (ADR 0134): each recipe's checkpoint map, as nemar-cli
+# holds it at the commit tests/contract/nemar-cli-progress-pin.json names. The version beside a map is
+# that of nemar-cli's frozen fallback and is not compared: the Worker takes a recipe's version from the
+# image's manifest (nemar-cli ADR 0190).
 PROGRESS_VECTORS = ROOT / "tests" / "contract" / "compute-progress-vectors.json"
 
 
 def checkpoint_problems(version: dict) -> list[str]:
-    """The checkpoint maps the recipe command prints must be nemar-cli's for the same recipe versions:
-    a recipe the image registers with another version or map reports progress the Worker refuses."""
+    """The checkpoint maps the recipe command prints must be the pinned vectors', whatever version they
+    are printed for: the launcher's counting rules are tested on those maps."""
     pinned = json.loads(PROGRESS_VECTORS.read_text(encoding="utf-8"))["maps"]
     printed = version.get("checkpoints")
     if not isinstance(printed, dict):
         return ["nemar-recipe prints no checkpoint maps"]
     problems = []
-    for name, recipe_version in sorted((version.get("recipes") or {}).items()):
+    for name in sorted(version.get("recipes") or {}):
         if name not in pinned:
             problems.append(
                 "nemar-recipe lists {} and the progress pin has no map for it".format(name)
             )
             continue
-        if recipe_version != pinned[name]["version"]:
-            problems.append(
-                "nemar-recipe says {} {} and the progress pin's map is for {}: bump the progress "
-                "pin".format(name, recipe_version, pinned[name]["version"])
-            )
         if printed.get(name) != pinned[name]["checkpoints"]:
             problems.append(
                 "nemar-recipe's checkpoint map of {} is not the progress pin's: bump the progress "
@@ -262,6 +301,7 @@ def recipe_command_problems(
         )
     if "nemar-floor" not in (version.get("recipes") or {}):
         problems.append("nemar-recipe does not list the recipe nemar-floor")
+    problems += recipe_version_problems(version)
     problems += checkpoint_problems(version)
     if image and command.get("via") != "nemar-recipe":
         problems.append(
