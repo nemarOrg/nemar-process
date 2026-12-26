@@ -24,6 +24,29 @@ on:
 permissions:
   contents: read
 
+env:
+  # Prints the files of nemar-cli whose paths match a pattern and whose blobs differ between a pinned
+  # commit and `dev`, an added or a removed file among them: `python3 -c "$CHANGED_ON_DEV" <commit>
+  # <pattern>`. It reads the whole tree at each ref, because the compare API lists at most 300 files.
+  # A failed request, a truncated tree or a pattern that names nothing at the pin exits non-zero, and
+  # each job then says that it could not compare; none of them may read as "unchanged".
+  CHANGED_ON_DEV: |
+    import json, re, subprocess, sys
+
+    pin, pattern = sys.argv[1], re.compile(sys.argv[2])
+
+    def blobs(ref):
+        url = "repos/nemarOrg/nemar-cli/git/trees/" + ref + "?recursive=1"
+        tree = json.loads(subprocess.run(["gh", "api", url], check=True, stdout=subprocess.PIPE).stdout)
+        if tree["truncated"] is not False:
+            sys.exit("the tree of " + ref + " is truncated")
+        return {e["path"]: e["sha"] for e in tree["tree"] if e["type"] == "blob" and pattern.search(e["path"])}
+
+    pinned, latest = blobs(pin), blobs("dev")
+    if not pinned:
+        sys.exit("no watched file at the pinned commit")
+    print("\n".join(p for p in sorted({*pinned, *latest}) if pinned.get(p) != latest.get(p)))
+
 jobs:
   nemar-cli-latest:
     # Advisory: says, without failing, when nemar-cli's `dev` has a launch schema newer than the pin.
@@ -41,7 +64,7 @@ jobs:
       - run: |
           theirs=.nemar-cli-dev/shared/contract/compute-launch.schema.json
           if [ ! -f "$theirs" ]; then
-            echo "::warning title=nemar-cli dev has no launch schema yet::The pin in tests/contract/nemar-cli-pin.json still points at a commit of the epic branch."
+            echo "::warning title=nemar-cli dev has no launch schema::The pin in tests/contract/nemar-cli-pin.json names a commit that has it; check whether the file moved or was removed on dev."
           elif cmp -s "$theirs" launcher/schema/launch-spec.v3.json; then
             echo "launcher/schema/launch-spec.v3.json equals nemar-cli dev"
           else
@@ -49,7 +72,7 @@ jobs:
           fi
 
   nemar-cli-observation-latest:
-    # Advisory: says, without failing, when nemar-cli's compute epic branch has changed the observation
+    # Advisory: says, without failing, when nemar-cli's `dev` has changed the observation
     # schema or the observer fixtures since the commit the pin `tests/contract/nemar-cli-observation-pin.json`
     # names, so the copies here are moved deliberately.
     runs-on: ubuntu-24.04
@@ -58,19 +81,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Compare the pin with the epic branch
+      - name: Compare the pin with dev
         run: |
           set -euo pipefail
           ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-observation-pin.json"))["ref"])')
-          branch=feature/issue-2005-epic-compute-core
-          # The API call comes first and on its own: a failure of it (the pinned commit is not on that
-          # branch yet, the branch is gone once the epic merges, or the commit is unknown) must not read
-          # as "nothing changed".
-          if ! files=$(gh api "repos/nemarOrg/nemar-cli/compare/${ref}...${branch}" --jq '.files[].filename'); then
-            echo "::warning title=nemar-cli's observation schema could not be compared with the pin::The comparison of ${ref:0:12} with ${branch} failed, so nothing is known about changes; check by hand, or move the branch name in this job."
+          # On its own: a comparison that failed must not read as "nothing changed".
+          if ! changed=$(python3 -c "$CHANGED_ON_DEV" "$ref" '^(shared/contract/compute-observation\.schema\.json$|test/fixtures/compute-observation/)'); then
+            echo "::warning title=nemar-cli's observation schema could not be compared with the pin::The comparison of ${ref:0:12} with dev failed, so nothing is known about changes; check by hand."
             exit 0
           fi
-          changed=$(printf '%s\n' "$files" | grep -E '^(shared/contract/compute-observation\.schema\.json$|test/fixtures/compute-observation/)' || true)
           if [ -n "$changed" ]; then
             echo "::warning title=nemar-cli's observation schema or fixtures moved past the pin::Changed since ${ref:0:12}: $(echo "$changed" | tr '\n' ' '). Copy them (docs/contracts.md, Bumping the pin), then bump the pin in tests/contract/nemar-cli-observation-pin.json."
           else
@@ -78,7 +97,7 @@ jobs:
           fi
 
   nemar-cli-tapis-latest:
-    # Advisory: says, without failing, when nemar-cli's compute epic branch has changed the files the
+    # Advisory: says, without failing, when nemar-cli's `dev` has changed the files the
     # Tapis definitions are compared with (the client and the contract) since the commit the pin
     # `tests/contract/nemar-cli-tapis-pin.json` names, so the agreement test is moved deliberately.
     runs-on: ubuntu-24.04
@@ -87,18 +106,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Compare the pin with the epic branch
+      - name: Compare the pin with dev
         run: |
           set -euo pipefail
           ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-tapis-pin.json"))["ref"])')
-          branch=feature/issue-2005-epic-compute-core
-          # The API call comes first and on its own: a failure of it (the branch is gone once the epic
-          # merges, or the commit is unknown) must not read as "nothing changed".
-          if ! files=$(gh api "repos/nemarOrg/nemar-cli/compare/${ref}...${branch}" --jq '.files[].filename'); then
-            echo "::warning title=nemar-cli's Tapis client could not be compared with the pin::The comparison of ${ref:0:12} with ${branch} failed, so nothing is known about changes; check by hand, or move the branch name in this job."
+          # On its own: a comparison that failed must not read as "nothing changed".
+          if ! changed=$(python3 -c "$CHANGED_ON_DEV" "$ref" '^(backend/src/services/tapis/|shared/contract/compute\.ts$)'); then
+            echo "::warning title=nemar-cli's Tapis client could not be compared with the pin::The comparison of ${ref:0:12} with dev failed, so nothing is known about changes; check by hand."
             exit 0
           fi
-          changed=$(printf '%s\n' "$files" | grep -E '^(backend/src/services/tapis/|shared/contract/compute\.ts$)' || true)
           if [ -n "$changed" ]; then
             echo "::warning title=nemar-cli's Tapis client moved past the pin::Changed since ${ref:0:12}: $(echo "$changed" | tr '\n' ' '). Read them, update the agreement test if the request changed, then bump the pin in tests/contract/nemar-cli-tapis-pin.json."
           else
@@ -123,14 +139,11 @@ jobs:
         run: |
           set -euo pipefail
           ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-progress-pin.json"))["ref"])')
-          branch=dev
-          # The API call comes first and on its own: a failure of it (the commit is unknown, or the
-          # API is unavailable) must not read as "nothing changed".
-          if ! files=$(gh api "repos/nemarOrg/nemar-cli/compare/${ref}...${branch}" --jq '.files[].filename'); then
-            echo "::warning title=nemar-cli's progress contract could not be compared with the pin::The comparison of ${ref:0:12} with ${branch} failed, so nothing is known about changes; check by hand, or move the branch name in this job."
+          # On its own: a comparison that failed must not read as "nothing changed".
+          if ! changed=$(python3 -c "$CHANGED_ON_DEV" "$ref" '^(shared/contract/compute-progress(\.schema\.json|-vectors\.json|\.ts)$|shared/contract/compute-runner\.schema\.json$|shared/compute-checkpoints\.ts$|shared/compute-recipes\.ts$|shared/compute-naming\.ts$|shared/contract/compute-naming-vectors\.json$|shared/contract/plugin-manifest(\.schema\.json|-vectors\.json|\.ts)$|shared/contract/neuroschema/dataset\.bundle\.json$|shared/contract/neuroschema/views/registry\.json$|shared/contract/neuroschema/views/vectors/(record-checks|preset-checks|view-digest|ic-activity)\.v1\.json$|shared/contract/compute-(local-launch|recipe-progress|results-report)\.schema\.json$)'); then
+            echo "::warning title=nemar-cli's progress contract could not be compared with the pin::The comparison of ${ref:0:12} with dev failed, so nothing is known about changes; check by hand."
             exit 0
           fi
-          changed=$(printf '%s\n' "$files" | grep -E '^(shared/contract/compute-progress(\.schema\.json|-vectors\.json|\.ts)$|shared/contract/compute-runner\.schema\.json$|shared/compute-checkpoints\.ts$|shared/compute-recipes\.ts$|shared/compute-naming\.ts$|shared/contract/compute-naming-vectors\.json$|shared/contract/plugin-manifest(\.schema\.json|-vectors\.json|\.ts)$|shared/contract/neuroschema/dataset\.bundle\.json$|shared/contract/neuroschema/views/registry\.json$|shared/contract/neuroschema/views/vectors/(record-checks|preset-checks|view-digest|ic-activity)\.v1\.json$|shared/contract/compute-(local-launch|recipe-progress|results-report)\.schema\.json$)' || true)
           if [ -n "$changed" ]; then
             echo "::warning title=nemar-cli's progress contract moved past the pin::Changed since ${ref:0:12}: $(echo "$changed" | tr '\n' ' '). Copy them (docs/contracts.md, The live progress contract, Bumping the progress pin), then bump tests/contract/nemar-cli-progress-pin.json and tests/contract/nemar-cli-runner-pin.json to the same ref."
           else
