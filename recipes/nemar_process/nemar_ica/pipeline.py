@@ -209,8 +209,8 @@ def unit_warning(result: floor.FloorResult) -> dict[str, Any] | None:
 
 
 def judged_warning(result: floor.FloorResult) -> dict[str, Any] | None:
-    """The warning ``few_channels_judged`` when the floor's bad-channel step judged fewer than half of
-    the signal channels, and not because the recording was too short to be judged (its ``few_judged``):
+    """The warning ``few_channels_judged`` when the floor's bad-channel step judged half of the
+    signal channels or fewer, and not because the recording was too short to be judged (its ``few_judged``):
     how many it judged, how many the floor rejected as flat, and of how many. Read from the masks, so a
     stored floor older than the rule warns too."""
     if not floor.few_judged(result.judged_share, result.plan):
@@ -222,6 +222,21 @@ def judged_warning(result: floor.FloorResult) -> dict[str, Any] | None:
         "n_judged": signal - flat - int(result.not_assessed.sum()),
         "n_flat": flat,
         "n_signal": signal,
+    }
+
+
+def shared_flat_warning(result: floor.FloorResult) -> dict[str, Any] | None:
+    """The warning ``long_shared_flat`` when the floor's rule of that name fired: how many stretches
+    flat in most channels there are, and the seconds and the share of the recording they take outside
+    the ones every channel shares."""
+    if floor_steps.LONG_SHARED_FLAT not in result.plan.rules:
+        return None
+    share = result.shared_flat_share
+    return {
+        "warning": steps.LONG_SHARED_FLAT,
+        "n_stretches": len(result.shared_stretches),
+        "seconds": rounded(share * result.duration_s, 6),
+        "fraction": rounded(share, 6),
     }
 
 
@@ -1003,6 +1018,7 @@ def process(
                 line_noise_warning(result),
                 unit_warning(result),
                 judged_warning(result),
+                shared_flat_warning(result),
             )
             if warning is not None
         ],
