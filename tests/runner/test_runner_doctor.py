@@ -178,9 +178,9 @@ def run_cli(rig, *args, env=None):
 def test_the_command_line_doctor_exits_with_the_status(rig):
     done = run_cli(rig, "doctor")
     # the real launch PATH is used here, so the stand-in runtime is not on it (a host with Apptainer
-    # installed answers yes): the exit status is the all-but-limits rule either way
+    # installed answers yes): the exit status leaves out the informational checks either way
     answers = dict(line.split(": ", 1) for line in done.stdout.splitlines())
-    ok = all(v.startswith("yes") for k, v in answers.items() if k != "limits")
+    ok = all(v.startswith("yes") for k, v in answers.items() if k not in doctor.INFORMATIONAL)
     assert done.returncode == (0 if ok else 1)
     assert answers["config"] == "yes"
     assert answers["token exchange"] == "yes"
