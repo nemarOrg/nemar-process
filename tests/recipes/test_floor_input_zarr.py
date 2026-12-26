@@ -492,10 +492,12 @@ def test_the_loaded_recording_holds_the_physical_values_whatever_the_microvolt_s
         assert loaded.power_line_hz_declared == (50.0 if path == z.EEG_ONE else None)
 
 
-def test_the_recipe_passes_the_unit_through_and_renames_nothing():
+def test_the_recipe_passes_the_unit_through_and_changes_only_the_types_of_a_window():
     assert not hasattr(zarr_input, "MICROVOLT_SPELLINGS")
     source = (ROOT / "recipes" / "nemar_process" / "common" / "zarr_input.py").read_text()
-    assert "dataclasses.replace" not in source
+    assert re.findall(r"dataclasses\.replace\((.*)\),", source) == [
+        "window, types=reader_types(stated)"
+    ]
 
 
 def test_the_reader_is_named_with_the_commit_the_lock_pins():

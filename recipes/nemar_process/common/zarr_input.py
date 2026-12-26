@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import hashlib
 import http.client
 import json
@@ -1194,8 +1195,8 @@ def apply_types(eeg: dict[str, Any], stated: Sequence[tuple[str, str | None]]) -
     keeps none, and a row's type never comes from another row. A row whose label is not the stated
     label is ``convert_failed`` (``channel_types_mismatch``).
 
-    ``to_eeg`` types the rows too and gives the same signal channels, but in its own text: it strips a
-    type and writes ``n/a`` as no type. The type a record states and digests is the store's own."""
+    ``to_eeg`` types the rows too, but from the types this load hands it, in which every word for no
+    type is blank (``reader_types``). The type a record states and digests is the store's own text."""
     chanlocs = eeg["chanlocs"]
     if len(stated) != len(chanlocs):
         raise RecordingError(CONVERT_FAILED, "load", CHANNEL_TYPES_MISMATCH)
@@ -1205,6 +1206,13 @@ def apply_types(eeg: dict[str, Any], stated: Sequence[tuple[str, str | None]]) -
         chanloc.pop("type", None)
         if kind is not None:
             chanloc["type"] = kind
+
+
+def reader_types(stated: Sequence[tuple[str, str | None]]) -> tuple[str, ...]:
+    """The stated types as ``to_eeg`` takes them: blank for a row whose type the recipe reads as none
+    (``io.untyped``). The reader's own words are fewer (``none`` is a type to it), and the rows whose unit it
+    estimates must be the rows the recipe takes for signal. No other type is touched."""
+    return tuple("" if io.untyped(kind) else str(kind) for _, kind in stated)
 
 
 # The detail of a store whose units the reader refuses: a voltage it cannot read on an EEG row, no
@@ -1233,10 +1241,12 @@ def row_units(
 def unit_exclusions(signal: Sequence[int], units: Sequence[RowUnit]) -> dict[int, str]:
     """Which of the EEG and untyped rows (``signal``) hold no voltage the recipe can use, and why.
 
-    A row whose values the reader kept as they are is ``not_a_voltage``. A row whose unit was estimated
-    is ``no_unit_beside_stated`` when another of these rows states a voltage: the file knew the unit
-    of its EEG, and what it left without one is a respiration, a temperature or a marker typed EEG
-    (nm000185). When none of them states a voltage, the estimated rows are the recording's signal.
+    A row whose values the reader kept as they are states a quantity that is not a voltage
+    (``not_a_voltage``): one that states no unit is always estimated, or the recording is refused. A row
+    whose unit was estimated is ``no_unit_beside_stated`` when another of these rows states a voltage:
+    the file knew the unit of its EEG, and what it left without one is a respiration, a temperature or a
+    marker typed EEG (nm000185). When none of them states a voltage, the estimated rows are the
+    recording's signal.
     """
     stated = any(units[row].source == STATED for row in signal)
     excluded = {}
@@ -1572,7 +1582,7 @@ class ZarrSource:
         try:
             try:
                 eeg = to_eeg(
-                    window,
+                    dataclasses.replace(window, types=reader_types(stated)),
                     dataset_id=self.dataset_id,
                     store=path,
                     index_digest=self.digest,
