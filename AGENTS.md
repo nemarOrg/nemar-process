@@ -63,6 +63,7 @@ The seven failure codes and exit numbers 10 to 16 in `launcher/nemar_launch/code
 The live progress schema `launcher/schema/compute-progress.v1.json` and the counting vectors `tests/contract/compute-progress-vectors.json` are copied byte for byte from nemar-cli too (ADR 0134), pinned by `tests/contract/nemar-cli-progress-pin.json`, and so are the standalone entry's three schemas (`launcher/schema/compute-{local-launch,recipe-progress,results-report}.v1.json`); the runner schema is pinned at the same commit, and the launcher's counting rules (`launcher/nemar_launch/checkpoints.py`) are a port of nemar-cli's that replays its vectors.
 A recipe's `CHECKPOINTS` beside `STEP_ORDER` must satisfy the pipeline manifest contract pinned in `tests/contract/nemar-cli-manifest-pin.json`.
 The progress pin and counting vectors remain the launcher's contract.
+The image check (`scripts/check_smoke_pins.py`) compares the maps an image prints with those vectors, and the recipe versions it prints with the ones this source declares, never with the vectors' (nemar-cli's frozen fallback).
 The plugin manifest schema and the neuroschema bundle under `recipes/nemar_process/common/contract/` are copied byte for byte from nemar-cli at the same pin; never edit them here.
 The environment value `NEMAR_LAUNCH_SPEC` is the base64url encoding of the document's JSON text, decoded strictly by `launcher/nemar_launch/spec.py` (`docs/launcher.md`); a digest is over the text, never over the value, and a refusal is `invalid_spec`, never a new code.
 
