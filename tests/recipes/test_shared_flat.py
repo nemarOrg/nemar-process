@@ -280,6 +280,16 @@ def test_a_channel_flat_outside_the_shared_stretch_is_still_rejected(tmp_path):
     assert len(result.shared_stretches) == 1
 
 
+@pytest.mark.parametrize("start", [20, 80], ids=["before", "after"])
+def test_a_channel_flat_on_either_side_of_a_stretch_is_rejected(tmp_path, start):
+    data = normal(seconds=100)
+    for channel in range(1, CHANNELS):
+        hold(data, channel, at(40), at(60))
+    hold(data, 3, at(start), at(start + 6))
+    result = floored(tmp_path, data)
+    assert step_of(result.plan, "flatline").quality["removedChannels"] == names(3)
+
+
 def test_a_stretch_every_channel_shares_keeps_its_reason(tmp_path):
     data = normal()
     data[:, at(60) :] = data[:, [at(60)]]
@@ -340,6 +350,9 @@ def test_half_a_cap_that_fails_for_a_part_is_rejected_as_before(
     assert np.array_equal(new.sample_mask, old.sample_mask)
     assert steps.FEW_CHANNELS_JUDGED in new.plan.rules
     assert steps.FEW_CHANNELS_JUDGED not in old.plan.rules
+    if located:  # with 3 of 6 left the older floor skipped the step
+        rules = step_of(old.plan, "bad_channels").parameters["rules"]
+        assert "min_outside_flat_s" not in rules
 
 
 @pytest.mark.parametrize(("lead", "rejected"), [(2.6, []), (4.9, []), (5.1, [0])])
@@ -703,6 +716,7 @@ def test_an_older_floors_windows_are_judged_on_every_sample(tmp_path):
     assert new.sample_mask is not None
     _, whole = clean_windows(old.work, max_bad_channels=0.25, zthresholds=(-np.inf, 7))
     assert np.array_equal(old.sample_mask, whole)
+    assert "min_outside_flat_s" not in step_of(old.plan, "bad_channels").parameters["rules"]
     assert not np.array_equal(old.sample_mask[:start], new.sample_mask[:start])
 
 
