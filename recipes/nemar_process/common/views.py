@@ -172,12 +172,14 @@ WORDS = frozenset(
 SKIP_REASONS = ("labels_unusable", "plugin_failed", "step_failed", "step_skipped", "cap_exceeded")
 # nemar-process's own reasons beside neuroschema's, which dataQuality admits ("another word, which a
 # renderer shows as it is"): a signal window with no two seconds of the recording inside the
-# good-sample mask (nemar-ica's ``midsegment``, ``steps.NO_GOOD_WINDOW``); and the views of the serving
-# copy of a dataset directory's run given no serving index, one with no row for the recording, one built
-# from another commit, or a file it cannot use as one (``steps.NO_SERVING_INDEX``,
+# good-sample mask (nemar-ica's ``midsegment``, ``steps.NO_GOOD_WINDOW``); a browser's matrix whose
+# channels' store rows state no one unit (its ``icactivity``, ``steps.NO_SHARED_UNIT``); and the views
+# of the serving copy of a dataset directory's run given no serving index, one with no row for the
+# recording, one built from another commit, or a file it cannot use as one (``steps.NO_SERVING_INDEX``,
 # ``steps.NOT_IN_SERVING_INDEX``, ``steps.SERVING_INDEX_STALE``, ``steps.SERVING_INDEX_UNUSABLE``).
 OWN_SKIP_REASONS = (
     "no_good_window",
+    "no_shared_unit",
     "no_serving_index",
     "not_in_serving_index",
     "serving_index_stale",

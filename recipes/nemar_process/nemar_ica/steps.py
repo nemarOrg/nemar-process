@@ -272,7 +272,7 @@ PREPROCESSING_FUNCTIONS = (
 SERVING_ROWS_MISMATCH = "serving_rows_mismatch"
 
 # The browser's matrix (docs/recipes.md, "The browser weights"): on the serving copy only, the unmixing
-# with the average reference over the kept channels and the store unit's factor to microvolts folded
+# with the average reference over the kept channels and each store row's factor to microvolts folded
 # in, so that the browser multiplies the store's physical values of the kept channels by it and
 # applies no preprocessing. Its activations approximate the decomposition input's, which was filtered
 # and repaired.
@@ -338,6 +338,9 @@ MIDSEGMENT_DURATION_S = 2
 # Why a recording has no signal window: no two seconds of it lie inside the good-sample mask. A word of
 # nemar-process's own, which dataQuality admits beside neuroschema's and a renderer shows as it is.
 NO_GOOD_WINDOW = "no_good_window"  # views.OWN_SKIP_REASONS
+# Why a recording of the serving copy has no activations view: the kept channels' store rows state
+# different units or none, and the view's transform names one unit for the whole matrix.
+NO_SHARED_UNIT = "no_shared_unit"  # views.OWN_SKIP_REASONS
 # Why a recording of a dataset directory has no view of the serving copy (``icactivity`` and
 # ``midsegment``): the run was given no serving index (``--serving-index``); the index it was given has no
 # row for the recording (``serving_index.ServingIndex.resolve``: another dataset's index, no store at the
