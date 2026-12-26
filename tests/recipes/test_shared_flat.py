@@ -64,8 +64,11 @@ def staggered(first, last=None, seconds=SECONDS):
 def loaded_set(root, data, located=False):
     """The recording as a set, with positions spread over a sphere (the RANSAC branch) or none."""
     labels = ["E{}".format(channel + 1) for channel in range(data.shape[0])]
-    positions = {"labels": labels, "locations": sphere_positions(labels, seed=3)}
-    write_set(root / SET, data, srate=RATE, **(positions if located else {}))
+    if located:
+        positions = sphere_positions(labels, seed=3)
+        write_set(root / SET, data, srate=RATE, labels=labels, locations=positions)
+    else:
+        write_set(root / SET, data, srate=RATE)
     (recording,) = io.discover(root)
     return recording, io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
 
