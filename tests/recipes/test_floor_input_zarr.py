@@ -624,6 +624,10 @@ def set_stored_zarr_load(document, version, group, max_bytes=None):
         "group": group,
         **({} if max_bytes is None else {"max_bytes": max_bytes}),
     }
+    if version != "1.0.0-b8":  # the rules on shared flat stretches and channels judged came with b8
+        parameters = {step["step_id"]: step["parameters"] for step in document["steps"]}
+        parameters["flatline"]["rules"] = {"flat_all_min_s": 1.0}
+        del parameters["qc"]["rules"]
     document["plan_hash"] = plan.plan_hash(decisions.plan_of(document))
     resigned(document)
 
