@@ -262,7 +262,8 @@ def replay(
     # 8 bad windows: the stored mask, on the grid the floor read
     sample_mask: np.ndarray | None = None
     windows = document["bad_windows"]
-    window_skip = pipeline.windows_skip(opened.duration)
+    outside_s = pipeline.outside_seconds(work, flat.spans if shares else [])
+    window_skip = pipeline.windows_skip(opened.duration, outside_s)
     if window_skip is not None:
         pipeline.windows_skipped(recipe, window_skip)
         if windows is not None:
@@ -272,7 +273,7 @@ def replay(
         if windows is None or n_samples != int(work["pnts"]):
             raise ReplayMismatch("bad_windows", "sample_mask")
         sample_mask = _sample_mask(windows, n_samples)
-        pipeline.windows_step(recipe, sample_mask)
+        pipeline.windows_step(recipe, sample_mask, shares)
 
     # 9 qc: the stored metrics
     metrics = _in_microvolts(document["metrics"])

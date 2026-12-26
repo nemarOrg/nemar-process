@@ -34,8 +34,9 @@ from recipe_support import PINNED_RECIPE_VERSION, ROOT
 # pre-release differs from it by the version alone. It moved when Zapline-plus replaced the two
 # band-stops in 1.0.0-b3 (nemarOrg/nemar-process#142: a new step and two fewer skips are a decision),
 # in 1.0.0-b5, whose line-noise step, flat-line rule and window step's call are other parameters, and in
-# 1.0.0-b8, whose rules on a flat stretch most channels share and on the channels judged are recorded.
-HASH_AT_1_0_0 = "sha256:bc602398301b2d99de20312751058c74ec2b0736079f5fd1a2c8c9c3870ee1bb"
+# 1.0.0-b8, whose rules on a flat stretch most channels share, on the windows outside flat stretches and
+# on the channels judged are recorded.
+HASH_AT_1_0_0 = "sha256:aae407b7ac606785d358a6bc5eb49fa224f07f343303e77903cc92ecdd59c1e5"
 
 MESSAGE = (
     "{} differs from the pinned decision. If a recipe or the common layer changed on purpose, that "

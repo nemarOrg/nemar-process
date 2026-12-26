@@ -154,6 +154,12 @@ def judged_share(kept_after_flatline: np.ndarray, not_assessed: np.ndarray) -> f
     return float((kept_after_flatline & ~not_assessed).mean())
 
 
+def few_judged(share: float, recipe: plans.Plan) -> bool:
+    """Whether a recording was left with too few judged channels (``steps.MIN_JUDGED_SHARE``) for a
+    reason a person should look at: not one whose rule ``steps.SHORT_RECORDING`` already says why."""
+    return share < steps.MIN_JUDGED_SHARE and steps.SHORT_RECORDING not in recipe.rules
+
+
 def names_where(names: list[str], mask: np.ndarray) -> list[str]:
     return [name for name, flag in zip(names, mask, strict=True) if flag]
 
@@ -266,6 +272,22 @@ def outside(stretches: list[tuple[int, int]], samples: int) -> np.ndarray:
     for start, stop in stretches:
         keep[start:stop] = False
     return keep
+
+
+def without_samples(eeg: dict[str, Any], keep: np.ndarray) -> dict[str, Any]:
+    """A copy of ``eeg`` that holds the samples ``keep`` marks, joined, and no events: what eegprep is
+    given to judge the recording outside its flat stretches. The recording itself is never cut."""
+    count, srate = int(keep.sum()), float(eeg["srate"])
+    first = float(eeg.get("xmin", 0.0))
+    return {
+        **eeg,
+        "data": eeg["data"][:, keep],
+        "pnts": count,
+        "xmax": first + (count - 1) / srate,
+        "times": 1000.0 * (first + np.arange(count) / srate),
+        "event": [],
+        "urevent": [],
+    }
 
 
 def without_channels(eeg: dict[str, Any], removed: np.ndarray) -> dict[str, Any]:
@@ -399,16 +421,9 @@ def flatline(
                 work = clean_flatlines(work, **steps.FLATLINE_CALL)
             suppressed = bool(notices)
         else:
-            judged_on = {
-                **work,
-                "data": work["data"][:, keep],
-                "pnts": int(keep.sum()),
-                "xmax": float(work.get("xmin", 0.0)) + (int(keep.sum()) - 1) / srate,
-                "event": [],
-                "urevent": [],
-            }
-            _, found = clean_flatlines(judged_on, **steps.FLATLINE_CALL, return_diagnostics=True)
-            del judged_on
+            _, found = clean_flatlines(
+                without_samples(work, keep), **steps.FLATLINE_CALL, return_diagnostics=True
+            )
             removed = dead | found["detected_channels"]
             suppressed = bool(removed.all())
             if not suppressed:
@@ -787,7 +802,7 @@ def bad_channels(
     which entering channels the guard counts as located."""
     short = duration < steps.SHORT_RECORDING_S
     if short:
-        recipe.add_rule("short-recording")
+        recipe.add_rule(steps.SHORT_RECORDING)
     entering = int(work["nbchan"])
     branch: Branch | None = None
     located: tuple[bool, ...] = ()
@@ -858,12 +873,44 @@ def judged(
     return kept_final, noise_only, not_assessed
 
 
-def windows_skip(duration: float) -> str | None:
-    """Whether step 8 is skipped, and why: ``too_short`` below ``steps.SHORT_RECORDING_S``; None when
-    the window step runs. ``process`` and ``replay`` both decide it here."""
-    if duration < steps.SHORT_RECORDING_S:
+def windows_skip(duration: float, outside_s: float) -> str | None:
+    """Whether step 8 is skipped, and why: ``too_short`` below ``steps.SHORT_RECORDING_S``, or with
+    fewer seconds outside the flat stretches (``outside_s``) than ``steps.WINDOWS_MIN_OUTSIDE_FLAT_S``;
+    None when the window step runs. ``process`` and ``replay`` both decide it here."""
+    if duration < steps.SHORT_RECORDING_S or outside_s < steps.WINDOWS_MIN_OUTSIDE_FLAT_S:
         return "too_short"
     return None
+
+
+def outside_seconds(work: dict[str, Any], spans: list[tuple[int, int]]) -> float:
+    """The seconds of the copy outside ``spans``."""
+    return float(outside(spans, int(work["pnts"])).sum()) / float(work["srate"])
+
+
+def bad_windows(work: dict[str, Any], spans: list[tuple[int, int]]) -> np.ndarray:
+    """The window step's sample mask over the whole copy (False is a bad window), judged on the samples
+    outside ``spans``, the flat stretches channels share.
+
+    A stretch with no signal would enter the estimate of each channel's clean power, which allows for a
+    tenth of the windows to be dropouts and fails past that. So ``clean_windows`` gets the samples
+    outside the stretches, joined (``without_samples``), and its mask is put back in their places; the
+    stretches are not bad windows, they are flagged for their own reason.
+
+    A window across a join is judged like any other. ``clean_windows`` measures nothing but the root
+    mean square of a window's samples (it takes no difference and filters nothing), so the step at a
+    join adds no power: the window's lies between that of its two parts, and it is over the threshold
+    only when signal of one of them is. Its samples on both sides are then bad, under a second in all.
+    Which samples eegprep is given is method logic held in the recipe, like ``shared_flat``, until
+    ``clean_windows`` can be told of them (``tests/recipes/test_upstream_first.py`` names it).
+    """
+    if not spans:
+        _, mask = clean_windows(work, **steps.WINDOWS_CALL)
+        return np.asarray(mask, dtype=bool)
+    keep = outside(spans, int(work["pnts"]))
+    _, found = clean_windows(without_samples(work, keep), **steps.WINDOWS_CALL)
+    mask = np.ones(keep.shape, dtype=bool)
+    mask[keep] = np.asarray(found, dtype=bool)
+    return mask
 
 
 def windows_skipped(recipe: plans.Plan, reason: str) -> None:
@@ -871,13 +918,13 @@ def windows_skipped(recipe: plans.Plan, reason: str) -> None:
     recipe.add_skip("bad_windows", steps.WINDOWS_FUNCTION, reason)
 
 
-def windows_step(recipe: plans.Plan, sample_mask: np.ndarray) -> None:
-    """Step 8's record: the bad windows of the sample mask."""
+def windows_step(recipe: plans.Plan, sample_mask: np.ndarray, shares: bool = True) -> None:
+    """Step 8's record: the bad windows of the sample mask. ``shares`` is ``flatline``'s."""
     counts = qc.sample_counts(sample_mask)
     recipe.add_step(
         "bad_windows",
         steps.WINDOWS_FUNCTION,
-        steps.windows_parameters(),
+        steps.windows_parameters(shares),
         description=steps.DESCRIPTIONS["bad_windows"],
         quality={
             "nSegments": counts["nBadSegments"],
@@ -890,8 +937,9 @@ def windows_step(recipe: plans.Plan, sample_mask: np.ndarray) -> None:
 def qc_step(recipe: plans.Plan, metrics: dict[str, Any], share: float | None) -> None:
     """Step 9's record: the share of good channels and samples, and the rule that names a recording in
     which too few channels were judged (``share``, ``judged_share``; None for a floor without the rule,
-    ``steps.shares_flat``)."""
-    if share is not None and share < steps.MIN_JUDGED_SHARE:
+    ``steps.shares_flat``), which is not a finding in a recording too short to be judged
+    (``few_judged``)."""
+    if share is not None and few_judged(share, recipe):
         recipe.add_rule(steps.FEW_CHANNELS_JUDGED)
     recipe.add_step(
         "qc",
@@ -1024,17 +1072,16 @@ def process(
 
     # 8 bad windows: keep the sample mask, discard the cleaned copy
     sample_mask: np.ndarray | None = None
-    window_skip = windows_skip(opened.duration)
+    spans = flat.spans if shares else []  # an older floor's windows were judged on every sample
+    window_skip = windows_skip(opened.duration, outside_seconds(work, spans))
     if window_skip is not None:
         windows_skipped(recipe, window_skip)
     else:
         with guarded("bad_windows"):
-            discarded, mask = clean_windows(work, **steps.WINDOWS_CALL)
-            del discarded
-            sample_mask = np.asarray(mask, dtype=bool)
+            sample_mask = bad_windows(work, spans)
             if sample_mask.shape != (int(work["pnts"]),):
                 raise RecordingError(INTERNAL_ERROR, "bad_windows", "sample_mask_inconsistent")
-            windows_step(recipe, sample_mask)
+            windows_step(recipe, sample_mask, shares)
 
     # 9 qc
     with guarded("qc"):

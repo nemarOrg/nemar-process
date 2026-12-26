@@ -163,7 +163,7 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "truncate_quant": "floats",
         "step_sizes": "floats",
         "shape_range": "floats",
-        "rules": {"short_recording_s": "float"},
+        "rules": {"short_recording_s": "float", "min_outside_flat_s": "float"},
     },
     "nemar_process.qc.floor_metrics": {
         "spectrum_hz": "ints",

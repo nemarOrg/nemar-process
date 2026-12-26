@@ -228,7 +228,7 @@ def test_a_short_all_eeg_recording_skips_the_signal_channels_and_the_two_window_
         ("bad_channels", "too_short"),
         ("bad_windows", "too_short"),
     }
-    assert plan.rules == ["short-recording", "few-channels-judged"]
+    assert plan.rules == ["short-recording"]
     assert step_of(plan, "flatline").quality["removedChannels"] == ["Ch8"]
     assert step_of(plan, "flatline").quality["nFlatAllChannels"] == 0
     assert result.sample_mask is None
@@ -438,6 +438,12 @@ def synthetic_floor(directory):
             "FLAT_SHARED_MIN_CHANNELS",
             3,
             [("flatline", ("rules", "flat_shared_min_channels"))],
+        ),
+        (
+            steps,
+            "WINDOWS_MIN_OUTSIDE_FLAT_S",
+            12.0,
+            [("bad_windows", ("rules", "min_outside_flat_s"))],
         ),
         (steps, "MIN_JUDGED_SHARE", 0.6, [("qc", ("rules", "min_judged_share"))]),
     ],

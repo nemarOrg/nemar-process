@@ -578,7 +578,7 @@ def floor_literals() -> dict:
                 "step_sizes": [0.01, 0.01],
                 # the 13 floats of numpy.arange(1.7, 3.6, 0.15), the default eegprep applies
                 "shape_range": np.arange(1.7, 3.6, 0.15).tolist(),
-                "rules": {"short_recording_s": 60.0},
+                "rules": {"short_recording_s": 60.0, "min_outside_flat_s": 10.0},
             },
         ),
         "qc": (

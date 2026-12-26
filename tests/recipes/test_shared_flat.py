@@ -12,8 +12,9 @@ import json
 
 import numpy as np
 import pytest
+from eegprep import clean_windows
 from floor_replay_support import resigned
-from nemar_process.common import determinism, io, table
+from nemar_process.common import determinism, io, qc, table
 from nemar_process.common.errors import RecordingError
 from nemar_process.nemar_floor import decisions, outputs, pipeline, process, replay, steps
 from nemar_process.nemar_floor.recipe import BIDS_RECIPE
@@ -192,6 +193,7 @@ def test_a_floor_before_the_rule_rejects_the_channels_and_says_nothing(tmp_path)
     assert result.shared_stretches == []
     assert result.plan.skipped[-1]["reason"] == "few_channels"
     assert step_of(result.plan, "flatline").parameters["rules"] == {"flat_all_min_s": 1.0}
+    assert step_of(result.plan, "bad_windows").parameters["rules"] == {"short_recording_s": 60.0}
     assert "rules" not in step_of(result.plan, "qc").parameters
     assert steps.FEW_CHANNELS_JUDGED not in result.plan.rules
 
@@ -289,14 +291,16 @@ def test_a_recording_with_no_sample_outside_the_shared_stretches_fails(tmp_path)
     assert error.detail == "seconds_outside_flat_0"
 
 
-def test_a_short_recording_flags_the_stretch_and_says_nothing_was_judged(tmp_path):
+def test_a_short_recording_flags_the_stretch_and_only_its_own_rule_fires(tmp_path):
     result = floored(tmp_path, staggered(20.0, seconds=30))
     assert result.kept_after_flatline.all()
     assert result.shared_stretches == [(at(22.1), at(30), 15)]
     assert result.sample_mask is None
     assert outputs.segment_tables_written(result)
     assert result.judged_share == 0.0
-    assert result.plan.rules == ["short-recording", steps.FEW_CHANNELS_JUDGED]
+    # its own rule says why nothing was judged: there is nothing for a person to look at
+    assert result.plan.rules == ["short-recording"]
+    assert ica.judged_warning(result) is None
 
 
 @pytest.mark.parametrize(("flat", "few"), [(7, False), (8, False), (9, True), (13, True)])
@@ -322,6 +326,192 @@ def test_the_rule_names_a_recording_with_fewer_than_half_of_its_channels_judged(
         }
     else:
         assert warned is None
+
+
+# ---- the windows, judged outside the stretches ------------------------------------------------------
+
+BURST = (
+    5.0  # seconds into the recording: half a second at ten times the amplitude, on every channel
+)
+# where the stretch lies, as shares of the recording; the last is in the middle
+STRETCHES = [(0.95, 1.0), (0.85, 1.0), (0.8, 1.0), (0.6, 1.0), (0.4, 1.0), (0.4, 0.6)]
+
+
+def with_burst(seconds=100):
+    data = normal(seconds=seconds)
+    data[:, at(BURST) : at(BURST + 0.5)] *= 10.0
+    return data
+
+
+def dropped(data, low, high, live=None):
+    """The recording held constant between two shares of it, on every channel but ``live``."""
+    data = data.copy()
+    start, stop = round(low * data.shape[1]), round(high * data.shape[1])
+    for channel in range(data.shape[0]):
+        if channel != live:
+            hold(data, channel, start, stop)
+    return data, (start, stop)
+
+
+def rows_of(mask):
+    return [(start, start + length) for start, length in qc.runs(mask)]
+
+
+@pytest.mark.parametrize("live", [None, LIVE], ids=["every channel", "all but one"])
+@pytest.mark.parametrize(("low", "high"), STRETCHES)
+def test_the_windows_outside_a_stretch_are_judged_whatever_its_length(tmp_path, low, high, live):
+    """A tail of 5 to 60 percent and a stretch in the middle: the burst is bad and the signal is good.
+    A tail of 60 percent in all channels but one is no stretch: those channels are dead."""
+    data, (start, stop) = dropped(with_burst(), low, high, live)
+    result = floored(tmp_path, data)
+    if live is not None and high - low > steps.DEAD_CHANNEL_SHARE:
+        assert result.flat_spans == []
+        assert int((~result.kept_after_flatline).sum()) == CHANNELS - 1
+        assert steps.FEW_CHANNELS_JUDGED in result.plan.rules
+        return
+    assert result.flat_spans == [(start, stop)]
+    assert result.kept_final.all()
+    mask = result.sample_mask
+    assert mask is not None
+    assert not mask[at(BURST) : at(BURST + 0.5)].any()
+    outside = pipeline.outside([(start, stop)], mask.size)
+    assert mask[outside].mean() > 0.9
+    # the stretch is bad for its own reason only, and no good sample
+    assert mask[start:stop].all()
+    assert result.metrics["samples"]["nGood"] == int(mask[outside].sum())
+
+
+def test_the_windows_are_clean_windows_own_on_the_samples_outside_the_stretches(tmp_path):
+    """The stretch in the middle, against eegprep called here on the two sides joined by hand."""
+    data, (start, stop) = dropped(with_burst(), 0.4, 0.6)
+    data[:, at(80) : at(81)] *= (
+        10.0  # and a burst after it, whose place in the recording must be kept
+    )
+    result = floored(tmp_path, data)
+    work = result.work
+    joined = np.concatenate([work["data"][:, :start], work["data"][:, stop:]], axis=1)
+    alone = {**work, "data": joined, "pnts": joined.shape[1], "event": [], "urevent": []}
+    alone["times"] = np.arange(joined.shape[1]) * 1000.0 / RATE
+    alone["xmax"] = (joined.shape[1] - 1) / RATE
+    _, mask = clean_windows(alone, max_bad_channels=0.25, zthresholds=(-np.inf, 7))
+    assert result.sample_mask is not None
+    assert np.array_equal(result.sample_mask[:start], mask[:start])
+    assert np.array_equal(result.sample_mask[stop:], mask[start:])
+    assert not result.sample_mask[at(80) : at(81)].any()
+
+
+def copy_of(data):
+    return {
+        "data": data,
+        "srate": RATE,
+        "nbchan": data.shape[0],
+        "pnts": data.shape[1],
+        "trials": 1,
+        "xmin": 0.0,
+        "xmax": (data.shape[1] - 1) / RATE,
+        "times": np.arange(data.shape[1]) * 1000.0 / RATE,
+        "event": [],
+        "urevent": [],
+        "etc": {},
+        "chanlocs": [{"labels": "E{}".format(i)} for i in range(data.shape[0])],
+    }
+
+
+def slow_waves(cut, stop):
+    """A 1 Hz wave of amplitude 100 with noise of 1, at its peak at ``cut`` and its trough at ``stop``:
+    joined, the wave steps by 200 between two samples."""
+    data = np.random.default_rng(5).standard_normal((CHANNELS, at(100)))
+    seconds = np.arange(at(100)) / RATE
+    wave = np.where(
+        np.arange(at(100)) < stop,
+        np.cos(2 * np.pi * (seconds - cut / RATE)),
+        -np.cos(2 * np.pi * (seconds - stop / RATE)),
+    )
+    return data + 100.0 * wave
+
+
+def test_the_step_where_two_sides_join_is_never_an_artifact():
+    cut, stop = at(40), at(60)
+    data = slow_waves(cut, stop)
+    assert np.all(data[:, cut - 1] - data[:, stop] > 190)
+    assert pipeline.bad_windows(copy_of(data), [(cut, stop)]).all()
+
+
+def test_an_artifact_beside_a_join_is_bad_and_reaches_under_a_second_past_it():
+    cut, stop = at(40), at(60)
+    data = slow_waves(cut, stop)
+    data[:, cut - at(0.5) : cut] *= 20.0
+    ((first, before), (after, last)) = rows_of(pipeline.bad_windows(copy_of(data), [(cut, stop)]))
+    assert cut - at(1.5) < first <= cut - at(0.5)
+    assert (before, after) == (cut, stop)  # the stretch between them is no window's
+    assert stop < last < stop + at(1)
+
+
+@pytest.mark.parametrize(
+    ("duration", "outside_s", "skip"),
+    [(100.0, 10.0, None), (100.0, 9.996, "too_short"), (59.996, 59.996, "too_short")],
+)
+def test_the_window_step_needs_ten_seconds_outside_the_stretches(duration, outside_s, skip):
+    assert pipeline.windows_skip(duration, outside_s) == skip
+
+
+def test_eegprep_fits_the_windows_of_ten_seconds():
+    """The least the step accepts is one ``clean_windows`` accepts."""
+    data = normal(seconds=100)
+    spans = [(at(steps.WINDOWS_MIN_OUTSIDE_FLAT_S), at(100))]
+    assert pipeline.bad_windows(copy_of(data), spans).shape == (at(100),)
+
+
+def test_a_recording_with_too_little_outside_its_stretch_skips_the_windows(tmp_path):
+    """9 s of signal, then a pause every channel shares; the replay skips the step as the floor did.
+    Three channels: the bad-channel step, which reads the pause, is not in the way."""
+    data, _spans = dropped(normal(seconds=90, channels=3), 0.1, 1.0)
+    recording, loaded = loaded_set(tmp_path / "dataset", data)
+    with determinism.pinned_threads():
+        inputs = loaded.inputs
+        result = process(loaded)
+        product = outputs.write_product(
+            recording, make_context(), tmp_path / "product", result, inputs
+        )
+        document = decisions.from_product(tmp_path / "product", product.record_path, product.row)
+        again = replay.replay(reloaded(recording), document)
+    assert result.sample_mask is again.sample_mask is None
+    assert {
+        "step_id": "bad_windows",
+        "function": steps.WINDOWS_FUNCTION,
+        "reason": "too_short",
+    } in (result.plan.skipped)
+    assert again.plan.hash() == result.plan.hash()
+
+
+def test_an_older_floors_windows_are_judged_on_every_sample(tmp_path):
+    """A floor of 1.0.0-b7 gave ``clean_windows`` the pause too, and its windows came out otherwise."""
+    data, (start, _stop) = dropped(with_burst(), 0.8, 1.0)
+    old = floored(tmp_path / "old", data, recipe_version="1.0.0-b7")
+    new = floored(tmp_path / "new", data)
+    assert old.flat_stretches == new.flat_stretches != []
+    assert old.sample_mask is not None
+    assert new.sample_mask is not None
+    _, whole = clean_windows(old.work, max_bad_channels=0.25, zthresholds=(-np.inf, 7))
+    assert np.array_equal(old.sample_mask, whole)
+    assert not np.array_equal(old.sample_mask[:start], new.sample_mask[:start])
+
+
+@pytest.mark.parametrize("version", ["1.0.0-b7", steps.RECIPE_VERSION])
+def test_a_replay_finds_the_windows_outside_a_stretch_again(tmp_path, version):
+    data, _spans = dropped(with_burst(), 0.4, 0.6)
+    recording, loaded = loaded_set(tmp_path / "dataset", data)
+    info = dataclasses.replace(outputs.INFO, version=version)
+    with determinism.pinned_threads():
+        inputs = loaded.inputs
+        result = process(loaded, recipe_version=version)
+        product = outputs.write_product(
+            recording, make_context(), tmp_path / "product", result, inputs, info=info
+        )
+        document = decisions.from_product(tmp_path / "product", product.record_path, product.row)
+        again = replay.replay(reloaded(recording), document)
+    assert np.array_equal(again.sample_mask, result.sample_mask)
+    assert outputs.segment_texts(again) == outputs.segment_texts(result)
 
 
 def test_nemar_ica_leaves_the_shared_stretch_out_of_its_good_samples(tmp_path):

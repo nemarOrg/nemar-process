@@ -198,7 +198,8 @@ SOURCE_NOTCHED = "source_notched"
 # and were left out (the floor's rule ``most-eeg-rows-without-unit``): the recording may have lost EEG.
 MOST_ROWS_WITHOUT_UNIT = "most_eeg_rows_without_unit"
 # The bad-channel step judged fewer than half of the signal channels (the floor's
-# ``few-channels-judged``), whether the floor ran in the job or was stored before it had the rule.
+# ``few-channels-judged``, never in a recording under 60 s), whether the floor ran in the job or was
+# stored before it had the rule.
 FEW_CHANNELS_JUDGED = "few_channels_judged"
 DEFAULT_MAX_ITER = 4000
 # The components' scale: on both engines and on a fit moved to the CPU alike, each component is scaled

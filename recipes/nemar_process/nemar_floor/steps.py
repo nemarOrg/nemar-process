@@ -93,6 +93,7 @@ DESCRIPTIONS = {
 
 # Rules (decision O4): a change to any of these is a recipe version bump.
 SHORT_RECORDING_S = 60.0
+SHORT_RECORDING = "short-recording"  # the rule's name in the record
 FEW_CHANNELS = 4
 MIN_NOLOCS_SRATE_HZ = 110.0  # clean_channels_nolocs raises below this
 NOISE_CRITERION_SRATE_HZ = 100.0  # clean_channels applies its noise criterion above this
@@ -124,7 +125,7 @@ FLAT_SHARED_REASON = "flat_most_channels"
 FLAT_ALL_ONLY_VERSIONS = frozenset({"1.0.0-b5", "1.0.0-b6", "1.0.0-b7"})
 # Fewer than this share of the signal channels were judged by the bad-channel step (none, when it was
 # skipped): a channel rejected as flat, or that no criterion could judge, was not. The recording ends
-# as it would, and the rule says that little of it was assessed.
+# as it would, and the rule says that little of it was assessed, unless ``SHORT_RECORDING`` already does.
 MIN_JUDGED_SHARE = 0.5
 FEW_CHANNELS_JUDGED = "few-channels-judged"
 
@@ -273,6 +274,10 @@ WINDOWS_FUNCTION = "eegprep.clean_windows"
 # The defaults of eegprep's pipeline function ``clean_artifacts`` (its ``WindowCriterion`` and
 # ``WindowCriterionTolerances``): no lower bound, so a window is flagged for too much power only.
 WINDOWS_CALL: dict[str, Any] = {"max_bad_channels": 0.25, "zthresholds": (-math.inf, 7)}
+# From 1.0.0-b8 the windows are judged on the samples outside the flat stretches channels share
+# (``pipeline.bad_windows``), and not judged at all when those are fewer seconds than this: the
+# distribution ``clean_windows`` fits needs eleven windows, 4.4 s, and it raises under them.
+WINDOWS_MIN_OUTSIDE_FLAT_S = 10.0
 WINDOWS_APPLIED = (
     "window_len",
     "window_overlap",
@@ -290,8 +295,9 @@ SELECT_FUNCTION = "eegprep.pop_select"
 
 
 def shares_flat(recipe_id: str, recipe_version: str) -> bool:
-    """Whether a recipe's floor applies the rules on a stretch most channels share, on dead channels
-    and on the channels judged: every one but a ``nemar-floor`` of ``FLAT_ALL_ONLY_VERSIONS``."""
+    """Whether a recipe's floor applies the rules on a stretch most channels share, on dead channels,
+    on the channels judged and on the windows outside the stretches: every one but a ``nemar-floor`` of
+    ``FLAT_ALL_ONLY_VERSIONS``."""
     return not (recipe_id == RECIPE_ID and recipe_version in FLAT_ALL_ONLY_VERSIONS)
 
 
@@ -404,8 +410,12 @@ def nolocs_parameters() -> dict[str, Any]:
     return {**NOLOCS_CALL, "rules": bad_channel_rules()}
 
 
-def windows_parameters() -> dict[str, Any]:
-    """The window step's parameters: the call, what eegprep applies, and the rule that gates it."""
+def windows_parameters(shared: bool = True) -> dict[str, Any]:
+    """The window step's parameters: the call, what eegprep applies, and the rules that gate it, the
+    one on the samples outside the flat stretches unless the floor had none (``shares_flat``)."""
+    rules = {"short_recording_s": SHORT_RECORDING_S}
+    if shared:
+        rules["min_outside_flat_s"] = WINDOWS_MIN_OUTSIDE_FLAT_S
     return {
         **signature_defaults(clean_windows, WINDOWS_APPLIED),
         "max_bad_channels": WINDOWS_CALL["max_bad_channels"],
@@ -413,5 +423,5 @@ def windows_parameters() -> dict[str, Any]:
         "zthresholds": [
             float(bound) if math.isfinite(bound) else None for bound in WINDOWS_CALL["zthresholds"]
         ],
-        "rules": {"short_recording_s": SHORT_RECORDING_S},
+        "rules": rules,
     }

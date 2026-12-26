@@ -175,8 +175,7 @@ def test_the_recipe_refuses_a_real_short_recording_before_asr(tmp_path):
 
 def beyond_floor_warning(record: dict, frames: int, rank: int) -> dict:
     """The record of a recording whose line the floor left in: decomposed at its rank and frames, with
-    a warning read from the same skip the gate was judged on, beside the one every recording under a
-    minute has: no channel of it was judged."""
+    one warning, read from the same skip the gate was judged on."""
     block = record["extensions"]["nemar"]["ica"]
     assert block["data_sufficiency"]["line_noise_skipped"] == "too_short"
     assert (block["data_sufficiency"]["frames"], block["data_sufficiency"]["rank"]) == (
@@ -184,8 +183,7 @@ def beyond_floor_warning(record: dict, frames: int, rank: int) -> dict:
         rank,
     )
     assert block["data_sufficiency"]["frames_per_squared_rank"] >= 20
-    warning, judged = block["warnings"]
-    assert (judged["warning"], judged["n_judged"]) == ("few_channels_judged", 0)
+    (warning,) = block["warnings"]
     assert warning["warning"] == "line_noise_beyond_floor"
     assert warning["floor_status"] == "too_short"
     assert (warning["line_hz"], warning["line_basis"]) == (60, "declared")

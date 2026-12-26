@@ -210,9 +210,10 @@ def unit_warning(result: floor.FloorResult) -> dict[str, Any] | None:
 
 def judged_warning(result: floor.FloorResult) -> dict[str, Any] | None:
     """The warning ``few_channels_judged`` when the floor's bad-channel step judged fewer than half of
-    the signal channels (its ``MIN_JUDGED_SHARE``): how many it judged, how many the floor rejected as
-    flat, and of how many. Read from the masks, so a stored floor older than the rule warns too."""
-    if result.judged_share >= floor_steps.MIN_JUDGED_SHARE:
+    the signal channels, and not because the recording was too short to be judged (its ``few_judged``):
+    how many it judged, how many the floor rejected as flat, and of how many. Read from the masks, so a
+    stored floor older than the rule warns too."""
+    if not floor.few_judged(result.judged_share, result.plan):
         return None
     flat = int((~result.kept_after_flatline).sum())
     signal = len(result.signal_indices)
