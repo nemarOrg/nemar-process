@@ -1,5 +1,5 @@
 {
-  "description": "nemar-ica 1.0.0-b7: dataset-level record of the decompositions (aggregates and per-recording summary table).",
+  "description": "nemar-ica 1.0.0-b8: dataset-level record of the decompositions (aggregates and per-recording summary table).",
   "extensions": {
     "nemar": {
       "counts": {
@@ -16,6 +16,7 @@
         "rank_too_low": 0,
         "warnings": {
           "line_noise_beyond_floor": 0,
+          "most_eeg_rows_without_unit": 0,
           "source_notched": 0
         }
       },
@@ -28,15 +29,15 @@
         {
           "location": "desc-nemarica_datagate.json",
           "role": "datagate.json",
-          "sha256": "d8984cfb5efc849cbb01ad4515615ec9945fe566d6e59c862987533f3884282b",
-          "size": 407
+          "sha256": "8465f29bf29a8e4192fad3465c7cbf3378324b86b19cbc7674eaf227f14c6468",
+          "size": 438
         }
       ],
       "devices": {
         "cpu": 1
       },
       "engine": {
-        "commonLayer": "1.0.0-b4",
+        "commonLayer": "1.0.0-b5",
         "environment": {
           "PYTHONHASHSEED": null
         },
@@ -55,7 +56,7 @@
       "floor": {
         "recipe": {
           "id": "nemar-floor",
-          "version": "1.0.0-b7"
+          "version": "1.0.0-b8"
         },
         "source": "in_job"
       },
@@ -78,18 +79,18 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:b11d7309bdc3994dd049137c8116c378a4956cf31a1c3a221774c411e8c9d9ed": 1
+        "sha256:80a21ff97013a693fa59055220a4d8223ab6a36b46937dec2c3ad7c53cc21dba": 1
       },
       "plan_hashes_truncated": 0,
       "process": {
         "build": "source",
         "commit": null,
-        "version": "0.1.13-dev1"
+        "version": "0.1.17-dev4"
       },
       "profile": "dataset",
       "recipe": {
         "id": "nemar-ica",
-        "version": "1.0.0-b7"
+        "version": "1.0.0-b8"
       },
       "recordings": [
         [
@@ -103,7 +104,7 @@
           21,
           282.0,
           200.0,
-          "sha256:b11d7309bdc3994dd049137c8116c378a4956cf31a1c3a221774c411e8c9d9ed",
+          "sha256:80a21ff97013a693fa59055220a4d8223ab6a36b46937dec2c3ad7c53cc21dba",
           "pamica-torch",
           20,
           56400,
@@ -122,7 +123,7 @@
           55.0,
           0.023719,
           null,
-          "e07f5c497432ca5aaf7e4a418624b1b9eb88b936db420b7864c0bb6081f71397"
+          "2a34f44ac331c1e748d7327b3bc41e2b120b6b983a775c3ceac8dffdf7f4cb25"
         ]
       ],
       "recordings_table": {
@@ -161,20 +162,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "518651f3e0528634ce1bd649662f2d9298f0ba4d3ba6b230bc62e0ff93b11a8a",
+        "sha256": "94c3588e538bd617374395ac3d4d4dcf05dd2c27159b731754fc6761a96e0766",
         "size": 719
       },
       "report": {
         "discovered_count": 1,
-        "engine_version": "nemar-ica@1.0.0-b7/eegprep==0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "engine_version": "nemar-ica@1.0.0-b8/eegprep==0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-16T08:04:23Z",
+        "finished_utc": "2026-12-26T19:21:11Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-16T08:04:19Z",
+        "started_utc": "2026-12-26T19:21:06Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -185,10 +186,10 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-16T08:04:23Z",
+    "executionDate": "2026-12-26T19:21:11Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
-    "version": "1.0.0-b7"
+    "version": "1.0.0-b8"
   },
   "processingSteps": [
     {
@@ -686,7 +687,7 @@
       "software": {
         "functionCall": "nemar_process.qc.floor_metrics",
         "name": "nemar_process",
-        "version": "1.0.0-b4"
+        "version": "1.0.0-b5"
       },
       "stepId": "qc"
     },

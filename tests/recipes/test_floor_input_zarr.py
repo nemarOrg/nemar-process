@@ -613,20 +613,25 @@ def stored_zarr_floor(cli, tmp_path, monkeypatch, no_fence):  # noqa: F811
         stand_in.close()
 
 
-def set_stored_zarr_load(document, version, group):
+def set_stored_zarr_load(document, version, group, max_bytes=None):
     from nemar_process.common import plan
     from nemar_process.nemar_floor import decisions
 
     document["recipe"]["version"] = version
     load = document["steps"][0]
     assert load["step_id"] == "load"
-    load["parameters"] = {"group": group, "max_bytes": 2147483648}
+    load["parameters"] = {
+        "group": group,
+        **({} if max_bytes is None else {"max_bytes": max_bytes}),
+    }
     document["plan_hash"] = plan.plan_hash(decisions.plan_of(document))
     resigned(document)
 
 
-@pytest.mark.parametrize("version", ["1.0.0-b5", "1.0.0-b6"])
-def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, tmp_path):
+@pytest.mark.parametrize("version", ["1.0.0-b5", "1.0.0-b6", "1.0.0-b7", "1.0.0-b8"])
+def test_ica_replays_the_zarr_load_plan_of_every_accepted_floor(
+    stored_zarr_floor, version, cli, tmp_path
+):
     from nemar_process.nemar_floor import decisions
 
     found, document, source = stored_zarr_floor
@@ -634,7 +639,8 @@ def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, 
         assert document["steps"].pop()["step_id"] == "signal"
         document["inputs"] = source.load(z.EEG_ONE).inputs
     found["recipe"]["version"] = version
-    set_stored_zarr_load(document, version, None)
+    legacy = version in ("1.0.0-b5", "1.0.0-b6")  # b7 took the read limit out of the plan
+    set_stored_zarr_load(document, version, None, *([2147483648] if legacy else []))
     stored = tmp_path / "decisions.json"
     stored.write_text(decisions.dataset_text(found), encoding="utf-8")
     out = tmp_path / "ica"
@@ -658,7 +664,8 @@ def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, 
     assert code == 0, err
     (path,) = out.glob("sub-*/eeg/*_desc-nemarica_signalJourney.json")
     record = json.loads(path.read_text())
-    assert record["processingSteps"][0]["parameters"] == {"group": None, "max_bytes": 2147483648}
+    parameters = {"group": None, "max_bytes": 2147483648} if legacy else {"group": None}
+    assert record["processingSteps"][0]["parameters"] == parameters
     assert record["extensions"]["nemar"]["ica"]["floor"]["plan_hash"] == document["plan_hash"]
 
 
@@ -666,7 +673,7 @@ def test_ica_replays_the_legacy_zarr_load_plan(stored_zarr_floor, version, cli, 
     ("version", "step_id", "key", "value"),
     [
         ("1.0.0-b6", "load", "group", "another_group"),
-        ("1.0.0-b7", "load", "max_bytes", 2147483648),
+        ("1.0.0-b8", "load", "max_bytes", 2147483648),
         ("1.0.0-b6", "signal", "dtype", "float32"),
     ],
 )
@@ -679,7 +686,7 @@ def test_ica_refuses_other_zarr_plan_changes(stored_zarr_floor, version, step_id
 
     _, document, source = stored_zarr_floor
     if version == "1.0.0-b6":
-        set_stored_zarr_load(document, version, None)
+        set_stored_zarr_load(document, version, None, 2147483648)
     changed = next(step for step in document["steps"] if step["step_id"] == step_id)
     changed["parameters"][key] = value
     document["plan_hash"] = plan.plan_hash(decisions.plan_of(document))

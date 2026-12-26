@@ -339,6 +339,7 @@ def _hold_plan(recipe: plans.Plan, document: Mapping[str, Any]) -> None:
     if document["mask_grid"]["profile"] == "serving" and named["version"] in {
         "1.0.0-b6",
         "1.0.0-b7",
+        "1.0.0-b8",
     }:
         if stored and stored[-1]["step_id"] == signal.STEP_ID:
             export, stored = stored[-1], stored[:-1]

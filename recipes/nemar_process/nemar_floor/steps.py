@@ -23,7 +23,7 @@ from nemar_process.common.determinism import SEEDS
 from nemar_process.common.params import signature_defaults
 
 RECIPE_ID = "nemar-floor"
-RECIPE_VERSION = "1.0.0-b7"
+RECIPE_VERSION = "1.0.0-b8"
 
 # Rules of the Zarr input's units (``pipeline.open_recording``): the reader estimated a unit for a row
 # that states none, and rows left out for that reason are more than half of the EEG and untyped rows.
