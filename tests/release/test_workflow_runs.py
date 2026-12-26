@@ -557,9 +557,9 @@ def test_work_that_landed_on_dev_after_the_sync_is_not_undone_by_a_rerun(release
 IMAGE = load(IMAGE_WORKFLOW.name)
 
 
-def image_test_runs(world: World, before: str) -> bool:
-    """Whether the image workflow's self-hosted ``test`` job runs for the push to dev that moved it
-    from ``before`` to its tip: the workflow's own classifier, then the job's own condition."""
+def classify_push(world: World, before: str) -> dict[str, str]:
+    """What the image workflow's ``test`` job sees of the push to dev that moved it from ``before``
+    to its tip: the context after the workflow's own classifier ran."""
     head = world.remote("rev-parse", "dev")
     assert head != before
     push = {
@@ -576,7 +576,12 @@ def image_test_runs(world: World, before: str) -> bool:
         for name, value in IMAGE["jobs"]["image-inputs"]["outputs"].items()
     }
     result = "success" if outcome.failed is None else "failure"
-    return job_runs(IMAGE, "test", {**push, **outputs, "needs.image-inputs.result": result})
+    return {**push, **outputs, "needs.image-inputs.result": result}
+
+
+def image_test_runs(world: World, before: str) -> bool:
+    """Whether the self-hosted ``test`` job runs for that push, by the job's own condition."""
+    return job_runs(IMAGE, "test", classify_push(world, before))
 
 
 def test_the_image_test_runs_for_a_merge_and_not_for_the_bots_bump_after_it(dev):
@@ -612,7 +617,11 @@ def test_the_image_test_runs_when_the_push_cannot_be_classified(dev):
     dev.git("push", "-q", "origin", "HEAD:refs/heads/dev", cwd=path)
     before = dev.remote("rev-parse", "dev")
     dev.commit("dev", version="0.2.0-dev9")
-    assert image_test_runs(dev, before)
+    context = classify_push(dev, before)
+    assert context["needs.image-inputs.result"] == "failure"
+    # each fallback on its own: the output a failed classifier leaves, and the job's condition
+    assert context["needs.image-inputs.outputs.cpu"] == "true"
+    assert job_runs(IMAGE, "test", {**context, "needs.image-inputs.outputs.cpu": "false"})
 
 
 def last_clone(world: World) -> Path:
