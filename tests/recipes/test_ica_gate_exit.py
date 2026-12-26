@@ -31,7 +31,11 @@ LINE = "sub-03/eeg/sub-03_task-x_eeg.set"  # decomposed, line_noise_beyond_floor
 GARBAGE = "sub-04/eeg/sub-04_task-x_eeg.edf"  # fails at load
 UNSUPPORTED = "sub-05/eeg/sub-05_task-x_eeg.cnt"  # skipped for its format
 RANK = "sub-06/eeg/sub-06_task-x_eeg.set"  # rank_too_low
-NO_WARNINGS = {"line_noise_beyond_floor": 0, "source_notched": 0}
+NO_WARNINGS = {
+    "line_noise_beyond_floor": 0,
+    "source_notched": 0,
+    "most_eeg_rows_without_unit": 0,
+}
 
 
 def dataset(root: Path, *names: str) -> Path:
@@ -103,7 +107,7 @@ def test_a_dataset_the_gate_rules_out_whole_ends_17_and_says_what_concatenation_
     assert gate["counts"] == {"insufficient_data": 2, "rank_too_low": 1}
     assert gate["floor"] == {
         "source": "in_job",
-        "recipe": {"id": "nemar-floor", "version": "1.0.0-b7"},
+        "recipe": {"id": "nemar-floor", "version": "1.0.0-b8"},
     }
     by_path = {entry["path"]: entry for entry in gate["recordings"]}
     assert by_path[SHORT] == {
@@ -159,7 +163,7 @@ def test_a_line_left_in_is_a_warning_and_the_recording_is_decomposed(cli, tmp_pa
     assert (
         gate["warning_counts"]
         == record["data_gate"]["warnings"]
-        == {"line_noise_beyond_floor": 1, "source_notched": 0}
+        == {**NO_WARNINGS, "line_noise_beyond_floor": 1}
     )
     (warning,) = gate["warnings"]
     assert (warning["path"], warning["warning"], warning["floor_status"]) == (

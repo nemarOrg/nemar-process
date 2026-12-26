@@ -66,8 +66,10 @@ from nemar_process.common.errors import (
 )
 from nemar_process.common.io import Loaded
 from nemar_process.common.params import signature_defaults
+from nemar_process.common.zarr_input import NO_UNIT_BESIDE_STATED
 from nemar_process.nemar_floor import outputs as floor_outputs
 from nemar_process.nemar_floor import pipeline as floor
+from nemar_process.nemar_floor import steps as floor_steps
 from nemar_process.nemar_floor.mains import Mains
 from nemar_process.nemar_ica import engines, floor_source, steps, tally
 from nemar_process.nemar_ica.options import Settings
@@ -189,6 +191,20 @@ def line_noise_warning(result: floor.FloorResult) -> dict[str, Any] | None:
         },
         "peak_db": line["peakDbAfter"],
         "dip_db": line["dipDbAfter"],
+    }
+
+
+def unit_warning(result: floor.FloorResult) -> dict[str, Any] | None:
+    """The warning ``most_eeg_rows_without_unit`` when the floor's rule of that name fired: how many of
+    the store's EEG and untyped rows were left out for stating no unit beside rows that state one."""
+    if floor_steps.MOST_ROWS_WITHOUT_UNIT not in result.plan.rules:
+        return None
+    (step,) = [step for step in result.plan.steps if step.step_id == "signal_channels"]
+    by_unit = step.quality["excludedByUnit"]
+    return {
+        "warning": steps.MOST_ROWS_WITHOUT_UNIT,
+        "n_left_out": sum(row["reason"] == NO_UNIT_BESIDE_STATED for row in by_unit),
+        "n_eeg_or_untyped": len(result.signal_indices) + len(by_unit),
     }
 
 
@@ -964,6 +980,6 @@ def process(
             good_sample_mask(result, bursts), result.srate_hz, steps.MIDSEGMENT_DURATION_S
         ),
         sufficiency=sufficiency,
-        warnings=[w for w in (line_noise_warning(result),) if w is not None],
+        warnings=[w for w in (line_noise_warning(result), unit_warning(result)) if w is not None],
         call_facts=call_facts or {},
     )

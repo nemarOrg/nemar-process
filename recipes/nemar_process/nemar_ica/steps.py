@@ -187,6 +187,9 @@ LINE_NOISE_BEYOND_FLOOR = "line_noise_beyond_floor"
 # labeled with the warning `source_notched` (the owner's ruling of 2026-12-05). The floor's `cleaned`,
 # `no_line` and `frequency_not_measurable` warn of nothing.
 SOURCE_NOTCHED = "source_notched"
+# More than half of the EEG and untyped rows of a store state no unit beside rows that state a voltage,
+# and were left out (the floor's rule ``most-eeg-rows-without-unit``): the recording may have lost EEG.
+MOST_ROWS_WITHOUT_UNIT = "most_eeg_rows_without_unit"
 DEFAULT_MAX_ITER = 4000
 # The components' scale: on both engines and on a fit moved to the CPU alike, each component is scaled
 # so that its mixing column (of `icawinv`) has a root mean square of 1, by eegprep's own function, which

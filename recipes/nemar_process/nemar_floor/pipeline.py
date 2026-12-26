@@ -53,6 +53,7 @@ from nemar_process.common.errors import (
     guarded,
 )
 from nemar_process.common.io import Loaded
+from nemar_process.common.zarr_input import ESTIMATED, NO_UNIT_BESIDE_STATED
 from nemar_process.nemar_floor import linenoise, steps
 from nemar_process.nemar_floor import mains as mains_rule
 from nemar_process.nemar_floor.mains import Mains
@@ -271,6 +272,11 @@ def open_recording(recipe: plans.Plan, loaded: Loaded) -> Opened:
                 },
             )
             recipe.add_rule("signal-channels-typed")
+            left_out = sum(row["reason"] == NO_UNIT_BESIDE_STATED for row in by_unit)
+            if 2 * left_out > len(indices) + len(by_unit):  # of the EEG and untyped rows
+                recipe.add_rule(steps.MOST_ROWS_WITHOUT_UNIT)
+        if loaded.serving and any(row.source == ESTIMATED for row in loaded.serving.units):
+            recipe.add_rule(steps.UNIT_ESTIMATED)
         signal_names = [all_names[i] for i in indices]
     del eeg
     return Opened(work, n_input, srate, duration, all_names, all_types, indices, signal_names)
