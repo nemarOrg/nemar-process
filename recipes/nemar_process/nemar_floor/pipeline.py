@@ -53,6 +53,7 @@ from nemar_process.common.errors import (
     guarded,
 )
 from nemar_process.common.io import Loaded
+from nemar_process.common.zarr_input import STATED
 from nemar_process.nemar_floor import linenoise, steps
 from nemar_process.nemar_floor import mains as mains_rule
 from nemar_process.nemar_floor.mains import Mains
@@ -165,15 +166,16 @@ class Opened:
 
 # eegprep's unit: its loaders hand the floor microvolts; the serving copy states its own.
 LOADER_UNIT = "uV"
-UNIT_NOT_STATED = "not stated"
 
 
 def unit_of(loaded: Loaded) -> str:
-    """The unit of the samples as the input states it: the unit the store of a recording of the serving
-    copy states (``not stated`` when it states none), else the loaders' microvolts."""
-    if loaded.serving is None:
+    """The unit of the samples: the voltage unit every row of the store states, for a recording of the
+    serving copy, else the microvolts every loader hands the floor. A store whose rows state different
+    units, or none, has no unit of its own to name, and its samples were converted row by row."""
+    serving = loaded.serving
+    if serving is None or serving.unit is None or any(u.source != STATED for u in serving.units):
         return LOADER_UNIT
-    return loaded.serving.unit or UNIT_NOT_STATED
+    return serving.unit
 
 
 # Samples compared at a time when the all-channel flat stretches are looked for, so the comparison
@@ -259,8 +261,12 @@ def open_recording(recipe: plans.Plan, loaded: Loaded) -> Opened:
                 "powerLineHzDeclared": loaded.power_line_hz_declared,
             },
         )
+    by_unit = [
+        {"name": all_names[row], "reason": reason}
+        for row, reason in sorted(loaded.excluded.items())
+    ]
     with guarded("signal_channels"):
-        indices = io.signal_channel_indices(eeg)
+        indices = [i for i in io.signal_channel_indices(eeg) if i not in loaded.excluded]
         if not indices:
             raise RecordingSkipped(NO_SIGNAL_CHANNELS)
         if len(indices) == n_input:
@@ -277,6 +283,8 @@ def open_recording(recipe: plans.Plan, loaded: Loaded) -> Opened:
                     "nInputChannels": n_input,
                     "nSignalChannels": len(indices),
                     "excludedChannels": [n for i, n in enumerate(all_names) if i not in indices],
+                    # only when there is one, so a recording without any is recorded as before
+                    **({"excludedByUnit": by_unit} if by_unit else {}),
                 },
             )
             recipe.add_rule("signal-channels-typed")

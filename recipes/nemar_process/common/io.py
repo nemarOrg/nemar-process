@@ -115,6 +115,8 @@ class Loaded:
     ``serving`` names the store a recording of the Zarr serving copy was read from
     (``zarr_input.ServingStore``); it is None for a dataset directory. ``signal`` is what a signal
     written from that store copies of it (``zarr_input.SignalSource``), when the load was asked for it.
+    ``excluded`` maps the row of each channel that its type calls signal and its unit does not to the
+    reason (``zarr_input.unit_exclusions``); a dataset directory's recording has none.
     """
 
     eeg: dict[str, Any]
@@ -128,6 +130,7 @@ class Loaded:
     inputs: list[dict[str, Any]]
     serving: ServingStore | None = None
     signal: SignalSource | None = None
+    excluded: dict[int, str] = field(default_factory=dict)
 
     def take(self) -> dict[str, Any]:
         """Hand the dataset to the caller and keep nothing: a long recording is gigabytes per copy.
