@@ -353,7 +353,7 @@ def other_dataset_version(found: dict) -> None:
     ("change", "word"),
     [
         (other_floor_version, "floor_version_refused"),
-        (lambda f: unknown_floor_version(f, "1.0.0-b8"), "floor_version_refused"),
+        (lambda f: unknown_floor_version(f, "1.0.0-b9"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b4"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b3"), "floor_version_refused"),
         (lambda f: unknown_floor_version(f, "1.0.0-b5 "), "floor_version_refused"),
@@ -364,7 +364,7 @@ def other_dataset_version(found: dict) -> None:
     ],
     ids=[
         "version",
-        "b8",
+        "b9",
         "b4, the last floor before b5",
         "b3",
         "b5 and a space",
