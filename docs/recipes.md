@@ -1572,7 +1572,7 @@ On the public dataset of 240 recordings behind `steps.ASR_GAIN_LIMIT`, every cha
 ## Known limits
 
 - An estimated unit trusts the store's channel types: every EEG or untyped row without a unit joins the one estimate, a respiration or a marker typed EEG among them.
-  Beside EEG that states a voltage those rows are left out again ("Units" above), but an estimate that is refused for them refuses the recording (`units_unusable`), its stated EEG included (sccn/eegprep#1841).
+  Beside EEG that states a voltage those rows are left out again ("Units" above), but an estimate that is refused for them refuses the recording (`units_unusable`), its stated EEG included (sccn/eegprep#1972).
 - A unit the store states is believed: in nm000265, M1 and M2 state `uV` and hold values of the size of volts, and no rule corrects them.
 - Every read of the Zarr input (nemar-floor's and nemar-ica's) types each row of `chanlocs` with the `channel_type` the store states for that row, in the store's own text (`zarr_input.apply_types`): a row that states no type stays untyped, and no row's type comes from another row, so an electrocardiogram the store types is never a signal channel, judged by the floor or decomposed.
   This changes the floor's decisions on a store with typed non-EEG rows: on the EEG fixture's own serving copy the electrocardiogram is no longer a signal channel, T5 is no longer flagged, and the good channels and samples rise from 86.4% and 46.3% to 90.5% and 49.4%, now the dataset directory's own channel set.
