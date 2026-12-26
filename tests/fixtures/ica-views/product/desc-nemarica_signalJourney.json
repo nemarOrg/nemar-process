@@ -80,7 +80,7 @@
         "tag": null
       },
       "plan_hashes": {
-        "sha256:6b6fa46e651ea323b69abd53e8b4b27bf56b36f4458e7bff61f5654b973bd41e": 1
+        "sha256:c1463829f65a542e66a8dd85a68f4fd91c27fad0bd206e6ac2867bcaf2ed7f16": 1
       },
       "plan_hashes_truncated": 0,
       "process": {
@@ -105,7 +105,7 @@
           21,
           282.0,
           200.0,
-          "sha256:6b6fa46e651ea323b69abd53e8b4b27bf56b36f4458e7bff61f5654b973bd41e",
+          "sha256:c1463829f65a542e66a8dd85a68f4fd91c27fad0bd206e6ac2867bcaf2ed7f16",
           "pamica-torch",
           20,
           56400,
@@ -124,7 +124,7 @@
           55.0,
           0.023719,
           null,
-          "905a446a2df2f893e9f818c8e2ef8268d054bffb6fae6e6c34533c6a0bfa3dca"
+          "46105079c818432368c6949c7534aee476797415f970e807893360af835ff5d8"
         ]
       ],
       "recordings_table": {
@@ -163,20 +163,20 @@
         "location": "desc-nemarica_recordings.tsv",
         "rows_in_record": 1,
         "rows_truncated": 0,
-        "sha256": "8e9f18ec8cd88c8f2ff1ce9f04d5da8adcb6c74c930a87f19fde18bacb5eb0c4",
+        "sha256": "0edeaf2d43eebfb05844513f4df03de85b2ac9a6cd8d4a6364b33326ea973c4d",
         "size": 719
       },
       "report": {
         "discovered_count": 1,
         "engine_version": "nemar-ica@1.0.0-b8/eegprep==0.6.0+67ee52f33b7566f96b15b3549a1a0949cf9f1e51/sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
         "failed_count": 0,
-        "finished_utc": "2026-12-26T20:28:38Z",
+        "finished_utc": "2026-12-26T21:33:14Z",
         "pending_count": 0,
         "process": "nemar-ica",
         "records": [],
         "records_truncated": 0,
         "source_commit": "5555555555555555555555555555555555555555",
-        "started_utc": "2026-12-26T20:28:34Z",
+        "started_utc": "2026-12-26T21:33:11Z",
         "succeeded_count": 1
       },
       "run_id": "ica-views-e2e",
@@ -187,7 +187,7 @@
   },
   "pipelineInfo": {
     "description": "NEMAR decomposition, dataset level.",
-    "executionDate": "2026-12-26T20:28:38Z",
+    "executionDate": "2026-12-26T21:33:14Z",
     "name": "nemar-ica",
     "pipelineType": "ica",
     "version": "1.0.0-b8"
@@ -613,6 +613,7 @@
         "max_dropout_fraction": 0.1,
         "min_clean_fraction": 0.25,
         "rules": {
+          "min_outside_flat_s": 10.0,
           "short_recording_s": 60.0
         },
         "shape_range": [
