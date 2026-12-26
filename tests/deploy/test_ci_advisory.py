@@ -23,32 +23,48 @@ import yaml
 WORKFLOW = yaml.safe_load(
     (ts.ROOT / ".github" / "workflows" / "nemar-cli-drift.yml").read_text(encoding="utf-8")
 )
-# each job, its pin, and the files it watches (a file for each part of its pattern)
+CONTRACT = ts.ROOT / "tests" / "contract"
+
+
+def sources(value: object) -> list[str]:
+    """Every file of nemar-cli that a pin says is copied here: its ``source`` entries, at any depth."""
+    if isinstance(value, dict):
+        own = [value["source"]] if "source" in value else []
+        return own + [path for item in value.values() for path in sources(item)]
+    if isinstance(value, list):
+        return [path for item in value for path in sources(item)]
+    return []
+
+
+def pin(name: str) -> dict:
+    return json.loads((CONTRACT / name).read_text(encoding="utf-8"))
+
+
+# Each job, its pin, and the files it watches: every copy the pin names, so that a pattern that misses
+# one fails here, and the modules that a job watches and that nothing is copied from.
 JOBS = {
     "nemar-cli-observation-latest": (
         "nemar-cli-observation-pin.json",
-        [
-            "shared/contract/compute-observation.schema.json",
-            "test/fixtures/compute-observation/quick.v1.json",
-        ],
+        sources(pin("nemar-cli-observation-pin.json")),
     ),
     "nemar-cli-tapis-latest": (
         "nemar-cli-tapis-pin.json",
+        # this pin copies nothing: it names the files the agreement test reads
         [
-            "backend/src/services/tapis/client.ts",
-            "backend/src/services/tapis/schemas.ts",
-            "shared/contract/compute.ts",
+            *pin("nemar-cli-tapis-pin.json")["files"].values(),
+            "backend/src/services/tapis/errors.ts",
         ],
     ),
     "nemar-cli-progress-latest": (
         "nemar-cli-progress-pin.json",
         [
-            "shared/contract/compute-progress.schema.json",
-            "shared/contract/compute-progress-vectors.json",
+            *sources(pin("nemar-cli-progress-pin.json")),
+            *sources(pin("nemar-cli-runner-pin.json")),  # pinned at the same commit
             "shared/contract/compute-progress.ts",
-            "shared/contract/compute-runner.schema.json",
             "shared/compute-checkpoints.ts",
             "shared/compute-recipes.ts",
+            "shared/compute-naming.ts",
+            "shared/contract/plugin-manifest.ts",
         ],
     ),
 }
@@ -60,13 +76,22 @@ EACH_FILE = pytest.mark.parametrize(
 UNWATCHED = ("README.md", "shared/contract/compute.tsx", "shared/contract/compute-progress.tsx")
 
 
+def test_the_watched_files_are_read_from_the_pins():
+    counts = {name: len(set(paths)) for name, (_, paths) in JOBS.items()}
+    assert counts == {
+        "nemar-cli-observation-latest": 3,
+        "nemar-cli-tapis-latest": 4,
+        "nemar-cli-progress-latest": 26,
+    }
+
+
 def script(name: str) -> str:
     (step,) = [s for s in WORKFLOW["jobs"][name]["steps"] if "run" in s]
     return step["run"]
 
 
 def pinned_ref(name: str) -> str:
-    return json.loads((ts.ROOT / "tests" / "contract" / JOBS[name][0]).read_text())["ref"]
+    return pin(JOBS[name][0])["ref"]
 
 
 def tree_of(name: str) -> dict[str, str]:

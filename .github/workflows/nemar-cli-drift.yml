@@ -126,7 +126,7 @@ jobs:
     # progress contract (the schema, the counting vectors and rules, the recipe checkpoint maps, the
     # runner schema that carries it) or a file pinned beside it (the plugin manifest schema and vectors,
     # the neuroschema bundle, views registry and the three view vectors the views writer's tests replay,
-    # the naming port and its vectors, the standalone contracts) since the commit the pin
+    # the naming port and its vectors, the standalone contracts, the .bzx packing vectors and fixtures) since the commit the pin
     # `tests/contract/nemar-cli-progress-pin.json` names, so the copies here are moved deliberately.
     # The pipeline progress epic (nemar-cli #2324) merged into `dev`, so the job compares with `dev`.
     runs-on: ubuntu-24.04
@@ -140,7 +140,7 @@ jobs:
           set -euo pipefail
           ref=$(python3 -c 'import json; print(json.load(open("tests/contract/nemar-cli-progress-pin.json"))["ref"])')
           # On its own: a comparison that failed must not read as "nothing changed".
-          if ! changed=$(python3 -c "$CHANGED_ON_DEV" "$ref" '^(shared/contract/compute-progress(\.schema\.json|-vectors\.json|\.ts)$|shared/contract/compute-runner\.schema\.json$|shared/compute-checkpoints\.ts$|shared/compute-recipes\.ts$|shared/compute-naming\.ts$|shared/contract/compute-naming-vectors\.json$|shared/contract/plugin-manifest(\.schema\.json|-vectors\.json|\.ts)$|shared/contract/neuroschema/dataset\.bundle\.json$|shared/contract/neuroschema/views/registry\.json$|shared/contract/neuroschema/views/vectors/(record-checks|preset-checks|view-digest|ic-activity)\.v1\.json$|shared/contract/compute-(local-launch|recipe-progress|results-report)\.schema\.json$)'); then
+          if ! changed=$(python3 -c "$CHANGED_ON_DEV" "$ref" '^(shared/contract/compute-progress(\.schema\.json|-vectors\.json|\.ts)$|shared/contract/compute-runner\.schema\.json$|shared/compute-checkpoints\.ts$|shared/compute-recipes\.ts$|shared/compute-naming\.ts$|shared/contract/compute-naming-vectors\.json$|shared/contract/plugin-manifest(\.schema\.json|-vectors\.json|\.ts)$|shared/contract/neuroschema/dataset\.bundle\.json$|shared/contract/neuroschema/views/registry\.json$|shared/contract/neuroschema/views/vectors/(record-checks|preset-checks|view-digest|ic-activity)\.v1\.json$|shared/contract/compute-(local-launch|recipe-progress|results-report)\.schema\.json$|shared/contract/bzx-pack-vectors\.json$|shared/contract/bzx-pack-fixtures/)'); then
             echo "::warning title=nemar-cli's progress contract could not be compared with the pin::The comparison of ${ref:0:12} with dev failed, so nothing is known about changes; check by hand."
             exit 0
           fi

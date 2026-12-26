@@ -136,7 +136,7 @@ The pins name `e7d4c3cf`, the squash commit with which nemarOrg/nemar-cli#3206 l
 - `test_each_copy_matches_nemar_cli_at_the_pinned_ref` and the constant tests compare with nemar-cli's own files at the pinned commit through `git show`, using a checkout named by `NEMAR_CLI_PROGRESS_DIR`, else `NEMAR_CLI_DIR`, else a `nemar-cli` directory beside this checkout; the runner schema's comparison (`tests/contract/test_runner_drift.py`) uses `NEMAR_CLI_RUNNER_DIR`, else `NEMAR_CLI_DIR`, the same way.
   Without one they skip with a message that says the check did not run; `NEMAR_REQUIRE_PROGRESS_DRIFT=1` (`NEMAR_REQUIRE_RUNNER_DRIFT=1` for the runner schema) or `NEMAR_REQUIRE_DRIFT=1` turns that skip into a failure, so `NEMAR_CLI_DIR=<checkout> NEMAR_REQUIRE_DRIFT=1 uv run pytest tests/contract` skips nothing.
   In CI the `launcher` job checks out exactly the pinned commit (sparse, `shared/` and the job-token callbacks) and names it in both directory variables, with both requirements set.
-- An advisory CI job, `nemar-cli-progress-latest` (in `nemar-cli-drift.yml`), warns without failing when nemar-cli's `dev` branch has changed the schema, the vectors, the counting rules, the recipe checkpoint maps or the runner schema since the pinned commit (or when the comparison cannot be made).
+- An advisory CI job, `nemar-cli-progress-latest` (in `nemar-cli-drift.yml`), warns without failing when nemar-cli's `dev` branch has changed the schema, the vectors, the counting rules, the recipe checkpoint maps, the runner schema or any other file the progress pin copies (the `.bzx` packing vectors and fixtures among them) since the pinned commit (or when the comparison cannot be made).
 
 ### Bumping the progress pin
 
