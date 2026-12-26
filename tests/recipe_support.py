@@ -443,7 +443,12 @@ def floor_literals() -> dict:
             {
                 "max_flatline_duration": 5.0,
                 "max_allowed_jitter": 20.0,
-                "rules": {"flat_all_min_s": 1.0},
+                "rules": {
+                    "flat_all_min_s": 1.0,
+                    "dead_channel_share": 0.5,
+                    "flat_shared_share": 0.5,
+                    "flat_shared_min_channels": 2,
+                },
             },
         ),
         "drift": (
@@ -578,7 +583,11 @@ def floor_literals() -> dict:
         ),
         "qc": (
             "nemar_process.qc.floor_metrics",
-            {"spectrum_hz": [1, 70], "robust_amplitude": "1.4826*MAD"},
+            {
+                "spectrum_hz": [1, 70],
+                "robust_amplitude": "1.4826*MAD",
+                "rules": {"min_judged_share": 0.5},
+            },
         ),
     }
 

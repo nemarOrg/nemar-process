@@ -23,8 +23,9 @@ flagging would not leave the guard green.
 Two pieces of method logic are held in the floor all the same, by the owner's decision, each until
 eegprep offers it as an option (`METHOD_LOGIC`, and the tests under it): which chunks of a
 Zapline-plus stage keep their removal (`linenoise.one_round`: those with a detected peak), and which
-samples `clean_flatlines` judges the channels on (`pipeline.flat_stretches`: those outside a stretch
-that is flat in every channel). Neither is a transform the scan looks for, so they are named here,
+samples `clean_flatlines` judges the channels on (`pipeline.flat_stretches` and `pipeline.shared_flat`:
+those outside a stretch that is flat in every channel, or in most of the channels that are not dead,
+and which channels are dead). Neither is a transform the scan looks for, so they are named here,
 where the rule is kept, and a test fails when one moves or goes without this list being changed.
 
 One measurement imports SciPy's signal module: `common/qc.py` takes its Welch estimate for the
@@ -52,6 +53,7 @@ SIGNAL_ALLOWED = frozenset({"common/qc.py"})
 METHOD_LOGIC = (
     ("nemar_floor/linenoise.py", "one_round", "the recipe's own selection of chunks"),
     ("nemar_floor/pipeline.py", "flat_stretches", "method logic held in the recipe"),
+    ("nemar_floor/pipeline.py", "shared_flat", "method logic held in the recipe"),
 )
 # The plotting libraries: imported by no file of the recipes package.
 PLOTTING_MODULES = frozenset(
@@ -260,10 +262,10 @@ def test_scipy_signal_is_imported_for_one_measurement_and_nowhere_else():
 
 
 def test_the_method_logic_the_floor_holds_is_the_two_named_exceptions():
-    """The chunk selection and the flat-line selection are where this file says they are, each
-    saying in its own docstring that it is an exception: retiring one (when eegprep offers it) or
-    adding a third changes this list."""
-    assert len(METHOD_LOGIC) == 2
+    """The chunk selection and the flat-line selection (two functions) are where this file says they
+    are, each saying in its own docstring that it is an exception: retiring one (when eegprep offers
+    it) or adding a third changes this list."""
+    assert len(METHOD_LOGIC) == 3
     for relative, name, words in METHOD_LOGIC:
         tree = ast.parse((PACKAGE / relative).read_text(encoding="utf-8"))
         (function,) = [

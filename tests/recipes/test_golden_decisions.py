@@ -33,8 +33,9 @@ from recipe_support import PINNED_RECIPE_VERSION, ROOT
 # The plan hash of the fixture's plan with its version set to 1.0.0, written out: the plan at a
 # pre-release differs from it by the version alone. It moved when Zapline-plus replaced the two
 # band-stops in 1.0.0-b3 (nemarOrg/nemar-process#142: a new step and two fewer skips are a decision),
-# and in 1.0.0-b5, whose line-noise step, flat-line rule and window step's call are other parameters.
-HASH_AT_1_0_0 = "sha256:eefbcdf6293109db8a7029ff597928f9b6fa259d7a80cf76e19be25a71511180"
+# in 1.0.0-b5, whose line-noise step, flat-line rule and window step's call are other parameters, and in
+# 1.0.0-b8, whose rules on a flat stretch most channels share and on the channels judged are recorded.
+HASH_AT_1_0_0 = "sha256:bc602398301b2d99de20312751058c74ec2b0736079f5fd1a2c8c9c3870ee1bb"
 
 MESSAGE = (
     "{} differs from the pinned decision. If a recipe or the common layer changed on purpose, that "

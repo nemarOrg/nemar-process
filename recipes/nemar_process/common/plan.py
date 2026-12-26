@@ -69,7 +69,12 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
     "eegprep.clean_flatlines": {
         "max_flatline_duration": "float",
         "max_allowed_jitter": "float",
-        "rules": {"flat_all_min_s": "float"},
+        "rules": {
+            "flat_all_min_s": "float",
+            "dead_channel_share": "float",
+            "flat_shared_share": "float",
+            "flat_shared_min_channels": "int",
+        },
     },
     "eegprep.clean_drifts": {"transition": "floats", "attenuation": "float", "method": "str"},
     "eegprep.functions.sigprocfunc.spectopo.compute_spectra": {
@@ -160,7 +165,11 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "shape_range": "floats",
         "rules": {"short_recording_s": "float"},
     },
-    "nemar_process.qc.floor_metrics": {"spectrum_hz": "ints", "robust_amplitude": "str"},
+    "nemar_process.qc.floor_metrics": {
+        "spectrum_hz": "ints",
+        "robust_amplitude": "str",
+        "rules": {"min_judged_share": "float"},
+    },
     # nemar-ica's four steps after the floor's (docs/recipes.md). `pop_runica` takes the keywords of
     # the engine that was asked for: pamica's (`n_models`, `n_mix`, `block_size`, `seed`, `device`)
     # or the binary's (`num_models`, `num_mix_comps`, `amica_binary`). The thread count the call

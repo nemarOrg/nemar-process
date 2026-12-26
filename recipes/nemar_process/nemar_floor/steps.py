@@ -110,6 +110,23 @@ FLATLINE_LOGGER = clean_flatlines.__module__
 FLAT_ALL_MIN_S = 1.0
 FLAT_ALL_LABEL = "flat_segment"
 FLAT_ALL_REASON = "flat_all_channels"
+# From 1.0.0-b8, a stretch most channels share is one too (nemarOrg/nemar-process#221). A channel whose
+# constant runs of at least ``FLAT_ALL_MIN_S`` cover more than ``DEAD_CHANNEL_SHARE`` of the samples outside the
+# all-channel stretches is dead: it is rejected as flat and counts in no shared stretch. Among the
+# others, a run of at least ``FLAT_ALL_MIN_S`` in which at least ``FLAT_SHARED_SHARE`` of them, and at
+# least ``FLAT_SHARED_MIN_CHANNELS`` channels, are constant at once is flagged ``FLAT_SHARED_REASON``.
+DEAD_CHANNEL_SHARE = 0.5
+FLAT_SHARED_SHARE = 0.5
+FLAT_SHARED_MIN_CHANNELS = 2
+FLAT_SHARED_REASON = "flat_most_channels"
+# The floors whose flatline step knew the all-channel stretches only, and which had no rule on the
+# channels judged. A stored one is replayed by the rules it was decided by (``shares_flat``).
+FLAT_ALL_ONLY_VERSIONS = frozenset({"1.0.0-b5", "1.0.0-b6", "1.0.0-b7"})
+# Fewer than this share of the signal channels were judged by the bad-channel step (none, when it was
+# skipped): a channel rejected as flat, or that no criterion could judge, was not. The recording ends
+# as it would, and the rule says that little of it was assessed.
+MIN_JUDGED_SHARE = 0.5
+FEW_CHANNELS_JUDGED = "few-channels-judged"
 
 DRIFT_FUNCTION = "eegprep.clean_drifts"
 DRIFT_CALL: dict[str, Any] = {"transition": (0.25, 0.75), "attenuation": 80.0, "method": "fft"}
@@ -272,8 +289,15 @@ MEASURE_FUNCTION = qc.SPECTRA_FUNCTION
 SELECT_FUNCTION = "eegprep.pop_select"
 
 
-def qc_parameters() -> dict[str, Any]:
-    """The qc step's parameters, read from the constants the measurement applies.
+def shares_flat(recipe_id: str, recipe_version: str) -> bool:
+    """Whether a recipe's floor applies the rules on a stretch most channels share, on dead channels
+    and on the channels judged: every one but a ``nemar-floor`` of ``FLAT_ALL_ONLY_VERSIONS``."""
+    return not (recipe_id == RECIPE_ID and recipe_version in FLAT_ALL_ONLY_VERSIONS)
+
+
+def qc_parameters(judged: bool = True) -> dict[str, Any]:
+    """The qc step's parameters, read from the constants the measurement applies, with the rule on the
+    channels judged unless the floor had none (``shares_flat``).
 
     The plan hash is taken over what is recorded, so what is recorded is what ``qc.py`` uses and
     not a second copy of it: a change to the spectrum range or the scale changes the plan.
@@ -281,12 +305,21 @@ def qc_parameters() -> dict[str, Any]:
     return {
         "spectrum_hz": list(qc.SPECTRUM_RANGE_HZ),
         "robust_amplitude": "{}*MAD".format(qc.MAD_SCALE),
+        **({"rules": {"min_judged_share": MIN_JUDGED_SHARE}} if judged else {}),
     }
 
 
-def flatline_parameters() -> dict[str, Any]:
-    """The flatline step's parameters: the call, and the rule on a stretch every channel shares."""
-    return {**FLATLINE_CALL, "rules": {"flat_all_min_s": FLAT_ALL_MIN_S}}
+def flatline_parameters(shared: bool = True) -> dict[str, Any]:
+    """The flatline step's parameters: the call, the rule on a stretch every channel shares and,
+    unless the floor had none (``shares_flat``), those on dead channels and on a stretch most share."""
+    rules: dict[str, Any] = {"flat_all_min_s": FLAT_ALL_MIN_S}
+    if shared:
+        rules.update(
+            dead_channel_share=DEAD_CHANNEL_SHARE,
+            flat_shared_share=FLAT_SHARED_SHARE,
+            flat_shared_min_channels=FLAT_SHARED_MIN_CHANNELS,
+        )
+    return {**FLATLINE_CALL, "rules": rules}
 
 
 def removal_call() -> dict[str, Any]:

@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Any, Literal
+from dataclasses import dataclass, field
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 from eegprep import (
@@ -94,6 +94,18 @@ class FloorResult:
     # the all-channel flat stretches the flatline step flagged, as [start, stop) sample indices of the
     # samples read (``flat_stretches``); they are bad segments beside the window step's
     flat_stretches: list[tuple[int, int]]
+    # the stretches most channels share, beside those (``shared_flat``)
+    shared_stretches: list[SharedStretch] = field(default_factory=list)
+
+    @property
+    def flat_spans(self) -> list[tuple[int, int]]:
+        """Every flat stretch the flatline step flagged as a bad segment (``FlatStretches.spans``)."""
+        return FlatStretches(self.flat_stretches, self.shared_stretches).spans
+
+    @property
+    def judged_share(self) -> float:
+        """The share of the signal channels the bad-channel step judged (``judged_share``)."""
+        return judged_share(self.kept_after_flatline, self.not_assessed)
 
     @property
     def line(self) -> dict[str, Any]:
@@ -134,6 +146,12 @@ def judged_by(
     if srate > steps.NOISE_CRITERION_SRATE_HZ:
         return unlocated, nobody
     return nobody, unlocated
+
+
+def judged_share(kept_after_flatline: np.ndarray, not_assessed: np.ndarray) -> float:
+    """The share (0 to 1) of the signal channels the bad-channel step judged, whatever it decided: all
+    but those rejected as flat and those it did not judge, which is every one when it was skipped."""
+    return float((kept_after_flatline & ~not_assessed).mean())
 
 
 def names_where(names: list[str], mask: np.ndarray) -> list[str]:
@@ -191,6 +209,55 @@ def flat_stretches(data: np.ndarray, srate: float) -> list[tuple[int, int]]:
     return [
         (first, first + length + 1) for first, length in qc.runs(~shared) if length + 1 >= least
     ]
+
+
+# A stretch most channels share: its [start, stop) sample indices and the most channels constant at once
+# in it.
+SharedStretch = tuple[int, int, int]
+
+
+def shared_flat(
+    data: np.ndarray, srate: float, stretches: list[tuple[int, int]]
+) -> tuple[np.ndarray, list[SharedStretch]]:
+    """The dead channels, and the stretches most of the other channels share.
+
+    ``stretches`` are the all-channel ones (``flat_stretches``). A channel is dead when its constant
+    runs of at least ``steps.FLAT_ALL_MIN_S`` cover more than ``steps.DEAD_CHANNEL_SHARE`` of the samples
+    outside them. Among the others, a run of at least ``steps.FLAT_ALL_MIN_S`` in which at least
+    ``steps.FLAT_SHARED_SHARE`` of them (and ``steps.FLAT_SHARED_MIN_CHANNELS``) are constant at once is
+    a shared stretch, except one that is an all-channel stretch, which keeps its own reason. Constant is
+    as in ``flat_stretches``. This is method logic held in the recipe too, for the same reason and
+    until the same option (``tests/recipes/test_upstream_first.py`` names it).
+    """
+    jitter = steps.FLATLINE_CALL["max_allowed_jitter"] * np.finfo(np.float64).eps
+    least = steps.FLAT_ALL_MIN_S * srate
+    channels, samples = int(data.shape[0]), int(data.shape[1])
+    dead = np.zeros(channels, dtype=bool)
+    if channels == 0 or samples < 2:
+        return dead, []
+    keep = outside(stretches, samples)
+    counted = int(keep.sum())
+    # one channel at a time, so nothing the size of the recording is held
+    constant_at = np.zeros(samples - 1, dtype=np.int32)
+    for channel in range(channels):
+        constant = np.abs(np.diff(data[channel])) < jitter
+        covered = sum(
+            int(keep[first : first + length + 1].sum())
+            for first, length in qc.runs(~constant)
+            if length + 1 >= least
+        )
+        if covered > steps.DEAD_CHANNEL_SHARE * counted:
+            dead[channel] = True
+        else:
+            constant_at += constant
+    needed = max(steps.FLAT_SHARED_SHARE * int((~dead).sum()), steps.FLAT_SHARED_MIN_CHANNELS)
+    shared = [
+        (first, first + length + 1, int(constant_at[first : first + length].max()))
+        for first, length in qc.runs(constant_at < needed)
+        if length + 1 >= least
+    ]
+    known = set(stretches)
+    return dead, [row for row in shared if row[:2] not in known]
 
 
 def outside(stretches: list[tuple[int, int]], samples: int) -> np.ndarray:
@@ -282,24 +349,44 @@ def open_recording(recipe: plans.Plan, loaded: Loaded) -> Opened:
     return Opened(work, n_input, srate, duration, all_names, all_types, indices, signal_names)
 
 
-def flatline(
-    recipe: plans.Plan, work: dict[str, Any], signal_names: list[str]
-) -> tuple[dict[str, Any], np.ndarray, list[tuple[int, int]]]:
-    """Step 3, on the unfiltered copy: the copy without its flat channels, the keep vector and the
-    all-channel flat stretches.
+class FlatStretches(NamedTuple):
+    """The flat stretches the flatline step flagged as bad segments: those every channel shares, and
+    those most channels share."""
 
-    A stretch that is flat in every channel at once (``flat_stretches``) is a property of the
-    recording, not of a channel: ``clean_flatlines`` judges the channels on a copy from which the
-    samples of those stretches are left out, and the channels it removes there are removed from the
-    full copy. The samples themselves stay (the floor cuts nothing); the stretches are flagged as bad
-    segments. A recording in which every channel is still flat outside them, or with no sample outside
-    them, fails ``all_channels_flat``, its detail the whole seconds that lie outside the stretches.
+    every: list[tuple[int, int]]
+    most: list[SharedStretch]
+
+    @property
+    def spans(self) -> list[tuple[int, int]]:
+        """All of them, as [start, stop) sample indices; two may overlap."""
+        return [*self.every, *((start, stop) for start, stop, _ in self.most)]
+
+
+def flatline(
+    recipe: plans.Plan, work: dict[str, Any], signal_names: list[str], shares: bool = True
+) -> tuple[dict[str, Any], np.ndarray, FlatStretches]:
+    """Step 3, on the unfiltered copy: the copy without its flat channels, the keep vector and the
+    flat stretches channels share.
+
+    A stretch that is flat in every channel at once (``flat_stretches``), or in most of the channels
+    that are not dead (``shared_flat``), is a property of the recording, not of a channel:
+    ``clean_flatlines`` judges the channels on a copy from which the samples of those stretches are left
+    out, and the channels it removes there, with the dead ones, are removed from the full copy. The
+    samples themselves stay (the floor cuts nothing); the stretches are flagged as bad segments. A
+    recording in which every channel is still flat outside them, or with no sample outside them, fails
+    ``all_channels_flat``, its detail the whole seconds that lie outside the stretches. ``shares`` is
+    False for a floor that knew the all-channel stretches only (``steps.shares_flat``).
     """
     with guarded("flatline"):
         samples = int(work["data"].shape[1])
         srate = float(work["srate"])
         stretches = flat_stretches(work["data"], srate)
-        keep = outside(stretches, samples)
+        dead = np.zeros(len(signal_names), dtype=bool)
+        most: list[SharedStretch] = []
+        if shares:
+            dead, most = shared_flat(work["data"], srate, stretches)
+        flat_ones = FlatStretches(stretches, most)
+        keep = outside(flat_ones.spans, samples)
         refused = RecordingError(
             ALL_CHANNELS_FLAT,
             "flatline",
@@ -307,7 +394,7 @@ def flatline(
         )
         if not keep.any():
             raise refused
-        if not stretches:
+        if not flat_ones.spans and not dead.any():
             with logged_warnings(steps.FLATLINE_LOGGER) as notices:
                 work = clean_flatlines(work, **steps.FLATLINE_CALL)
             suppressed = bool(notices)
@@ -322,19 +409,20 @@ def flatline(
             }
             _, found = clean_flatlines(judged_on, **steps.FLATLINE_CALL, return_diagnostics=True)
             del judged_on
-            suppressed = found["removal_suppressed"] is not None
+            removed = dead | found["detected_channels"]
+            suppressed = bool(removed.all())
             if not suppressed:
-                work = without_channels(work, found["removed_channels"])
+                work = without_channels(work, removed)
         kept = channel_mask(work, len(signal_names), "flatline")
         if suppressed and kept.all():
-            # every channel has a flat portion outside the stretches all channels share: eegprep
-            # refused to remove any, and a floor that went on would call them all good
+            # every channel has a flat portion outside the shared stretches: eegprep refused to
+            # remove any, and a floor that went on would call them all good
             raise refused
         flat = names_where(signal_names, ~kept)
         recipe.add_step(
             "flatline",
             steps.FLATLINE_FUNCTION,
-            steps.flatline_parameters(),
+            steps.flatline_parameters(shares),
             description=steps.DESCRIPTIONS["flatline"],
             quality={
                 "nRemoved": len(flat),
@@ -342,9 +430,21 @@ def flatline(
                 "nFlatAllChannels": len(stretches),
                 "flatAllChannelsS": rounded(sum(b - a for a, b in stretches) / srate, 6),
                 "flatAllChannels": [[a, b] for a, b in stretches],
+                # only when there is one, so a recording without any is recorded as before
+                **(
+                    {
+                        "nFlatMostChannels": len(most),
+                        "flatMostChannelsS": rounded(sum(b - a for a, b, _ in most) / srate, 6),
+                        "flatMostChannels": [[a, b, n] for a, b, n in most],
+                        "nChannelsNotDead": int((~dead).sum()),
+                    }
+                    if most
+                    else {}
+                ),
+                **({"deadChannels": names_where(signal_names, dead)} if dead.any() else {}),
             },
         )
-    return work, kept, stretches
+    return work, kept, flat_ones
 
 
 def drift(recipe: plans.Plan, work: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -787,12 +887,16 @@ def windows_step(recipe: plans.Plan, sample_mask: np.ndarray) -> None:
     )
 
 
-def qc_step(recipe: plans.Plan, metrics: dict[str, Any]) -> None:
-    """Step 9's record: the share of good channels and samples."""
+def qc_step(recipe: plans.Plan, metrics: dict[str, Any], share: float | None) -> None:
+    """Step 9's record: the share of good channels and samples, and the rule that names a recording in
+    which too few channels were judged (``share``, ``judged_share``; None for a floor without the rule,
+    ``steps.shares_flat``)."""
+    if share is not None and share < steps.MIN_JUDGED_SHARE:
+        recipe.add_rule(steps.FEW_CHANNELS_JUDGED)
     recipe.add_step(
         "qc",
         steps.QC_FUNCTION,
-        steps.qc_parameters(),
+        steps.qc_parameters(share is not None),
         description=steps.DESCRIPTIONS["qc"],
         quality={
             "percentGoodChannels": metrics["channels"]["percentGood"],
@@ -832,7 +936,7 @@ def good_samples(
     sample_mask: np.ndarray | None, stretches: list[tuple[int, int]]
 ) -> np.ndarray | None:
     """The samples outside every bad segment the floor found: the window step's mask without the
-    all-channel flat stretches; None when the window step was skipped (nothing judged the samples)."""
+    flat stretches channels share; None when the window step was skipped (nothing judged the samples)."""
     if sample_mask is None:
         return None
     return np.asarray(sample_mask, dtype=bool) & outside(stretches, int(sample_mask.size))
@@ -872,7 +976,8 @@ def process(
     A recipe that starts from the floor (nemar-ica) passes its own ``recipe_id`` and
     ``recipe_version``, which name the plan; the steps and their parameters are the floor's either
     way, so the floor's part of that plan hashes, under the floor's name and version
-    (``Plan.hash_as``), to the floor's own plan hash.
+    (``Plan.hash_as``), to the floor's own plan hash. Named as a floor older than the rules on shared
+    flat stretches, it runs without them (``steps.shares_flat``).
 
     Every step, the bookkeeping that records it included, runs inside ``guarded(step)``: whatever
     it raises is that step's failure, with the step named, and never an anonymous internal error.
@@ -881,7 +986,8 @@ def process(
     power_line_hz_declared = loaded.power_line_hz_declared
     opened = open_recording(recipe, loaded)
     srate, signal_names = opened.srate, opened.signal_names
-    work, kept_after_flatline, stretches = flatline(recipe, opened.take(), signal_names)
+    shares = steps.shares_flat(recipe_id, recipe_version)
+    work, kept_after_flatline, flat = flatline(recipe, opened.take(), signal_names, shares)
     work, drift_filter = drift(recipe, work)
 
     # 5 line noise: measure; 6 Zapline-plus at the dataset's mains, where a line stands there
@@ -941,7 +1047,7 @@ def process(
             noise_only=noise_only,
             not_assessed=not_assessed,
             bad_channels_assessed=branch is not None,
-            sample_mask=good_samples(sample_mask, stretches),
+            sample_mask=good_samples(sample_mask, flat.spans),
             robust=robust,
             robust_names=robust_names,
             line_before=line_before,
@@ -951,7 +1057,8 @@ def process(
             duration_s=opened.duration,
             srate_hz=srate,
         )
-        qc_step(recipe, metrics)
+        share = judged_share(kept_after_flatline, not_assessed) if shares else None
+        qc_step(recipe, metrics, share)
 
     return FloorResult(
         plan=recipe,
@@ -973,5 +1080,6 @@ def process(
         n_input=opened.n_input,
         line_before=line_before,
         line_after=line_after,
-        flat_stretches=stretches,
+        flat_stretches=flat.every,
+        shared_stretches=flat.most,
     )

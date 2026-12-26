@@ -51,12 +51,21 @@ COLUMNS = (
     # the size of the recording's signal file (``_desc-nemarfloor_eeg.bzx``), written on the Zarr input
     # only: null on the archive input, and when it was skipped (``skipped_steps``: ``signal:<reason>``)
     Column("signal_size", "int"),
+    # the share of the signal channels the bad-channel step judged: under 50 percent, the rule
+    # ``few-channels-judged`` (a succeeded recording with too few assessed channels)
+    Column("pct_judged_channels", "float", 4),
 )
 
 # The recipe metrics the dataset record and the dataset dataQuality document summarize.
 DISTRIBUTIONS = distributions_of(
     outputs.RECIPE_METRICS,
-    ("percentGoodChannels", "percentGoodSamples", "lineNoiseBeforeDb", "lineNoiseAfterDb"),
+    (
+        "percentGoodChannels",
+        "percentGoodSamples",
+        "lineNoiseBeforeDb",
+        "lineNoiseAfterDb",
+        "percentJudgedChannels",
+    ),
 )
 
 

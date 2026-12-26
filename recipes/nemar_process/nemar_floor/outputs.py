@@ -2,10 +2,10 @@
 
 Per recording, beside the recording (``naming.py``): ``_channels.tsv`` (the BIDS ``status`` and
 ``status_description`` columns, always written), ``_badsegments.tsv`` (the window step's bad windows,
-the stretches in which every channel is flat at once, which the flatline step flags, and the spans a
-recipe that embeds the floor flagged, such as the spans nemar-ica's ASR repaired; absent only when the
-window step was skipped and no stretch or span was flagged, because an empty file would claim "no bad
-segments"), ``_samplemask.tsv`` (the same rows as sample indices of the samples the
+the stretches in which every channel, or most of them, is flat at once, which the flatline step flags,
+and the spans a recipe that embeds the floor flagged, such as the spans nemar-ica's ASR repaired;
+absent only when the window step was skipped and no stretch or span was flagged, because an empty file
+would claim "no bad segments"), ``_samplemask.tsv`` (the same rows as sample indices of the samples the
 floor read, absent in the same case; ``segment_tables_written``), ``_filters.json``, ``_qc.json``
 and the signalJourney record, which holds the size and SHA-256 of the others. The record also names
 the grid of the samples that were read (``extensions.nemar.mask_grid``: how many, at what rate, and
@@ -37,6 +37,7 @@ from typing import Any
 import numpy as np
 
 from nemar_process.common import files, io, naming, qc, records, views
+from nemar_process.common.determinism import rounded
 from nemar_process.common.errors import INTERNAL_ERROR, TOO_LARGE, RecordingError
 from nemar_process.common.io import Loaded, Recording
 from nemar_process.common.recipe import RecipeInfo, RecipeMetric, RecordingProduct, RunContext
@@ -205,7 +206,7 @@ COUNT = (0, None)
 
 # The floor's recipe metrics (ADR 0137 C6): each recording's record holds them as neuroschema
 # ``qualityMetric`` objects with the recipe as producer (``extensions.nemar.metrics``), valued by
-# ``metric_values``; the four with a column and edges are summarized over the dataset. The line-noise
+# ``metric_values``; the five with a column and edges are summarized over the dataset. The line-noise
 # metrics are the excess, before and after the line-noise step, at the dataset's mains (the table's
 # ``line_hz``), the value the table holds, null in a dataset with no mains; the record's
 # ``summaryMetrics`` keeps the excess at each frequency.
@@ -263,6 +264,15 @@ RECIPE_METRICS = (
         "after the line-noise step. Null unless the step kept a round.",
         None,
     ),
+    RecipeMetric(
+        "percentJudgedChannels",
+        "%",
+        "Share of the EEG channels the bad-channel step judged; under 50 the recording was left with "
+        "too few.",
+        PERCENT,
+        "pct_judged_channels",
+        PERCENT_EDGES,
+    ),
 )
 
 
@@ -284,6 +294,7 @@ def metric_values(result: FloorResult) -> dict[str, Any]:
         "lineNoiseBeforeDb": line["excessDbBefore"],
         "lineNoiseAfterDb": line["excessDbAfter"],
         "lineNoiseResidualDb": residual_db(result),
+        "percentJudgedChannels": rounded(100.0 * result.judged_share, 4),
     }
 
 
@@ -298,18 +309,26 @@ def residual_db(result: FloorResult) -> float | None:
 
 def segment_tables_written(result: FloorResult, extra_segments: Sequence[Any] = ()) -> bool:
     """Whether ``_badsegments.tsv`` and ``_samplemask.tsv`` are written: when the window step ran (its
-    mask), the flatline step flagged a stretch every channel shares, or a recipe that embeds the floor
+    mask), the flatline step flagged a stretch channels share, or a recipe that embeds the floor
     flagged spans of its own; never empty."""
-    return result.sample_mask is not None or bool(result.flat_stretches) or bool(extra_segments)
+    return result.sample_mask is not None or bool(result.flat_spans) or bool(extra_segments)
 
 
 def flat_rows(result: FloorResult) -> list[list[Any]]:
-    """One row per all-channel flat stretch, as sample indices of what the floor read, stop
-    exclusive, with the flatline step's label and reason."""
+    """One row per flat stretch every channel shares, then one per stretch most channels share, as
+    sample indices of what the floor read, stop exclusive, with the flatline step's label and reason."""
     return [
         [start, stop, steps.FLAT_ALL_LABEL, steps.FLAT_ALL_REASON]
         for start, stop in result.flat_stretches
+    ] + [
+        [start, stop, steps.FLAT_ALL_LABEL, steps.FLAT_SHARED_REASON]
+        for start, stop, _channels in result.shared_stretches
     ]
+
+
+def mask_order(rows: list[list[Any]]) -> list[list[Any]]:
+    """The rows of ``_samplemask.tsv`` in the file's order: by start, stop, label and reason."""
+    return sorted(rows, key=lambda row: tuple(row[:4]))
 
 
 # The roles (``extensions.nemar.outputs``) of the files whose text the floor's record carries inline,
@@ -318,6 +337,12 @@ CHANNELS_ROLE = "channels.tsv"
 SAMPLEMASK_ROLE = "samplemask.tsv"
 FILTERS_ROLE = "filters.json"
 QC_ROLE = "qc.json"
+# The rows ``_samplemask.tsv`` holds, as the record's block of it says; the second when a stretch is flat
+# in most channels, so a record without one says what it always said (``inline_about``).
+SAMPLEMASK_ROWS = "one row per bad window and per stretch that is flat in every channel, "
+SAMPLEMASK_SHARED_ROWS = (
+    "one row per bad window and per stretch that is flat in every channel or in most channels, "
+)
 INLINE_ABOUT = {
     CHANNELS_ROLE: (
         "Channel decisions, the text of _channels.tsv",
@@ -328,9 +353,8 @@ INLINE_ABOUT = {
     SAMPLEMASK_ROLE: (
         "Bad segments as sample indices, the text of _samplemask.tsv",
         "The exact UTF-8 text of the file at location: tab-separated, one header line (start_sample, "
-        "stop_sample, label, nemar_reason), one row per bad window and per stretch that is flat in "
-        "every channel, [start_sample, stop_sample) in the samples the floor read "
-        "(extensions.nemar.mask_grid).",
+        "stop_sample, label, nemar_reason), {}[start_sample, stop_sample) in the samples the floor read "
+        "(extensions.nemar.mask_grid).".format(SAMPLEMASK_ROWS),
     ),
     FILTERS_ROLE: (
         "Filters applied, the text of _filters.json",
@@ -394,18 +418,17 @@ def segment_texts(
     """The texts of ``_badsegments.tsv`` and ``_samplemask.tsv``, or None when neither is written
     (``segment_tables_written``): the window step's bad windows and the spans a recipe that embeds the
     floor flagged (``extra_segments``, sample indices of the samples the floor read, stop exclusive),
-    with the all-channel flat stretches the flatline step flagged (``flat_rows``), in time order, in
+    with the flat stretches the flatline step flagged (``flat_rows``), in time order, in
     seconds and as sample indices. What ``write_product`` writes, and what a recipe's
     own view names by its bytes (nemar-ica's activations and signal window)."""
     if not segment_tables_written(result, extra_segments):
         return None
     mask = result.sample_mask
     windows = mask_rows(mask) if mask is not None else []
-    spans = sorted(
+    spans = mask_order(
         [list(row) for row in windows]
         + flat_rows(result)
-        + [[int(start), int(stop), label, reason] for start, stop, label, reason in extra_segments],
-        key=lambda row: (row[0], row[1], row[2]),
+        + [[int(start), int(stop), label, reason] for start, stop, label, reason in extra_segments]
     )
     rate = result.srate_hz
     seconds = [
@@ -417,13 +440,30 @@ def segment_texts(
     )
 
 
-FLAT_SEGMENTS_ABOUT = "the stretches flat in every channel"
+def flat_segments_about(flat: bool, shared: bool) -> str:
+    """The flat stretches of the flatline step as the segment tables' descriptions name them."""
+    if flat and shared:
+        return "the stretches flat in every channel or in most channels"
+    return "the stretches flat in {}".format("every channel" if flat else "most channels")
 
 
-def segment_descriptions(windows: bool, flagged: bool, flat: bool = False) -> tuple[str, str]:
+def inline_about(role: str, result: FloorResult) -> tuple[str, str]:
+    """What the record says of the text it carries inline for ``role`` (``INLINE_ABOUT``), with the
+    stretches flat in most channels named when there is one."""
+    about, form = INLINE_ABOUT[role]
+    if role == SAMPLEMASK_ROLE and result.shared_stretches:
+        form = form.replace(SAMPLEMASK_ROWS, SAMPLEMASK_SHARED_ROWS)
+    return about, form
+
+
+def segment_descriptions(
+    windows: bool, flagged: bool, flat: bool = False, shared: bool = False
+) -> tuple[str, str]:
     """The descriptions of ``_badsegments.tsv`` and ``_samplemask.tsv``, naming only what ran: the
     window step's bad windows (``clean_windows``), the spans the recipe flagged, the stretches the
-    flatline step found flat in every channel (``flat``), or any of them together."""
+    flatline step found flat in every channel (``flat``) or in most (``shared``), or any of them
+    together."""
+    stretches = flat_segments_about(flat, shared)
     if windows and flagged:
         about = (
             "Bad segments found by clean_windows and the spans the recipe flagged",
@@ -440,21 +480,18 @@ def segment_descriptions(windows: bool, flagged: bool, flat: bool = False) -> tu
             "The spans the recipe flagged",
             "The spans the recipe flagged, as sample indices of the samples read, stop exclusive",
         )
-    elif flat:
+    elif flat or shared:
+        named = "T" + stretches[1:]
         return (
-            "The stretches flat in every channel",
-            "The stretches flat in every channel, as sample indices of the samples read, stop "
-            "exclusive",
+            named,
+            "{}, as sample indices of the samples read, stop exclusive".format(named),
         )
     else:
         raise ValueError("no segment table is written when nothing found or flagged a span")
-    if not flat:
+    if not (flat or shared):
         return about
     segments, mask = about
-    return (
-        "{}, and {}".format(segments, FLAT_SEGMENTS_ABOUT),
-        "{}, and {}".format(mask, FLAT_SEGMENTS_ABOUT),
-    )
+    return "{}, and {}".format(segments, stretches), "{}, and {}".format(mask, stretches)
 
 
 def summary_metrics(result: FloorResult) -> dict[str, Any]:
@@ -508,6 +545,7 @@ def table_row(recording: Recording, result: FloorResult, content_sha256: str) ->
         # the bytes of the recording's signal file; set by the floor on the Zarr input when it wrote
         # one (``zarr_recipe.run_recording``), null otherwise (``skipped_steps`` says why it did not)
         "signal_size": None,
+        "pct_judged_channels": values["percentJudgedChannels"],
     }
 
 
@@ -603,7 +641,7 @@ def write_product(
     if (
         extra_segments
         and result.sample_mask is None
-        and not result.flat_stretches
+        and not result.flat_spans
         and extra_segments_step is None
     ):
         # the segment tables would belong to no step of the plan
@@ -650,11 +688,14 @@ def write_product(
         owner = (
             "bad_windows"
             if mask is not None
-            else ("flatline" if result.flat_stretches else extra_segments_step)
+            else ("flatline" if result.flat_spans else extra_segments_step)
         )
         assert owner is not None  # refused above, before anything was written
         segments_about, mask_about = segment_descriptions(
-            mask is not None, bool(extra_segments), bool(result.flat_stretches)
+            mask is not None,
+            bool(extra_segments),
+            bool(result.flat_stretches),
+            bool(result.shared_stretches),
         )
         jobs.append(
             Product(
@@ -712,7 +753,7 @@ def write_product(
         for location, role, target, _ in written:
             text = decided.text(role)
             if role in INLINE_ABOUT and text is not None:
-                about, form = INLINE_ABOUT[role]
+                about, form = inline_about(role, result)
                 inline.append(records.InlineTarget(target.step_id, location, about, form, text))
     metrics = summary_metrics(result)
     for name in summary_extra or {}:
