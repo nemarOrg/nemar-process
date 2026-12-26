@@ -629,6 +629,7 @@ def set_stored_zarr_load(document, version, group, max_bytes=None):
     ):  # the rules on shared flat stretches, windows and channels judged are b8's
         parameters = {step["step_id"]: step["parameters"] for step in document["steps"]}
         parameters["flatline"]["rules"] = {"flat_all_min_s": 1.0}
+        parameters["bad_channels"]["rules"].pop("min_outside_flat_s")
         parameters["bad_windows"]["rules"] = {"short_recording_s": 60.0}
         del parameters["qc"]["rules"]
     document["plan_hash"] = plan.plan_hash(decisions.plan_of(document))

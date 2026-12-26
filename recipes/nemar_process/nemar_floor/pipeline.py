@@ -18,6 +18,7 @@ dataset (``mains.alone``).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -103,6 +104,12 @@ class FloorResult:
         return FlatStretches(self.flat_stretches, self.shared_stretches).spans
 
     @property
+    def shared_flat_share(self) -> float:
+        """The share of the recording in stretches most channels share (``FlatStretches.most_share``)."""
+        stretches = FlatStretches(self.flat_stretches, self.shared_stretches)
+        return stretches.most_share(int(self.work["pnts"]))
+
+    @property
     def judged_share(self) -> float:
         """The share of the signal channels the bad-channel step judged (``judged_share``)."""
         return judged_share(self.kept_after_flatline, self.not_assessed)
@@ -155,9 +162,9 @@ def judged_share(kept_after_flatline: np.ndarray, not_assessed: np.ndarray) -> f
 
 
 def few_judged(share: float, recipe: plans.Plan) -> bool:
-    """Whether a recording was left with too few judged channels (``steps.MIN_JUDGED_SHARE``) for a
+    """Whether a recording was left with too few judged channels (``steps.FEW_JUDGED_SHARE``) for a
     reason a person should look at: not one whose rule ``steps.SHORT_RECORDING`` already says why."""
-    return share < steps.MIN_JUDGED_SHARE and steps.SHORT_RECORDING not in recipe.rules
+    return share <= steps.FEW_JUDGED_SHARE and steps.SHORT_RECORDING not in recipe.rules
 
 
 def names_where(names: list[str], mask: np.ndarray) -> list[str]:
@@ -277,11 +284,12 @@ def outside(stretches: list[tuple[int, int]], samples: int) -> np.ndarray:
 def without_samples(eeg: dict[str, Any], keep: np.ndarray) -> dict[str, Any]:
     """A copy of ``eeg`` that holds the samples ``keep`` marks, joined, and no events: what eegprep is
     given to judge the recording outside its flat stretches. The recording itself is never cut."""
-    count, srate = int(keep.sum()), float(eeg["srate"])
+    data = np.asarray(eeg["data"])[:, keep]
+    count, srate = int(data.shape[1]), float(eeg["srate"])
     first = float(eeg.get("xmin", 0.0))
     return {
         **eeg,
-        "data": eeg["data"][:, keep],
+        "data": data,
         "pnts": count,
         "xmax": first + (count - 1) / srate,
         "times": 1000.0 * (first + np.arange(count) / srate),
@@ -383,6 +391,27 @@ class FlatStretches(NamedTuple):
         """All of them, as [start, stop) sample indices; two may overlap."""
         return [*self.every, *((start, stop) for start, stop, _ in self.most)]
 
+    def most_share(self, samples: int) -> float:
+        """The share (0 to 1) of ``samples`` that is in a stretch most channels share and in none that
+        every channel does."""
+        most = ~outside([(start, stop) for start, stop, _ in self.most], samples)
+        return float((most & outside(self.every, samples)).sum()) / samples
+
+
+def flat_outside(work: dict[str, Any], keep: np.ndarray) -> np.ndarray:
+    """The channels ``clean_flatlines`` finds flat on either side of a stretch: each side, a run of the
+    samples ``keep`` marks, is judged on its own, so a channel that stopped a little before the others
+    and came back a little after has two short flat runs and never one as long as both."""
+    found = np.zeros(int(work["nbchan"]), dtype=bool)
+    for start, length in qc.runs(~keep):
+        side = np.zeros(keep.shape, dtype=bool)
+        side[start : start + length] = True
+        _, judged = clean_flatlines(
+            without_samples(work, side), **steps.FLATLINE_CALL, return_diagnostics=True
+        )
+        found |= np.asarray(judged["detected_channels"], dtype=bool)
+    return found
+
 
 def flatline(
     recipe: plans.Plan, work: dict[str, Any], signal_names: list[str], shares: bool = True
@@ -392,8 +421,8 @@ def flatline(
 
     A stretch that is flat in every channel at once (``flat_stretches``), or in most of the channels
     that are not dead (``shared_flat``), is a property of the recording, not of a channel:
-    ``clean_flatlines`` judges the channels on a copy from which the samples of those stretches are left
-    out, and the channels it removes there, with the dead ones, are removed from the full copy. The
+    ``clean_flatlines`` judges the channels on each side of those stretches (``flat_outside``), and the
+    channels it finds flat on any, with the dead ones, are removed from the full copy. The
     samples themselves stay (the floor cuts nothing); the stretches are flagged as bad segments. A
     recording in which every channel is still flat outside them, or with no sample outside them, fails
     ``all_channels_flat``, its detail the whole seconds that lie outside the stretches. ``shares`` is
@@ -421,10 +450,13 @@ def flatline(
                 work = clean_flatlines(work, **steps.FLATLINE_CALL)
             suppressed = bool(notices)
         else:
-            _, found = clean_flatlines(
-                without_samples(work, keep), **steps.FLATLINE_CALL, return_diagnostics=True
-            )
-            removed = dead | found["detected_channels"]
+            if shares:
+                removed = dead | flat_outside(work, keep)
+            else:  # an older floor joined the sides
+                _, found = clean_flatlines(
+                    without_samples(work, keep), **steps.FLATLINE_CALL, return_diagnostics=True
+                )
+                removed = found["detected_channels"]
             suppressed = bool(removed.all())
             if not suppressed:
                 work = without_channels(work, removed)
@@ -434,6 +466,9 @@ def flatline(
             # remove any, and a floor that went on would call them all good
             raise refused
         flat = names_where(signal_names, ~kept)
+        most_share = flat_ones.most_share(samples)
+        if most_share > steps.LONG_SHARED_FLAT_SHARE:
+            recipe.add_rule(steps.LONG_SHARED_FLAT)
         recipe.add_step(
             "flatline",
             steps.FLATLINE_FUNCTION,
@@ -451,6 +486,7 @@ def flatline(
                         "nFlatMostChannels": len(most),
                         "flatMostChannelsS": rounded(sum(b - a for a, b, _ in most) / srate, 6),
                         "flatMostChannels": [[a, b, n] for a, b, n in most],
+                        "flatMostChannelsOnlyShare": rounded(most_share, 6),
                         "nChannelsNotDead": int((~dead).sum()),
                     }
                     if most
@@ -795,10 +831,17 @@ Remover = Callable[[Branch, dict[str, Any], int], dict[str, Any]]
 
 
 def bad_channels(
-    recipe: plans.Plan, work: dict[str, Any], srate: float, duration: float, remove: Remover
+    recipe: plans.Plan,
+    work: dict[str, Any],
+    srate: float,
+    duration: float,
+    outside_s: float,
+    remove: Remover,
 ) -> tuple[dict[str, Any], Branch | None, tuple[bool, ...]]:
     """Step 7: the rules and the location guard choose the branch, as the floor's own; ``remove``
-    removes the channels it judges bad. The copy, the branch (None when the step was skipped) and
+    removes the channels it judges bad. The step is skipped (``too_short``) in a recording under
+    ``steps.SHORT_RECORDING_S`` or with fewer seconds outside its flat stretches (``outside_s``) than
+    ``steps.CHANNELS_MIN_OUTSIDE_FLAT_S``. The copy, the branch (None when the step was skipped) and
     which entering channels the guard counts as located."""
     short = duration < steps.SHORT_RECORDING_S
     if short:
@@ -811,6 +854,8 @@ def bad_channels(
     elif entering < steps.FEW_CHANNELS:
         recipe.add_rule("few-channels")
         recipe.add_skip("bad_channels", steps.RANSAC_FUNCTION, "few_channels")
+    elif outside_s < steps.CHANNELS_MIN_OUTSIDE_FLAT_S:
+        recipe.add_skip("bad_channels", steps.RANSAC_FUNCTION, "too_short")
     else:
         with guarded("bad_channels"):
             guard = qc.location_guard(work["chanlocs"])
@@ -838,9 +883,10 @@ def judged(
     branch: Branch | None,
     located: tuple[bool, ...],
     srate: float,
+    shares: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Step 7's record: the channels kept, those judged on noise alone and those not judged, over the
-    signal channels, and the step with its measurements when it ran."""
+    signal channels, and the step with its measurements when it ran. ``shares`` is ``flatline``'s."""
     with guarded("bad_channels"):
         kept_final = (
             channel_mask(work, len(signal_names), "bad_channels")
@@ -860,9 +906,9 @@ def judged(
             }
             if branch == "ransac":
                 quality["noiseCriterionApplied"] = srate > steps.NOISE_CRITERION_SRATE_HZ
-                function, parameters = steps.RANSAC_FUNCTION, steps.ransac_parameters()
+                function, parameters = steps.RANSAC_FUNCTION, steps.ransac_parameters(shares)
             else:
-                function, parameters = steps.NOLOCS_FUNCTION, steps.nolocs_parameters()
+                function, parameters = steps.NOLOCS_FUNCTION, steps.nolocs_parameters(shares)
             recipe.add_step(
                 "bad_channels",
                 function,
@@ -883,7 +929,7 @@ def windows_skip(duration: float, outside_s: float) -> str | None:
 
 
 def outside_seconds(work: dict[str, Any], spans: list[tuple[int, int]]) -> float:
-    """The seconds of the copy outside ``spans``."""
+    """The seconds of the copy outside ``spans``, the flat stretches channels share."""
     return float(outside(spans, int(work["pnts"])).sum()) / float(work["srate"])
 
 
@@ -990,11 +1036,38 @@ def good_samples(
     return np.asarray(sample_mask, dtype=bool) & outside(stretches, int(sample_mask.size))
 
 
-def _found(branch: Branch, work: dict[str, Any], entering: int) -> dict[str, Any]:
-    """The floor's own removal: RANSAC, or the no-locations criterion with its checks."""
-    if branch == "ransac":
+def remove_bad(
+    spans: list[tuple[int, int]], branch: Branch, work: dict[str, Any], entering: int
+) -> dict[str, Any]:
+    """The floor's own removal: RANSAC, or the no-locations criterion with its checks, judged on the
+    samples outside ``spans``, the flat stretches channels share.
+
+    Both reject a channel for the share of windows in which it does not correlate with the others, and
+    a stretch without signal gives windows that say nothing of a channel: they fail every channel that
+    stopped, or dilute what a bad one did elsewhere. So eegprep judges the samples outside the
+    stretches, joined (``without_samples``), and the channels it removes there are removed from the
+    whole copy; nothing else of the joined copy is kept. RANSAC's noise score is of the same samples.
+
+    The windows follow each other without overlap, 5 s for RANSAC and 2 s without locations, so a join
+    lies in one, or in two when the filter eegprep applies first reaches over a boundary. The step
+    between the two sides is in that window's correlation, which can fail a channel or pass one there;
+    it is one window of the share a channel is allowed, and the recording's other windows hold one
+    side each. This is method logic held in the recipe, like ``shared_flat``
+    (``tests/recipes/test_upstream_first.py`` names it).
+    """
+    if spans:
+        judged_on = without_samples(work, outside(spans, int(work["pnts"])))
+        if branch == "ransac":
+            _, judged = clean_channels(judged_on, **steps.ransac_call(), return_diagnostics=True)
+            return without_channels(work, judged["removed_channels"])
+        _, flagged = clean_channels_nolocs(judged_on, **steps.NOLOCS_CALL)
+        del judged_on
+        if not np.all(flagged):
+            work = without_channels(work, flagged)
+    elif branch == "ransac":
         return clean_channels(work, **steps.ransac_call())
-    work, flagged = clean_channels_nolocs(work, **steps.NOLOCS_CALL)
+    else:
+        work, flagged = clean_channels_nolocs(work, **steps.NOLOCS_CALL)
     flagged = np.asarray(flagged, dtype=bool)
     if flagged.shape != (entering,):
         raise RecordingError(INTERNAL_ERROR, "bad_channels", "channel_mask_inconsistent")
@@ -1058,22 +1131,27 @@ def process(
 
     # the robust amplitude of every channel that passed the flatline step, before bad channels go; its
     # own step id (steps.PRE_CHECKS, counted at `preprocess`), because the qc step runs last
+    # outside the flat stretches, whose constant samples have no amplitude (an older floor: everywhere)
+    spans = flat.spans if shares else []
+    outside_s = outside_seconds(work, spans)
     with guarded("qc_amplitude"):
-        robust = qc.robust_amplitude(work["data"])
+        kept_samples = outside(spans, int(work["pnts"]))
+        robust = qc.robust_amplitude(work["data"][:, kept_samples] if spans else work["data"])
         robust_names = names_where(signal_names, kept_after_flatline)
 
     # 7 bad channels
-    work, branch, located = bad_channels(recipe, work, srate, opened.duration, _found)
+    work, branch, located = bad_channels(
+        recipe, work, srate, opened.duration, outside_s, functools.partial(remove_bad, spans)
+    )
     kept_final, noise_only, not_assessed = judged(
-        recipe, work, signal_names, kept_after_flatline, branch, located, srate
+        recipe, work, signal_names, kept_after_flatline, branch, located, srate, shares
     )
     line = with_collateral(line, over_all, before, work, kept_final[kept_after_flatline], mains)
     del before
 
     # 8 bad windows: keep the sample mask, discard the cleaned copy
     sample_mask: np.ndarray | None = None
-    spans = flat.spans if shares else []  # an older floor's windows were judged on every sample
-    window_skip = windows_skip(opened.duration, outside_seconds(work, spans))
+    window_skip = windows_skip(opened.duration, outside_s)
     if window_skip is not None:
         windows_skipped(recipe, window_skip)
     else:
@@ -1086,7 +1164,7 @@ def process(
     # 9 qc
     with guarded("qc"):
         metrics = qc.floor_metrics(
-            work=work,
+            work=without_samples(work, kept_samples) if spans else work,
             n_input=opened.n_input,
             signal_names=signal_names,
             kept_after_flatline=kept_after_flatline,

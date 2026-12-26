@@ -36,6 +36,7 @@ NO_WARNINGS = {
     "source_notched": 0,
     "most_eeg_rows_without_unit": 0,
     "few_channels_judged": 0,
+    "long_shared_flat": 0,
 }
 
 

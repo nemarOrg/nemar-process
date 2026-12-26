@@ -446,8 +446,9 @@ def floor_literals() -> dict:
                 "rules": {
                     "flat_all_min_s": 1.0,
                     "dead_channel_share": 0.5,
-                    "flat_shared_share": 0.5,
+                    "flat_shared_share": 0.6,
                     "flat_shared_min_channels": 2,
+                    "long_shared_flat_share": 0.1,
                 },
             },
         ),
@@ -560,6 +561,7 @@ def floor_literals() -> dict:
                     "few_channels": 4,
                     "min_located_channels": 4,
                     "min_nolocs_srate_hz": 110.0,
+                    "min_outside_flat_s": 30.0,
                 },
             },
         ),
@@ -586,7 +588,7 @@ def floor_literals() -> dict:
             {
                 "spectrum_hz": [1, 70],
                 "robust_amplitude": "1.4826*MAD",
-                "rules": {"min_judged_share": 0.5},
+                "rules": {"few_judged_share": 0.5},
             },
         ),
     }

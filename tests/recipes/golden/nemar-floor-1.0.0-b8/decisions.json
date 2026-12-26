@@ -46,7 +46,7 @@
     "Pg2"
   ],
   "not_assessed_channels": [],
-  "plan_hash": "sha256:832fd7bb4896a8a89e65ee8065e8fac1b6a72e97e62144a30b4ca16b8446d38f",
+  "plan_hash": "sha256:2d5beaa7cda36e3790f4b917f5afa15493c698c23d0c1b8f3d0283d7a2dd0433",
   "recipe": {
     "id": "nemar-floor",
     "version": "1.0.0-b8"

@@ -432,7 +432,7 @@ def synthetic_floor(directory):
         (qc, "PEAK_SEARCH_HZ", 0.4, [("line_noise", ("rules", "statistics", "peak_search_hz"))]),
         (steps, "FLAT_ALL_MIN_S", 2.0, [("flatline", ("rules", "flat_all_min_s"))]),
         (steps, "DEAD_CHANNEL_SHARE", 0.6, [("flatline", ("rules", "dead_channel_share"))]),
-        (steps, "FLAT_SHARED_SHARE", 0.6, [("flatline", ("rules", "flat_shared_share"))]),
+        (steps, "FLAT_SHARED_SHARE", 0.7, [("flatline", ("rules", "flat_shared_share"))]),
         (
             steps,
             "FLAT_SHARED_MIN_CHANNELS",
@@ -441,11 +441,23 @@ def synthetic_floor(directory):
         ),
         (
             steps,
+            "LONG_SHARED_FLAT_SHARE",
+            0.2,
+            [("flatline", ("rules", "long_shared_flat_share"))],
+        ),
+        (
+            steps,
+            "CHANNELS_MIN_OUTSIDE_FLAT_S",
+            20.0,
+            [("bad_channels", ("rules", "min_outside_flat_s"))],
+        ),
+        (
+            steps,
             "WINDOWS_MIN_OUTSIDE_FLAT_S",
             12.0,
             [("bad_windows", ("rules", "min_outside_flat_s"))],
         ),
-        (steps, "MIN_JUDGED_SHARE", 0.6, [("qc", ("rules", "min_judged_share"))]),
+        (steps, "FEW_JUDGED_SHARE", 0.4, [("qc", ("rules", "few_judged_share"))]),
     ],
 )
 def test_the_plan_hash_changes_with_each_rule_constant(
@@ -482,7 +494,7 @@ def test_the_qc_step_records_the_constants_it_applies_and_the_plan_hash_follows_
     assert step_of(baseline.plan, "qc").parameters == {
         "spectrum_hz": [1, 70],
         "robust_amplitude": "1.4826*MAD",
-        "rules": {"min_judged_share": 0.5},
+        "rules": {"few_judged_share": 0.5},
     }
     monkeypatch.setattr(qc, name, changed)
     result = synthetic_floor(tmp_path / "after")

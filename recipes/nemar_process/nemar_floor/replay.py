@@ -235,6 +235,8 @@ def replay(
     line_after = _line_excess(line_stored["afterDb"])
     pipeline.measured(measure, line_before, line_after, removed_hz)
 
+    outside_s = pipeline.outside_seconds(work, flat.spans if shares else [])
+
     # 7 bad channels: the guard and the rules decide the branch as before; the table decides what goes
     removed = table["bad"][kept_after_flatline]
 
@@ -242,7 +244,7 @@ def replay(
         return remove_channels(copy, removed)
 
     work, branch, located = pipeline.bad_channels(
-        recipe, work, srate, opened.duration, stored_removal
+        recipe, work, srate, opened.duration, outside_s, stored_removal
     )
     stored_branch = stored_steps.get("bad_channels", {}).get("quality", {}).get("branch")
     if branch != stored_branch:
@@ -250,7 +252,7 @@ def replay(
     if branch is None and removed.any():
         raise ReplayMismatch("bad_channels", "bad_channels")
     kept_final, noise_only, not_assessed = pipeline.judged(
-        recipe, work, signal_names, kept_after_flatline, branch, located, srate
+        recipe, work, signal_names, kept_after_flatline, branch, located, srate, shares
     )
     if not np.array_equal(~kept_final, table["bad"]):
         raise ReplayMismatch("bad_channels", "bad_channels")
@@ -262,7 +264,6 @@ def replay(
     # 8 bad windows: the stored mask, on the grid the floor read
     sample_mask: np.ndarray | None = None
     windows = document["bad_windows"]
-    outside_s = pipeline.outside_seconds(work, flat.spans if shares else [])
     window_skip = pipeline.windows_skip(opened.duration, outside_s)
     if window_skip is not None:
         pipeline.windows_skipped(recipe, window_skip)

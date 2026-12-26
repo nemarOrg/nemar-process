@@ -12,14 +12,22 @@ import json
 
 import numpy as np
 import pytest
-from eegprep import clean_windows
+from eegprep import clean_channels, clean_channels_nolocs, clean_windows
 from floor_replay_support import resigned
 from nemar_process.common import determinism, io, qc, table
+from nemar_process.common import plan as plans
 from nemar_process.common.errors import RecordingError
 from nemar_process.nemar_floor import decisions, outputs, pipeline, process, replay, steps
 from nemar_process.nemar_floor.recipe import BIDS_RECIPE
 from nemar_process.nemar_ica import pipeline as ica
-from recipe_support import TEST_LOAD_BOUND, correlated_channels, make_context, step_of, write_set
+from recipe_support import (
+    TEST_LOAD_BOUND,
+    correlated_channels,
+    make_context,
+    sphere_positions,
+    step_of,
+    write_set,
+)
 
 RATE = 250.0
 SECONDS = 70
@@ -53,16 +61,31 @@ def staggered(first, last=None, seconds=SECONDS):
     return data
 
 
-def loaded_set(root, data):
-    write_set(root / SET, data, srate=RATE)
+def loaded_set(root, data, located=False):
+    """The recording as a set, with positions spread over a sphere (the RANSAC branch) or none."""
+    labels = ["E{}".format(channel + 1) for channel in range(data.shape[0])]
+    positions = {"labels": labels, "locations": sphere_positions(labels, seed=3)}
+    write_set(root / SET, data, srate=RATE, **(positions if located else {}))
     (recording,) = io.discover(root)
     return recording, io.load(recording, max_channel_samples=TEST_LOAD_BOUND)
 
 
-def floored(root, data, **options):
-    _recording, loaded = loaded_set(root, data)
+def floored(root, data, located=False, **options):
+    _recording, loaded = loaded_set(root, data, located)
     with determinism.pinned_threads():
         return process(loaded, **options)
+
+
+def floor_and_replay(root, data, located=False):
+    """The floor on the recording, and its replay from the decisions its product states."""
+    recording, loaded = loaded_set(root / "dataset", data, located)
+    with determinism.pinned_threads():
+        inputs = loaded.inputs
+        result = process(loaded)
+        product = outputs.write_product(recording, make_context(), root / "product", result, inputs)
+        document = decisions.from_product(root / "product", product.record_path, product.row)
+        again = replay.replay(io.load(recording, max_channel_samples=TEST_LOAD_BOUND), document)
+    return result, again, document
 
 
 def names(*channels):
@@ -87,22 +110,24 @@ def test_shared_stretch_lasts_at_least_a_second(samples, flagged):
 
 @pytest.mark.parametrize(
     ("channels", "flat", "flagged"),
-    [(16, 7, False), (16, 8, True), (16, 9, True), (9, 4, False), (9, 5, True)],
+    [(10, 5, False), (10, 6, True), (10, 7, True), (16, 9, False), (16, 10, True)],
 )
-def test_shared_stretch_takes_at_least_half_of_the_channels(channels, flat, flagged):
+def test_shared_stretch_takes_at_least_six_tenths_of_the_channels(channels, flat, flagged):
     data = normal(seconds=20, channels=channels)
     for channel in range(flat):
         hold(data, channel, 1000, 2000)
     assert found(data) == ([], [(1000, 2000, flat)] if flagged else [])
 
 
-@pytest.mark.parametrize(("flat", "flagged"), [(1, False), (2, True)])
-def test_one_channel_is_never_most_channels(flat, flagged):
-    """Of two channels one is half, and its own flat stretch is still its own."""
-    data = normal(seconds=20, channels=2 if flat == 1 else 3)
-    for channel in range(flat):
+@pytest.mark.parametrize(("live", "flagged"), [(1, False), (2, True)])
+def test_one_channel_is_never_most_channels(live, flagged):
+    """The one channel left beside dead ones is all of them, and its flat stretch is still its own."""
+    data = normal(seconds=20, channels=4)
+    for channel in range(live):
         hold(data, channel, 1000, 2000)
-    assert found(data) == ([], [(1000, 2000, 2)] if flagged else [])
+    for channel in range(live, 4):
+        hold(data, channel, 0, 5000)
+    assert found(data) == (list(range(live, 4)), [(1000, 2000, 2)] if flagged else [])
 
 
 @pytest.mark.parametrize(("samples", "dead"), [(2499, False), (2500, False), (2501, True)])
@@ -140,11 +165,11 @@ def test_dead_channels_take_no_part_in_a_shared_stretch():
     for channel in range(8):  # half of the cap: with it, every sample would be a shared stretch
         hold(data, channel, 0, 5000)
     assert found(data) == (list(range(8)), [])
-    for channel in range(8, 11):  # 3 of the 8 live channels, 11 of the 16
+    for channel in range(8, 12):  # 4 of the 8 live channels, 12 of the 16
         hold(data, channel, 1000, 2000)
     assert found(data) == (list(range(8)), [])
-    hold(data, 11, 1000, 2000)
-    assert found(data) == (list(range(8)), [(1000, 2000, 4)])
+    hold(data, 12, 1000, 2000)
+    assert found(data) == (list(range(8)), [(1000, 2000, 5)])
 
 
 # ---- what the floor does of them ----------------------------------------------------------------
@@ -155,20 +180,20 @@ def test_a_dropout_at_the_end_in_all_channels_but_one_costs_no_channel(tmp_path)
     quality = step_of(result.plan, "flatline").quality
     assert (quality["nRemoved"], quality["removedChannels"]) == (0, [])
     assert result.kept_after_flatline.all()
-    # it starts when the eighth channel drops out, 2.1 s after the first, and reaches the end
+    # it starts when the tenth channel drops out, 2.7 s after the first, and reaches the end
     samples = at(SECONDS)
-    assert result.shared_stretches == [(at(54.1), samples, 15)]
+    assert result.shared_stretches == [(at(54.7), samples, 15)]
     assert (quality["nFlatAllChannels"], quality["flatAllChannels"]) == (0, [])
     assert quality["nFlatMostChannels"] == 1
-    assert quality["flatMostChannels"] == [[at(54.1), samples, 15]]
-    assert quality["flatMostChannelsS"] == pytest.approx(SECONDS - 54.1)
+    assert quality["flatMostChannels"] == [[at(54.7), samples, 15]]
+    assert quality["flatMostChannelsS"] == pytest.approx(SECONDS - 54.7)
     assert quality["nChannelsNotDead"] == CHANNELS
     assert "deadChannels" not in quality
     # a bad segment of its own reason, and no good sample
-    assert outputs.flat_rows(result) == [[at(54.1), samples, "flat_segment", "flat_most_channels"]]
+    assert outputs.flat_rows(result) == [[at(54.7), samples, "flat_segment", "flat_most_channels"]]
     good = pipeline.good_samples(result.sample_mask, result.flat_spans)
     assert good is not None
-    assert not good[at(54.1) :].any()
+    assert not good[at(54.7) :].any()
     assert result.metrics["samples"]["nGood"] == int(good.sum())
     assert result.work["data"].shape == (int(result.kept_final.sum()), samples)
     # the bad-channel step judged every channel
@@ -180,8 +205,8 @@ def test_a_dropout_at_the_end_in_all_channels_but_one_costs_no_channel(tmp_path)
 def test_a_dropout_in_the_middle_costs_no_channel(tmp_path):
     result = floored(tmp_path, staggered(20.0, 30.0))
     assert result.kept_after_flatline.all()
-    # from the eighth channel to drop out to the eighth from the last to come back
-    assert result.shared_stretches == [(at(22.1), at(32.1), 15)]
+    # from the tenth channel to drop out to the sixth to come back: 10 of 16 are flat in between
+    assert result.shared_stretches == [(at(22.7), at(31.5), 15)]
     assert result.judged_share == 1.0
 
 
@@ -207,9 +232,9 @@ def test_half_the_cap_dead_throughout_loses_that_half_and_no_segment(tmp_path):
     assert quality["removedChannels"] == quality["deadChannels"] == names(*range(8))
     assert "flatMostChannels" not in quality
     assert (result.flat_stretches, result.shared_stretches) == ([], [])
-    # half of the channels were judged: not fewer than half
+    # only half of the channels were judged
     assert result.judged_share == 0.5
-    assert steps.FEW_CHANNELS_JUDGED not in result.plan.rules
+    assert steps.FEW_CHANNELS_JUDGED in result.plan.rules
 
 
 def test_dead_channels_are_rejected_beside_a_shared_stretch(tmp_path):
@@ -271,42 +296,235 @@ def test_a_stretch_every_channel_shares_inside_a_longer_one_is_named_for_both(tm
     samples = at(SECONDS)
     assert outputs.flat_rows(result) == [
         [at(65), samples, "flat_segment", "flat_all_channels"],
-        [at(54.1), samples, "flat_segment", "flat_most_channels"],
+        [at(54.7), samples, "flat_segment", "flat_most_channels"],
     ]
-    assert result.metrics["samples"]["nGood"] <= at(54.1)
+    assert result.metrics["samples"]["nGood"] <= at(54.7)
 
 
-def test_a_recording_with_no_sample_outside_the_shared_stretches_fails(tmp_path):
-    """Each half of the cap is constant for exactly half of the recording: no channel is dead, and the
-    two stretches leave nothing to judge the channels on."""
+def test_two_halves_of_the_cap_that_fail_in_turn_leave_no_channel(tmp_path):
+    """Each half is constant for exactly half of the recording: no channel is dead, neither half is most
+    channels, and each channel is flat for 35 s."""
     data = normal()
     half = data.shape[1] // 2
     for channel in range(CHANNELS):
         hold(data, channel, *((0, half) if channel < 8 else (half, 2 * half)))
-    assert found(data) == ([], [(0, half, 8), (half, 2 * half, 8)])
+    assert found(data) == ([], [])
     with pytest.raises(RecordingError) as raised:
         floored(tmp_path, data)
     error = raised.value
     assert (error.code, error.step) == ("all_channels_flat", "flatline")
-    assert error.detail == "seconds_outside_flat_0"
+    assert error.detail == "seconds_outside_flat_70"
+
+
+@pytest.mark.parametrize(
+    ("channels", "seconds", "located"),
+    [(32, (30, 115), True), (32, (30, 85), True), (6, (30, 115), False)],
+    ids=["16 of 32 for 42 percent", "16 of 32 for 27 percent", "3 of 6 for 42 percent"],
+)
+def test_half_a_cap_that_fails_for_a_part_is_rejected_as_before(
+    tmp_path, channels, seconds, located
+):
+    """An amplifier for half of the cap that stops is not a dropout most channels share: that half is
+    flat, as a floor of 1.0.0-b7 has it, and the record says half of the channels were judged."""
+    data = normal(seconds=200, channels=channels)
+    for channel in range(channels // 2):
+        hold(data, channel, at(seconds[0]), at(seconds[1]))
+    new, old = (
+        floored(tmp_path / version, data, located=located, recipe_version=version)
+        for version in (steps.RECIPE_VERSION, "1.0.0-b7")
+    )
+    assert new.shared_stretches == []
+    assert list(np.flatnonzero(~new.kept_after_flatline)) == list(range(channels // 2))
+    assert np.array_equal(new.kept_after_flatline, old.kept_after_flatline)
+    assert np.array_equal(new.kept_final, old.kept_final)
+    assert np.array_equal(new.sample_mask, old.sample_mask)
+    assert steps.FEW_CHANNELS_JUDGED in new.plan.rules
+    assert steps.FEW_CHANNELS_JUDGED not in old.plan.rules
+
+
+@pytest.mark.parametrize(("lead", "rejected"), [(2.6, []), (4.9, []), (5.1, [0])])
+def test_a_flat_run_ends_where_a_shared_stretch_begins(tmp_path, lead, rejected):
+    """The first channel stops before the others and comes back as long after them: each side is judged
+    on its own, so the two remainders are never one run of twice the length."""
+    data = normal(seconds=100)
+    for channel in range(1, CHANNELS - 1):
+        hold(data, channel, at(40), at(60))
+    hold(data, 0, at(40 - lead), at(60 + lead))
+    result = floored(tmp_path, data)
+    assert result.shared_stretches == [(at(40), at(60), CHANNELS - 1)]
+    assert list(np.flatnonzero(~result.kept_after_flatline)) == rejected
+
+
+@pytest.mark.parametrize(
+    ("seconds", "every", "long"),
+    [(10.0, 0, False), (10.004, 0, True), (20.0, 12, False), (20.0, 0, True), (0, 40, False)],
+)
+def test_the_rule_names_a_recording_with_a_long_stretch_most_channels_share(
+    tmp_path, seconds, every, long
+):
+    """Over a tenth of the 100 s, less what every channel shares (its first ``every`` seconds)."""
+    data = normal(seconds=100)
+    for channel in range(CHANNELS):
+        hold(data, channel, at(30), at(30 + (every if channel == LIVE else max(seconds, every))))
+    result = floored(tmp_path, data)
+    assert len(result.shared_stretches) == (1 if seconds else 0)
+    share = max(seconds - every, 0) / 100
+    assert result.shared_flat_share == pytest.approx(share)
+    assert (steps.LONG_SHARED_FLAT in result.plan.rules) == long
+    if long:
+        assert step_of(result.plan, "flatline").quality[
+            "flatMostChannelsOnlyShare"
+        ] == pytest.approx(share)
+    assert ica.shared_flat_warning(result) == (
+        {
+            "warning": "long_shared_flat",
+            "n_stretches": 1,
+            "seconds": pytest.approx(seconds),
+            "fraction": pytest.approx(share),
+        }
+        if long
+        else None
+    )
+
+
+# ---- the channels, judged outside the stretches -------------------------------------------------------
+
+UNRELATED = (
+    5  # a channel that shares nothing with the others for part of the time before the stretch
+)
+
+
+def with_an_unrelated_channel(share, before, channels=32, seconds=200):
+    """``channels`` that share a source, but one that has its own for a ``share`` of the first
+    ``before`` of the recording."""
+    data = normal(seconds=seconds, channels=channels)
+    stop = round(share * before * data.shape[1])
+    data[UNRELATED, :stop] = 10.0 * np.random.default_rng(8).standard_normal(stop)
+    return data
+
+
+@pytest.mark.parametrize("located", [True, False], ids=["ransac", "nolocs"])
+@pytest.mark.parametrize("live", [0, 1, 12])
+@pytest.mark.parametrize("tail", [0.3, 0.45])
+def test_a_long_tail_costs_no_channel_and_hides_no_bad_one(tmp_path, tail, live, located):
+    """The last 30 or 45 percent flat in every channel, all but one, or 20 of 32: the good channels stay,
+    and the one that is unrelated to them for 60 percent of the rest goes, on either branch."""
+    data = with_an_unrelated_channel(0.6, 1 - tail)
+    start = round((1 - tail) * data.shape[1])
+    for channel in range(live, 32):
+        hold(data, channel, start, data.shape[1])
+    result = floored(tmp_path, data, located=located)
+    assert result.bad_channels_branch == ("ransac" if located else "nolocs")
+    assert result.flat_spans == [(start, data.shape[1])]
+    assert list(np.flatnonzero(~result.kept_final)) == [UNRELATED]
+    assert result.judged_share == 1.0
+    assert result.work["data"].shape == (31, data.shape[1])  # the samples stay
+
+
+@pytest.mark.parametrize("located", [True, False], ids=["ransac", "nolocs"])
+def test_the_channels_are_eegpreps_own_on_the_samples_outside_a_stretch(tmp_path, located):
+    """A stretch in the middle, against eegprep called here on the two sides joined by hand."""
+    data = with_an_unrelated_channel(0.75, 1.0)
+    start, stop = at(80), at(120)
+    for channel in range(1, 32):
+        hold(data, channel, start, stop)
+    _recording, loaded = loaded_set(tmp_path, data, located=located)
+    with determinism.pinned_threads():
+        plan = plans.Plan("r", "1")
+        opened = pipeline.open_recording(plan, loaded)
+        work, _kept, _flat = pipeline.flatline(plan, opened.take(), opened.signal_names)
+        work, _filter = pipeline.drift(plan, work)
+        joined = np.concatenate([work["data"][:, :start], work["data"][:, stop:]], axis=1)
+        alone = {**work, "data": joined.copy(), "pnts": joined.shape[1]}
+        if located:
+            _, judged = clean_channels(alone, **steps.RANSAC_CALL, return_diagnostics=True)
+            gone = judged["removed_channels"]
+        else:
+            _, gone = clean_channels_nolocs(alone, **steps.NOLOCS_CALL)
+        left = pipeline.remove_bad(
+            [(start, stop)], "ransac" if located else "nolocs", {**work}, int(work["nbchan"])
+        )
+    assert gone[UNRELATED]
+    assert np.array_equal(left["data"], work["data"][~gone])
+    assert np.array_equal(left["etc"]["clean_channel_mask"], ~gone)
+
+
+def test_a_step_at_a_join_costs_no_channel(tmp_path):
+    """Every channel comes back at another level after the stretch, as after an amplifier's restart."""
+    data = normal(seconds=100, channels=32)
+    data[:, at(60) :] += np.random.default_rng(9).normal(0.0, 3000.0, (32, 1))
+    for channel in range(1, 32):
+        hold(data, channel, at(40), at(60))
+    result = floored(tmp_path, data, located=True)
+    assert result.bad_channels_branch == "ransac"
+    assert result.kept_final.all()
+
+
+@pytest.mark.parametrize(("outside", "skipped"), [(29.996, True), (30.0, False)])
+def test_the_bad_channel_step_needs_thirty_seconds_outside_the_stretches(
+    tmp_path, outside, skipped
+):
+    """The replay skips the step as the floor did, and the record says the channels were not judged."""
+    data = normal(seconds=100)
+    for channel in range(CHANNELS):
+        hold(data, channel, at(outside), data.shape[1])
+    result, again, _document = floor_and_replay(tmp_path, data)
+    reasons = {skip["step_id"]: skip["reason"] for skip in result.plan.skipped}
+    assert reasons.get("bad_channels") == ("too_short" if skipped else None)
+    assert result.bad_channels_branch == (None if skipped else "nolocs")
+    assert (steps.FEW_CHANNELS_JUDGED in result.plan.rules) == skipped
+    assert again.plan.hash() == result.plan.hash()
+
+
+@pytest.mark.parametrize("live", [0, 1])
+def test_the_amplitudes_and_the_spectrum_are_of_the_samples_outside_a_stretch(tmp_path, live):
+    data = normal(seconds=100)
+    start = at(55)
+    for channel in range(live, CHANNELS):
+        hold(data, channel, start, data.shape[1])
+    new = floored(tmp_path / "new", data)
+    assert new.kept_final.all()
+    work = new.work
+    alone = {**work, "data": work["data"][:, :start], "pnts": start}
+    values = [round(float(value), 4) for value in qc.robust_amplitude(alone["data"])]
+    assert new.metrics["robustAmplitude"]["values"] == values
+    spectrum = qc.spectrum_summary(alone)
+    assert new.metrics["spectrum"]["medianDb"] == spectrum["medianDb"]
+    assert np.median(values) > 9.0  # as without the tail; its constant samples halve the median
+    if live == 0:  # a floor of 1.0.0-b7 measured every sample
+        old = floored(tmp_path / "old", data, recipe_version="1.0.0-b7")
+        assert np.median(old.metrics["robustAmplitude"]["values"]) < 5.0
+
+
+@pytest.mark.parametrize("live", [1, 12])
+def test_a_replay_finds_the_channels_of_a_positioned_recording_again(tmp_path, live):
+    data = with_an_unrelated_channel(0.6, 0.55)
+    for channel in range(live, 32):
+        hold(data, channel, at(110), data.shape[1])
+    result, again, document = floor_and_replay(tmp_path, data, located=True)
+    assert result.bad_channels_branch == again.bad_channels_branch == "ransac"
+    assert steps.LONG_SHARED_FLAT in document["rules"]
+    assert again.plan.rules == result.plan.rules
+    assert np.array_equal(again.kept_final, result.kept_final)
+    assert np.array_equal(again.work["data"], result.work["data"])
+    assert again.metrics == result.metrics
+    assert outputs.channel_rows(again) == outputs.channel_rows(result)
 
 
 def test_a_short_recording_flags_the_stretch_and_only_its_own_rule_fires(tmp_path):
     result = floored(tmp_path, staggered(20.0, seconds=30))
     assert result.kept_after_flatline.all()
-    assert result.shared_stretches == [(at(22.1), at(30), 15)]
+    assert result.shared_stretches == [(at(22.7), at(30), 15)]
     assert result.sample_mask is None
     assert outputs.segment_tables_written(result)
     assert result.judged_share == 0.0
-    # its own rule says why nothing was judged: there is nothing for a person to look at
-    assert result.plan.rules == ["short-recording"]
+    # its own rule says why nothing was judged: there is nothing for a person to look at in that
+    assert result.plan.rules == ["long-shared-flat", "short-recording"]
     assert ica.judged_warning(result) is None
 
 
-@pytest.mark.parametrize(("flat", "few"), [(7, False), (8, False), (9, True), (13, True)])
-def test_the_rule_names_a_recording_with_fewer_than_half_of_its_channels_judged(
-    tmp_path, flat, few
-):
+@pytest.mark.parametrize(("flat", "few"), [(7, False), (8, True), (9, True), (13, True)])
+def test_the_rule_names_a_recording_with_half_of_its_channels_judged_or_fewer(tmp_path, flat, few):
     data = normal()
     for channel in range(flat):
         hold(data, channel, 0, data.shape[1])
@@ -314,7 +532,7 @@ def test_the_rule_names_a_recording_with_fewer_than_half_of_its_channels_judged(
     assert result.judged_share == (0.0 if flat == 13 else (CHANNELS - flat) / CHANNELS)
     assert (steps.FEW_CHANNELS_JUDGED in result.plan.rules) == few
     assert ("few-channels" in result.plan.rules) == (flat == 13)  # 3 channels left: step skipped
-    assert step_of(result.plan, "qc").parameters["rules"] == {"min_judged_share": 0.5}
+    assert step_of(result.plan, "qc").parameters["rules"] == {"few_judged_share": 0.5}
     warned = ica.judged_warning(result)
     if few:
         judged = 0 if flat == 13 else CHANNELS - flat
@@ -463,18 +681,9 @@ def test_eegprep_fits_the_windows_of_ten_seconds():
 
 
 def test_a_recording_with_too_little_outside_its_stretch_skips_the_windows(tmp_path):
-    """9 s of signal, then a pause every channel shares; the replay skips the step as the floor did.
-    Three channels: the bad-channel step, which reads the pause, is not in the way."""
-    data, _spans = dropped(normal(seconds=90, channels=3), 0.1, 1.0)
-    recording, loaded = loaded_set(tmp_path / "dataset", data)
-    with determinism.pinned_threads():
-        inputs = loaded.inputs
-        result = process(loaded)
-        product = outputs.write_product(
-            recording, make_context(), tmp_path / "product", result, inputs
-        )
-        document = decisions.from_product(tmp_path / "product", product.record_path, product.row)
-        again = replay.replay(reloaded(recording), document)
+    """9 s of signal, then a pause every channel shares; the replay skips the step as the floor did."""
+    data, _spans = dropped(normal(seconds=90), 0.1, 1.0)
+    result, again, _document = floor_and_replay(tmp_path, data)
     assert result.sample_mask is again.sample_mask is None
     assert {
         "step_id": "bad_windows",
@@ -519,7 +728,7 @@ def test_nemar_ica_leaves_the_shared_stretch_out_of_its_good_samples(tmp_path):
     good = ica.good_sample_mask(result, {"spans": []})
     floor_good = pipeline.good_samples(result.sample_mask, result.flat_spans)
     assert np.array_equal(good, floor_good)
-    assert not good[at(54.1) :].any()
+    assert not good[at(54.7) :].any()
 
 
 # ---- the product, the decisions and the replay ----------------------------------------------------
@@ -663,7 +872,7 @@ def test_the_command_says_which_recording_was_left_with_too_few_channels(cli, tm
         for edge, count in zip(
             judged["histogram"]["edges"][:-1], judged["histogram"]["counts"], strict=True
         )
-        if edge < 100 * steps.MIN_JUDGED_SHARE
+        if edge < 100 * steps.FEW_JUDGED_SHARE
     ]
     assert sum(below) == 1  # the recordings the rule names are the bins under 50
 

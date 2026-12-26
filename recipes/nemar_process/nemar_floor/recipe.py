@@ -51,7 +51,7 @@ COLUMNS = (
     # the size of the recording's signal file (``_desc-nemarfloor_eeg.bzx``), written on the Zarr input
     # only: null on the archive input, and when it was skipped (``skipped_steps``: ``signal:<reason>``)
     Column("signal_size", "int"),
-    # the share of the signal channels the bad-channel step judged: under 50 percent, the rule
+    # the share of the signal channels the bad-channel step judged: at 50 percent or under, the rule
     # ``few-channels-judged`` (a succeeded recording with too few assessed channels)
     Column("pct_judged_channels", "float", 4),
 )

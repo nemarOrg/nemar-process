@@ -267,8 +267,8 @@ RECIPE_METRICS = (
     RecipeMetric(
         "percentJudgedChannels",
         "%",
-        "Share of the EEG channels the bad-channel step judged; under 50 the recording was left with "
-        "too few.",
+        "Share of the EEG channels the bad-channel step judged; at 50 or under the recording was "
+        "left with too few.",
         PERCENT,
         "pct_judged_channels",
         PERCENT_EDGES,
