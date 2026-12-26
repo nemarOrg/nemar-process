@@ -869,14 +869,9 @@ def test_the_wait_is_over_at_once_when_the_runner_is_told_to_stop(tmp_path):
         assert time.monotonic() - began < 10  # not the sixty seconds of the lease
         assert not marker.exists()  # a stopped job is not started
         assert rig.events("claim_abandoned") == []
-        # it is refused, as a stop during a pull refuses a job: one completion, `terminated`
-        [body] = rig.routes.bodies("complete")
-        assert (body["launcher_failure_code"], body["launcher_detail"]) == (
-            "runtime_error",
-            "terminated",
-        )
+        assert rig.routes.count("complete") == 0  # the Worker releases it on lease expiry
         assert rig.routes.count("heartbeat") == 0
-        assert nothing_held(agent)  # a job refused during the wait is released too
+        assert nothing_held(agent)
     finally:
         rig.close()
 
@@ -1090,6 +1085,25 @@ def test_a_job_refused_before_it_starts_is_released(rig):
     try:
         assert agent.run_once() == EXIT_OK
         assert rig.routes.bodies("complete")[0]["launcher_detail"] == "invalid_spec"
+        assert rig.events("job_started") == []
+        assert nothing_held(agent)
+    finally:
+        agent.release()
+
+
+def test_a_claim_answered_after_stop_is_left_for_release(rig):
+    refused = claim_job(1, spec=spec_text(job_id(2)))  # would fail if launch preparation ran
+    agent = prepared(rig)
+
+    def stop_during_claim(_body):
+        agent.stop.set()
+        return {"jobs": [refused], "min_runner_version": "0.1.0"}
+
+    rig.routes.claims.append(stop_during_claim)
+    try:
+        assert agent.run_once() == EXIT_OK
+        assert rig.routes.count("heartbeat") == 0
+        assert rig.routes.count("complete") == 0
         assert rig.events("job_started") == []
         assert nothing_held(agent)
     finally:

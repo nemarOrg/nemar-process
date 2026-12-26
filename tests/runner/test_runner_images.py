@@ -194,7 +194,7 @@ def test_two_jobs_for_one_image_pull_it_once(rig):
     assert (rig.sif_root / SIF).read_bytes() == b"SIFDATA"
 
 
-def test_stopping_the_runner_during_a_pull_stops_it_and_completes_the_job(tmp_path):
+def test_stopping_the_runner_during_a_pull_leaves_the_claim_for_release(tmp_path):
     marker = tmp_path / "ran"
     body = "open({!r}, 'w').write('x')\nwrite_result()\n".format(str(marker))
     rig = Rig(tmp_path, launcher=make_launcher(tmp_path / "launcher", body), sif_pull=True)
@@ -208,9 +208,11 @@ def test_stopping_the_runner_during_a_pull_stops_it_and_completes_the_job(tmp_pa
         wait_for(lambda: calls(rig, "pull"), 10, "the pull to start")
         agent.stop.set()
         thread.join(15)
+        assert not thread.is_alive()
         agent.release()
-        [done] = rig.routes.bodies("complete")
-        assert (done["exit_number"], done["launcher_detail"]) == (13, "terminated")
+        assert rig.routes.count("complete") == 0  # the Worker can release it on lease expiry
+        [stopped] = rig.events("job_stopped_before_launch")
+        assert stopped["reason"] == "runner_stopping"
         assert not marker.exists()
         assert rig.routes.count("heartbeat") == 0  # nothing is sent before a launcher exists
         assert not (rig.sif_root / SIF).exists()

@@ -1081,7 +1081,7 @@ def test_the_check_ends_before_the_lease_does_and_the_job_still_runs_on_the_cpu(
         made.close()
 
 
-def test_a_runner_told_to_stop_during_the_check_refuses_the_job_at_once(tmp_path, smi):
+def test_a_runner_told_to_stop_during_the_check_leaves_the_claim_for_release(tmp_path, smi):
     made = JobRig(tmp_path, smi, gpu_settings=settings(sample_seconds=30.0))
     try:
         made.claim(claim_job(1, gpus=1))
@@ -1096,11 +1096,8 @@ def test_a_runner_told_to_stop_during_the_check_refuses_the_job_at_once(tmp_path
             agent.release()
         assert time.monotonic() - began < 10  # not the thirty seconds of a gap
         assert made.launched(1) == {}  # never started
-        [body] = made.rig.routes.bodies("complete")
-        assert (body["launcher_failure_code"], body["launcher_detail"]) == (
-            "runtime_error",
-            "terminated",
-        )
+        assert made.rig.routes.count("complete") == 0
+        assert made.rig.routes.count("heartbeat") == 0
         assert agent.gpus.holder(0) is None
     finally:
         made.close()
@@ -1128,8 +1125,7 @@ MEMINFO_SHORT = "MemTotal: 67108864 kB\nMemAvailable: 2560000 kB\n"  # 2500 MB, 
 def test_a_job_whose_wait_for_room_ended_in_a_stop_takes_no_sample_and_chooses_nothing(
     tmp_path, smi
 ):
-    """The start check waits while the host is busy and returns on a stop; the job is then refused. The GPU
-    check, which takes a window of samples, is not made for a job that is already being stopped."""
+    """When a stop ends the wait for room, the claim is left to expire without sampling the GPU."""
     proc = tmp_path / "proc"
     proc.mkdir()
     (proc / "meminfo").write_text("MemTotal: 67108864 kB\nMemAvailable: 16777216 kB\n")  # room, now
@@ -1160,11 +1156,7 @@ def test_a_job_whose_wait_for_room_ended_in_a_stop_takes_no_sample_and_chooses_n
         assert smi.calls() == []  # no sample
         assert made.events("device_chosen") == []  # and no decision logged
         assert made.launched(1) == {}
-        [body] = made.rig.routes.bodies("complete")
-        assert (body["launcher_failure_code"], body["launcher_detail"]) == (
-            "runtime_error",
-            "terminated",
-        )
+        assert made.rig.routes.count("complete") == 0
         assert agent.gpus.holder(0) is None
     finally:
         made.close()
