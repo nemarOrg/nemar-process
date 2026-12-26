@@ -35,6 +35,7 @@ NO_WARNINGS = {
     "line_noise_beyond_floor": 0,
     "source_notched": 0,
     "most_eeg_rows_without_unit": 0,
+    "few_channels_judged": 0,
 }
 
 
@@ -151,10 +152,10 @@ def test_a_dataset_of_too_low_ranks_ends_17_and_is_no_concatenation_candidate(cl
 
 def test_a_line_left_in_is_a_warning_and_the_recording_is_decomposed(cli, tmp_path):
     """One recording the gate let through, its line left in, is a success: the run ends 0, and the gate
-    document and the dataset record count its warning beside the gated recording. The recordings are
+    document and the dataset record count its warnings beside the gated recording. The recordings are
     sets, which declare no power-line frequency, and show no line: the dataset has no mains, the
     floor's line-noise step is skipped on each (``mains_undetermined``), and the one that is decomposed
-    says so."""
+    says so. It is under 60 s too, so no channel of it was judged, and it says that."""
     code, gate, record, word = run(cli, dataset(tmp_path / "ds", SHORT, LINE), tmp_path / "out")
     assert (code, word) == (0, "ok")
     assert gate["outcome"] is record["data_gate"]["outcome"] is None
@@ -163,9 +164,14 @@ def test_a_line_left_in_is_a_warning_and_the_recording_is_decomposed(cli, tmp_pa
     assert (
         gate["warning_counts"]
         == record["data_gate"]["warnings"]
-        == {**NO_WARNINGS, "line_noise_beyond_floor": 1}
+        == {**NO_WARNINGS, "line_noise_beyond_floor": 1, "few_channels_judged": 1}
     )
-    (warning,) = gate["warnings"]
+    warning, judged = gate["warnings"]
+    assert (judged["path"], judged["warning"], judged["n_judged"]) == (
+        LINE,
+        "few_channels_judged",
+        0,
+    )
     assert (warning["path"], warning["warning"], warning["floor_status"]) == (
         LINE,
         "line_noise_beyond_floor",

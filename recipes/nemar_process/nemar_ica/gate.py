@@ -63,6 +63,7 @@ WARNINGS = (
     steps.LINE_NOISE_BEYOND_FLOOR,
     steps.SOURCE_NOTCHED,
     steps.MOST_ROWS_WITHOUT_UNIT,
+    steps.FEW_CHANNELS_JUDGED,
 )
 # Onton and Makeig's ideal, beside the gate's minimum (the owner's ruling of 2026-12-01)
 IDEAL_FRAMES_PER_SQUARED_RANK = 30.0

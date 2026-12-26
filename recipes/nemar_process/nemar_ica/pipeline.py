@@ -208,6 +208,22 @@ def unit_warning(result: floor.FloorResult) -> dict[str, Any] | None:
     }
 
 
+def judged_warning(result: floor.FloorResult) -> dict[str, Any] | None:
+    """The warning ``few_channels_judged`` when the floor's bad-channel step judged fewer than half of
+    the signal channels (its ``MIN_JUDGED_SHARE``): how many it judged, how many the floor rejected as
+    flat, and of how many. Read from the masks, so a stored floor older than the rule warns too."""
+    if result.judged_share >= floor_steps.MIN_JUDGED_SHARE:
+        return None
+    flat = int((~result.kept_after_flatline).sum())
+    signal = len(result.signal_indices)
+    return {
+        "warning": steps.FEW_CHANNELS_JUDGED,
+        "n_judged": signal - flat - int(result.not_assessed.sum()),
+        "n_flat": flat,
+        "n_signal": signal,
+    }
+
+
 def state_text(document: dict[str, Any]) -> str:
     """ASR's state as the text of ``_asr.json``: sorted keys, no spaces, ASCII, no NaN, one final
     newline. The record's digest of the state is of these file bytes, as read back; it is not a
@@ -520,7 +536,7 @@ def position_facts(loaded: Loaded) -> dict[str, Any]:
 def good_sample_mask(result: floor.FloorResult, bursts: dict[str, Any]) -> np.ndarray:
     """The samples the floor read that no row of ``_badsegments.tsv`` covers (True is good): outside
     the floor's bad windows (its sample mask; every sample when the window step was skipped), outside
-    the stretches the floor found flat in every channel and outside the spans ASR repaired
+    the flat stretches the floor found channels to share and outside the spans ASR repaired
     (``bursts["spans"]``, ``[start, stop)``, the table's ``burst`` rows)."""
     count = int(result.work["pnts"])
     if result.sample_mask is None:
@@ -529,7 +545,7 @@ def good_sample_mask(result: floor.FloorResult, bursts: dict[str, Any]) -> np.nd
         good = np.array(result.sample_mask, dtype=bool)
     if good.shape != (count,):
         raise RecordingError(INTERNAL_ERROR, "iclabel", "sample_mask_inconsistent")
-    for start, stop in (*result.flat_stretches, *bursts["spans"]):
+    for start, stop in (*result.flat_spans, *bursts["spans"]):
         good[int(start) : int(stop)] = False
     return good
 
@@ -980,6 +996,14 @@ def process(
             good_sample_mask(result, bursts), result.srate_hz, steps.MIDSEGMENT_DURATION_S
         ),
         sufficiency=sufficiency,
-        warnings=[w for w in (line_noise_warning(result), unit_warning(result)) if w is not None],
+        warnings=[
+            warning
+            for warning in (
+                line_noise_warning(result),
+                unit_warning(result),
+                judged_warning(result),
+            )
+            if warning is not None
+        ],
         call_facts=call_facts or {},
     )
