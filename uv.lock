@@ -1485,7 +1485,7 @@ wheels = [
 
 [[package]]
 name = "nemar-process"
-version = "0.1.17-dev5"
+version = "0.1.17-dev6"
 source = { virtual = "." }
 
 [package.optional-dependencies]
