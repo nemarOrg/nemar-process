@@ -1330,7 +1330,7 @@ def test_the_file_is_hashed_in_chunks_and_stops_when_the_job_does(tmp_path):
 # stopping a job while cosign runs
 
 
-def test_stopping_the_runner_while_cosign_runs_ends_cosign_and_the_job(docker_world):
+def test_stopping_the_runner_while_cosign_runs_leaves_the_claim_for_release(docker_world):
     control(docker_world.bin, "sleep", "30")
     docker_world.rig.routes.claims.append({"jobs": [claim_job(1)], "min_runner_version": "0.1.0"})
     agent = docker_world.rig.agent(docker_world.tuning())
@@ -1342,8 +1342,9 @@ def test_stopping_the_runner_while_cosign_runs_ends_cosign_and_the_job(docker_wo
         agent.stop.set()  # whatever happened, the runner stops: a thread left running hangs the file
         thread.join(15)
         agent.release()
-    [done] = docker_world.rig.routes.bodies("complete")
-    assert (done["exit_number"], done["launcher_detail"]) == (13, "terminated")
+    assert not thread.is_alive()
+    assert docker_world.rig.routes.count("complete") == 0
+    assert docker_world.rig.routes.count("heartbeat") == 0
     assert not docker_world.marker.exists()
     [call] = verifications(docker_world.bin)
     wait_for(lambda: not alive(call["pid"]), 10, "cosign to be killed")

@@ -203,7 +203,7 @@ def zarr_run_recording(
         signal_inputs = bool(
             stored
             and stored.found
-            and stored.found["recipe"]["version"] in {"1.0.0-b6", "1.0.0-b7"}
+            and stored.found["recipe"]["version"] in {"1.0.0-b6", "1.0.0-b7", "1.0.0-b8"}
         )
         loaded = (
             source.load(recording.path, signal=True)

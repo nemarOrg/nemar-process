@@ -276,7 +276,7 @@ def test_few_channels_skip_the_channel_step_but_not_the_window_step(tmp_path):
     assert {(s["step_id"], s["reason"]) for s in result.plan.skipped} >= {
         ("bad_channels", "few_channels")
     }
-    assert result.plan.rules == ["few-channels"]
+    assert result.plan.rules == ["few-channels", "few-channels-judged"]
     assert result.plan.has_step("bad_windows")
     assert result.sample_mask is not None
 
@@ -360,12 +360,12 @@ def test_the_failure_is_found_while_logging_is_disabled_as_the_command_runs(tmp_
 
 
 def test_a_pause_in_some_channels_only_is_still_annotated_not_failed(tmp_path):
-    data = np.random.default_rng(12).standard_normal((6, 250 * 70)) * 10.0
-    data[:3, 20 * 250 : 30 * 250] = 0.0  # three channels pause, three do not
+    data = correlated_channels(np.random.default_rng(12), 6, 250 * 70) * 10.0
+    data[:2, 20 * 250 : 30 * 250] = 0.0  # two channels pause, four do not: under half of them
     write_set(tmp_path / "sub-01" / "eeg" / "sub-01_task-x_eeg.set", data)
     (recording,) = io.discover(tmp_path)
     result = process(io.load(recording, max_channel_samples=TEST_LOAD_BOUND))
-    assert step_of(result.plan, "flatline").quality["removedChannels"] == ["Ch1", "Ch2", "Ch3"]
+    assert step_of(result.plan, "flatline").quality["removedChannels"] == ["Ch1", "Ch2"]
 
 
 def test_channels_that_share_nothing_are_all_flagged_and_the_recording_fails(tmp_path):
@@ -431,6 +431,33 @@ def synthetic_floor(directory):
         (steps, "MAINS_NOTCH_SHARE", 0.2, [("line_noise", ("rules", "mains", "notch_share"))]),
         (qc, "PEAK_SEARCH_HZ", 0.4, [("line_noise", ("rules", "statistics", "peak_search_hz"))]),
         (steps, "FLAT_ALL_MIN_S", 2.0, [("flatline", ("rules", "flat_all_min_s"))]),
+        (steps, "DEAD_CHANNEL_SHARE", 0.6, [("flatline", ("rules", "dead_channel_share"))]),
+        (steps, "FLAT_SHARED_SHARE", 0.7, [("flatline", ("rules", "flat_shared_share"))]),
+        (
+            steps,
+            "FLAT_SHARED_MIN_CHANNELS",
+            3,
+            [("flatline", ("rules", "flat_shared_min_channels"))],
+        ),
+        (
+            steps,
+            "LONG_SHARED_FLAT_SHARE",
+            0.2,
+            [("flatline", ("rules", "long_shared_flat_share"))],
+        ),
+        (
+            steps,
+            "CHANNELS_MIN_OUTSIDE_FLAT_S",
+            20.0,
+            [("bad_channels", ("rules", "min_outside_flat_s"))],
+        ),
+        (
+            steps,
+            "WINDOWS_MIN_OUTSIDE_FLAT_S",
+            12.0,
+            [("bad_windows", ("rules", "min_outside_flat_s"))],
+        ),
+        (steps, "FEW_JUDGED_SHARE", 0.4, [("qc", ("rules", "few_judged_share"))]),
     ],
 )
 def test_the_plan_hash_changes_with_each_rule_constant(
@@ -467,6 +494,7 @@ def test_the_qc_step_records_the_constants_it_applies_and_the_plan_hash_follows_
     assert step_of(baseline.plan, "qc").parameters == {
         "spectrum_hz": [1, 70],
         "robust_amplitude": "1.4826*MAD",
+        "rules": {"few_judged_share": 0.5},
     }
     monkeypatch.setattr(qc, name, changed)
     result = synthetic_floor(tmp_path / "after")

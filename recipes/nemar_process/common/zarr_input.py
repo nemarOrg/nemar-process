@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import hashlib
 import http.client
 import json
@@ -1108,18 +1109,29 @@ def input_digest_v3(read: Sequence[Mapping[str, str]], unread: Sequence[Mapping[
 # ---- the source -------------------------------------------------------------------------------
 
 
+class RowUnit(NamedTuple):
+    """How eegprep-lean's ``to_eeg`` read the unit of one store row: the unit the row states, the
+    factor its values were multiplied by to give microvolts (None when they were kept as they are)
+    and where the factor is from (``stated``, ``estimated`` or ``none``), in the reader's words."""
+
+    stated: str | None
+    factor: float | None
+    source: str
+
+
 class ServingStore(NamedTuple):
     """What a recording read from the serving copy is, for a record that names the store it was
     computed from (nemar-ica's ``decomposition_input`` and its browser weights): the store's source
     path, the channel group read and its content digest (the record's ``stores_content`` row), the unit
-    its channels share as the store states it (None when they share none) and its labels in store row
-    order."""
+    its channels share as the store states it (None when they share none), and its labels and what the
+    reader did with each unit (``RowUnit``), both in store row order."""
 
     path: str
     group: str
     content_sha256: str
     unit: str | None
     labels: tuple[str, ...]
+    units: tuple[RowUnit, ...]
 
 
 class SignalSource(NamedTuple):
@@ -1181,15 +1193,69 @@ CHANNEL_TYPES_MISMATCH = "channel_types_mismatch"
 def apply_types(eeg: dict[str, Any], stated: Sequence[tuple[str, str | None]]) -> None:
     """Give each channel of ``eeg`` the type stated for its row, row by row: a row stated with no type
     keeps none, and a row's type never comes from another row. A row whose label is not the stated
-    label is ``convert_failed`` (``channel_types_mismatch``)."""
+    label is ``convert_failed`` (``channel_types_mismatch``).
+
+    ``to_eeg`` types the rows too, but from the types this load hands it, in which every word for no
+    type is blank (``reader_types``). The type a record states and digests is the store's own text."""
     chanlocs = eeg["chanlocs"]
     if len(stated) != len(chanlocs):
         raise RecordingError(CONVERT_FAILED, "load", CHANNEL_TYPES_MISMATCH)
     for chanloc, (label, kind) in zip(chanlocs, stated, strict=True):
         if str(chanloc.get("labels", "")) != label:
             raise RecordingError(CONVERT_FAILED, "load", CHANNEL_TYPES_MISMATCH)
+        chanloc.pop("type", None)
         if kind is not None:
             chanloc["type"] = kind
+
+
+def reader_types(stated: Sequence[tuple[str, str | None]]) -> tuple[str, ...]:
+    """The stated types as ``to_eeg`` takes them: blank for a row whose type the recipe reads as none
+    (``io.untyped``). The reader's own words are fewer (``none`` is a type to it), and the rows whose unit it
+    estimates must be the rows the recipe takes for signal. No other type is touched."""
+    return tuple("" if io.untyped(kind) else str(kind) for _, kind in stated)
+
+
+# The detail of a store whose units the reader refuses: a voltage it cannot read on an EEG row, no
+# voltage at all, or rows with no unit whose amplitude gives no plausible one.
+UNITS_UNUSABLE = "units_unusable"
+STATED = "stated"
+ESTIMATED = "estimated"
+# Why an EEG or untyped row is no signal channel (``unit_exclusions``).
+NOT_A_VOLTAGE = "not_a_voltage"
+NO_UNIT_BESIDE_STATED = "no_unit_beside_stated"
+
+
+def row_units(
+    record: Mapping[str, Any] | None, unit: str | None, channels: int
+) -> tuple[RowUnit, ...]:
+    """Each store row's unit from the reader's own record of it (``etc["nemar"]["units"]``). ``to_eeg``
+    writes none exactly when every row states the same voltage ``unit``, whose factor is then the
+    reader's (``microvolts_per``); no factor is ever estimated here."""
+    from eegprep_lean.eeg import microvolts_per
+
+    if record is None:
+        return (RowUnit(unit, microvolts_per(unit), STATED),) * channels
+    return tuple(RowUnit(row["stated"], row["factor"], row["source"]) for row in record["channels"])
+
+
+def unit_exclusions(signal: Sequence[int], units: Sequence[RowUnit]) -> dict[int, str]:
+    """Which of the EEG and untyped rows (``signal``) hold no voltage the recipe can use, and why.
+
+    A row whose values the reader kept as they are states a quantity that is not a voltage
+    (``not_a_voltage``): one that states no unit is always estimated, or the recording is refused. A row
+    whose unit was estimated is ``no_unit_beside_stated`` when another of these rows states a voltage:
+    the file knew the unit of its EEG, and what it left without one is a respiration, a temperature or a
+    marker typed EEG (nm000185). When none of them states a voltage, the estimated rows are the
+    recording's signal.
+    """
+    stated = any(units[row].source == STATED for row in signal)
+    excluded = {}
+    for row in signal:
+        if units[row].factor is None:
+            excluded[row] = NOT_A_VOLTAGE
+        elif units[row].source == ESTIMATED and stated:
+            excluded[row] = NO_UNIT_BESIDE_STATED
+    return excluded
 
 
 def location_source(located: int) -> str:
@@ -1255,6 +1321,9 @@ class ZarrSource:
         # copied as written), or None for a store that declares none, for each recording it turned
         # into a dictionary
         self.reader_locations: dict[str, dict[str, Any] | None] = {}
+        # what it says it did with each store's units (``etc["nemar"]["units"]``), for those of the same
+        # recordings whose rows do not all state one voltage unit
+        self.reader_units: dict[str, dict[str, Any]] = {}
         self.scope: list[str] = []  # the source paths of the stores the run covers (``select``)
 
     # -- the index
@@ -1422,7 +1491,14 @@ class ZarrSource:
         request of it ran out of retries or met an open breaker) and a failure of turning what was
         read into a dictionary (the unit, ``eeg_checkset``, the checks of the loader) is
         ``convert_failed``, each with a class name or a fixed word; running out of memory in either
-        is ``out_of_memory``. The unit is passed through as the serving copy states it.
+        is ``out_of_memory``.
+
+        ``to_eeg`` converts each row to microvolts by the unit the store states for it, keeps the values
+        of a row that states another quantity, and estimates one voltage unit, from their amplitude,
+        for the EEG and untyped rows that state none (``estimate_units``). What it did is its own
+        record (``reader_units``, and ``Loaded.serving.units`` row by row), and the EEG and untyped rows
+        that hold no voltage the recipe can use are ``Loaded.excluded`` (``unit_exclusions``). A
+        recording whose units it refuses is ``convert_failed`` with the detail ``units_unusable``.
 
         The positions a store declares reach eegprep through ``to_eeg`` (eegprep-lean fills ``chanlocs``
         from them, or refuses them with a reason it records); no template is ever applied. The load
@@ -1432,10 +1508,9 @@ class ZarrSource:
         recording names its store (``Loaded.serving``, a ``ServingStore``).
 
         Each row of ``chanlocs`` takes the ``channel_type`` the store states for that row, row by row
-        (the group's metadata is read once more; an interim measure until eegprep-lean's pin moves
-        past the merged sccn/eegprep#669, nemarOrg/nemar-process#147): a row with no stated type stays
-        untyped, and no row's type is ever taken from another row. A row whose label is not the window's is
-        ``convert_failed`` (``channel_types_mismatch``).
+        (the group's metadata is read once more, for the store's own text: ``apply_types``): a row with
+        no stated type stays untyped, and no row's type is ever taken from another row. A row whose
+        label is not the window's is ``convert_failed`` (``channel_types_mismatch``).
 
         With ``signal`` (the floor on this input, which writes the recording's cleaned EEG), the store
         root's ``zarr.json`` and the objects of its ``events`` group are read too, in the same count
@@ -1503,12 +1578,24 @@ class ZarrSource:
         except MemoryError as error:
             raise RecordingError(OUT_OF_MEMORY, "load", type(error).__name__) from error
         self.contents[path] = content
-        serving = ServingStore(
-            path, content.group, content.sha256, window.unit, window.labels or ()
-        )
+        unit, labels = window.unit, window.labels
         try:
-            eeg = to_eeg(window, dataset_id=self.dataset_id, store=path, index_digest=self.digest)
+            try:
+                eeg = to_eeg(
+                    dataclasses.replace(window, types=reader_types(stated)),
+                    dataset_id=self.dataset_id,
+                    store=path,
+                    index_digest=self.digest,
+                    estimate_units=True,
+                )
+            except ValueError as error:
+                # of a physical window read whole from one group, which this is, ``to_eeg`` refuses a
+                # missing label and the units, and nothing else
+                if labels is None:
+                    raise
+                raise RecordingError(CONVERT_FAILED, "load", UNITS_UNUSABLE) from error
             del window
+            reader_units = copy.deepcopy(eeg["etc"]["nemar"].get("units"))
             # the reader's own record of what it did with the store's positions, as it wrote it
             reader_locations = copy.deepcopy(eeg["etc"]["nemar"].get("locations"))
             eeg = eeg_checkset(eeg)
@@ -1517,6 +1604,8 @@ class ZarrSource:
         except MemoryError as error:
             raise RecordingError(OUT_OF_MEMORY, "load", type(error).__name__) from error
         except RecordingError as error:
+            if error.code == CONVERT_FAILED:
+                raise
             # the loader's own checks: the word they found is the detail
             raise RecordingError(CONVERT_FAILED, "load", error.code) from error
         except Exception as error:
@@ -1524,7 +1613,11 @@ class ZarrSource:
         # outside the loader's checks, whose handler names the code it caught, so a row whose label is
         # not the window's keeps its own detail (convert_failed, channel_types_mismatch)
         apply_types(eeg, stated)
+        units = row_units(reader_units, unit, len(stated))
+        serving = ServingStore(path, content.group, content.sha256, unit, labels or (), units)
         self.reader_locations[path] = reader_locations
+        if reader_units is not None:
+            self.reader_units[path] = reader_units
         signal_source = None
         if objects is not None:
             root, events = objects
@@ -1551,6 +1644,7 @@ class ZarrSource:
             inputs=self.inputs(store.zarr, self.store_bytes[path]),
             serving=serving,
             signal=signal_source,
+            excluded=unit_exclusions(io.signal_channel_indices(eeg), units),
         )
 
     def _object(self, url: str, *, optional: bool = False) -> bytes:
@@ -1670,13 +1764,16 @@ class ZarrSource:
 
     def recording_extras(self, path: str) -> dict[str, Any]:
         """What a recording's record adds to ``extensions.nemar``: its input, the reader, and what
-        the reader did with the store's positions.
+        the reader did with the store's positions and units.
 
         The input names the channel group that was read, the content digest of the store and its
         locations digest (when this source read it: a recording handed in by a test was not read by
         it). ``reader_locations`` is eegprep-lean's record of the positions (``etc["nemar"]["locations"]``:
         its key names and values, never renamed or recomputed: what the store stated, how many
         channels were located and, when none was, why), or null when the store declares no positions.
+        ``reader_units`` is its record of the units (``etc["nemar"]["units"]``), copied the same way. It is
+        absent, never null, when every row states one voltage unit, so the record of such a recording
+        has the fields it always had, and it is not in the dataset's input stores file.
         """
         fields = self.input_fields(
             [path], self.store_bytes.get(path, 0), self.store_hosts.get(path, [])
@@ -1689,6 +1786,8 @@ class ZarrSource:
             fields["locations"] = content.locations
         if path in self.reader_locations:
             extras["reader_locations"] = copy.deepcopy(self.reader_locations[path])
+        if path in self.reader_units:
+            extras["reader_units"] = copy.deepcopy(self.reader_units[path])
         return extras
 
     def settle(self, rows: Iterable[Mapping[str, Any]]) -> None:

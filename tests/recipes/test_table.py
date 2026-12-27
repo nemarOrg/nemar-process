@@ -33,6 +33,7 @@ SUCCEEDED = {
     "skipped_steps": "line_noise:too_short",
     "record_content_sha256": "f" * 64,
     "signal_size": 580939,
+    "pct_judged_channels": 100.0,
 }
 FAILED = {
     "path": "sub-02/eeg/sub-02_task-a_eeg.edf",

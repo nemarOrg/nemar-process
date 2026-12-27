@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nemar-process"
-version = "0.1.16"
+version = "0.1.17-dev6"
 description = "NEMAR's processing repository: the launcher, runtime images, recipes and Tapis definitions."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -71,13 +71,13 @@ runtime = [
     # and stood for by nemar-ica's recipe version (`steps.ONNXRUNTIME_VERSION`).
     "onnxruntime==1.32.0",
     # The Zarr reader of the Zarr input of `nemar-floor` and `nemar-ica` (docs/recipes.md). A
-    # separate distribution from eegprep (the engine the records name) installed from the `develop`
-    # merge commit of sccn/eegprep#627, which holds #626 and #616, fills `chanlocs` from the
-    # electrode positions a store declares and reads them as NEMAR's locations digest defines them;
+    # separate distribution from eegprep (the engine the records name) installed from the head of
+    # sccn/eegprep#1714, which converts each channel to microvolts by its own unit, estimates a unit
+    # for EEG that states none, and holds #669 (channel types), #627, #626 (electrode positions) and #616;
     # the next move is to the eegprep release that contains it, by the card that pins that release,
     # and `uv lock`. zarr is pinned to the version the reader's `zarr` extra was written against.
     "zarr==3.4.0",
-    "eegprep-lean[zarr] @ git+https://github.com/sccn/eegprep@2736f99265f278ea9b9184a8b639a2e384f7859b#subdirectory=packages/eegprep-lean",
+    "eegprep-lean[zarr] @ git+https://github.com/sccn/eegprep@7c6ade29961c82cdee1933da23ec1df77ae85f05#subdirectory=packages/eegprep-lean",
     # The writer of nemar-floor's cleaned EEG (`common/signal.py`, ADR 0176 of nemar-cli): biosigIO's
     # Zarr exporter, at the version of the converter that wrote the serving copy the floor reads (the
     # index's and every store root's `biosigio_version`), so a signal's `format` and `format_version`

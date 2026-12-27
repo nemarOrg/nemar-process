@@ -23,7 +23,12 @@ from nemar_process.common.determinism import SEEDS
 from nemar_process.common.params import signature_defaults
 
 RECIPE_ID = "nemar-floor"
-RECIPE_VERSION = "1.0.0-b7"
+RECIPE_VERSION = "1.0.0-b8"
+
+# Rules of the Zarr input's units (``pipeline.open_recording``): the reader estimated a unit for a row
+# that states none, and rows left out for that reason are more than half of the EEG and untyped rows.
+UNIT_ESTIMATED = "unit-estimated"
+MOST_ROWS_WITHOUT_UNIT = "most-eeg-rows-without-unit"
 
 # The order of the steps (docs/recipes.md). Flatline runs on the unfiltered copy, before the drift
 # filter: after it, a flat stretch is no longer constant to within 20 machine epsilons, and none
@@ -88,6 +93,7 @@ DESCRIPTIONS = {
 
 # Rules (decision O4): a change to any of these is a recipe version bump.
 SHORT_RECORDING_S = 60.0
+SHORT_RECORDING = "short-recording"  # the rule's name in the record
 FEW_CHANNELS = 4
 MIN_NOLOCS_SRATE_HZ = 110.0  # clean_channels_nolocs raises below this
 NOISE_CRITERION_SRATE_HZ = 100.0  # clean_channels applies its noise criterion above this
@@ -105,6 +111,27 @@ FLATLINE_LOGGER = clean_flatlines.__module__
 FLAT_ALL_MIN_S = 1.0
 FLAT_ALL_LABEL = "flat_segment"
 FLAT_ALL_REASON = "flat_all_channels"
+# From 1.0.0-b8, a stretch most channels share is one too (nemarOrg/nemar-process#221). A channel whose
+# constant runs of at least ``FLAT_ALL_MIN_S`` cover more than ``DEAD_CHANNEL_SHARE`` of the samples outside the
+# all-channel stretches is dead: it is rejected as flat and counts in no shared stretch. Among the
+# others, a run of at least ``FLAT_ALL_MIN_S`` in which at least ``FLAT_SHARED_SHARE`` of them, and at
+# least ``FLAT_SHARED_MIN_CHANNELS`` channels, are constant at once is flagged ``FLAT_SHARED_REASON``.
+DEAD_CHANNEL_SHARE = 0.5
+FLAT_SHARED_SHARE = 0.6
+FLAT_SHARED_MIN_CHANNELS = 2
+FLAT_SHARED_REASON = "flat_most_channels"
+# More than this share of the recording is in stretches most, but not all, channels share: the channels
+# are judged on what is left, and a person should see whether they were rightly kept.
+LONG_SHARED_FLAT_SHARE = 0.1
+LONG_SHARED_FLAT = "long-shared-flat"
+# The floors whose flatline step knew the all-channel stretches only, and which had no rule on the
+# channels judged. A stored one is replayed by the rules it was decided by (``shares_flat``).
+FLAT_ALL_ONLY_VERSIONS = frozenset({"1.0.0-b5", "1.0.0-b6", "1.0.0-b7"})
+# At most this share of the signal channels were judged by the bad-channel step (none, when it was
+# skipped): a channel rejected as flat, or that no criterion could judge, was not. The recording ends
+# as it would, and the rule says that little of it was assessed, unless ``SHORT_RECORDING`` already does.
+FEW_JUDGED_SHARE = 0.5
+FEW_CHANNELS_JUDGED = "few-channels-judged"
 
 DRIFT_FUNCTION = "eegprep.clean_drifts"
 DRIFT_CALL: dict[str, Any] = {"transition": (0.25, 0.75), "attenuation": 80.0, "method": "fft"}
@@ -229,6 +256,11 @@ MAINS_BASES = ("notch", "line", "line_with_harmonic", "declared", "undetermined"
 
 # What a criterion measured is not returned, only the mask (sccn/eegprep#535); the RANSAC seed is
 # ``clean_channels``'s default, which the floor does not pass (``determinism.SEEDS``).
+#
+# From 1.0.0-b8 the channels are judged on the samples outside the flat stretches channels share
+# (``pipeline.remove_bad``), and not judged when those are fewer seconds than this: it gives RANSAC five
+# windows of 5 s, of which a channel may fail two (``max_broken_time``), so no one or two spoil it.
+CHANNELS_MIN_OUTSIDE_FLAT_S = 30.0
 RANSAC_FUNCTION = "eegprep.clean_channels"
 RANSAC_CALL: dict[str, Any] = {
     "corr_threshold": 0.8,
@@ -251,6 +283,10 @@ WINDOWS_FUNCTION = "eegprep.clean_windows"
 # The defaults of eegprep's pipeline function ``clean_artifacts`` (its ``WindowCriterion`` and
 # ``WindowCriterionTolerances``): no lower bound, so a window is flagged for too much power only.
 WINDOWS_CALL: dict[str, Any] = {"max_bad_channels": 0.25, "zthresholds": (-math.inf, 7)}
+# From 1.0.0-b8 the windows are judged on the samples outside the flat stretches channels share
+# (``pipeline.bad_windows``), and not judged at all when those are fewer seconds than this: the
+# distribution ``clean_windows`` fits needs eleven windows, 4.4 s, and it raises under them.
+WINDOWS_MIN_OUTSIDE_FLAT_S = 10.0
 WINDOWS_APPLIED = (
     "window_len",
     "window_overlap",
@@ -267,8 +303,16 @@ MEASURE_FUNCTION = qc.SPECTRA_FUNCTION
 SELECT_FUNCTION = "eegprep.pop_select"
 
 
-def qc_parameters() -> dict[str, Any]:
-    """The qc step's parameters, read from the constants the measurement applies.
+def shares_flat(recipe_id: str, recipe_version: str) -> bool:
+    """Whether a recipe's floor applies the rules on a stretch most channels share, on dead channels
+    and on the channels judged, and judges and measures outside the stretches: every one but a ``nemar-floor`` of
+    ``FLAT_ALL_ONLY_VERSIONS``."""
+    return not (recipe_id == RECIPE_ID and recipe_version in FLAT_ALL_ONLY_VERSIONS)
+
+
+def qc_parameters(judged: bool = True) -> dict[str, Any]:
+    """The qc step's parameters, read from the constants the measurement applies, with the rule on the
+    channels judged unless the floor had none (``shares_flat``).
 
     The plan hash is taken over what is recorded, so what is recorded is what ``qc.py`` uses and
     not a second copy of it: a change to the spectrum range or the scale changes the plan.
@@ -276,12 +320,22 @@ def qc_parameters() -> dict[str, Any]:
     return {
         "spectrum_hz": list(qc.SPECTRUM_RANGE_HZ),
         "robust_amplitude": "{}*MAD".format(qc.MAD_SCALE),
+        **({"rules": {"few_judged_share": FEW_JUDGED_SHARE}} if judged else {}),
     }
 
 
-def flatline_parameters() -> dict[str, Any]:
-    """The flatline step's parameters: the call, and the rule on a stretch every channel shares."""
-    return {**FLATLINE_CALL, "rules": {"flat_all_min_s": FLAT_ALL_MIN_S}}
+def flatline_parameters(shared: bool = True) -> dict[str, Any]:
+    """The flatline step's parameters: the call, the rule on a stretch every channel shares and,
+    unless the floor had none (``shares_flat``), those on dead channels and on a stretch most share."""
+    rules: dict[str, Any] = {"flat_all_min_s": FLAT_ALL_MIN_S}
+    if shared:
+        rules.update(
+            dead_channel_share=DEAD_CHANNEL_SHARE,
+            flat_shared_share=FLAT_SHARED_SHARE,
+            flat_shared_min_channels=FLAT_SHARED_MIN_CHANNELS,
+            long_shared_flat_share=LONG_SHARED_FLAT_SHARE,
+        )
+    return {**FLATLINE_CALL, "rules": rules}
 
 
 def removal_call() -> dict[str, Any]:
@@ -336,13 +390,15 @@ def components_cap(channels: int) -> int:
     return math.floor(channels / COMPONENTS_CAP_DIVISOR + 0.5)
 
 
-def bad_channel_rules() -> dict[str, Any]:
-    """The constants that decide whether the bad-channel step runs and which branch it takes."""
+def bad_channel_rules(shared: bool = True) -> dict[str, Any]:
+    """The constants that decide whether the bad-channel step runs and which branch it takes, the one
+    on the samples outside the flat stretches unless the floor had none (``shares_flat``)."""
     return {
         "short_recording_s": SHORT_RECORDING_S,
         "few_channels": FEW_CHANNELS,
         "min_located_channels": qc.MIN_LOCATED_CHANNELS,
         "min_nolocs_srate_hz": MIN_NOLOCS_SRATE_HZ,
+        **({"min_outside_flat_s": CHANNELS_MIN_OUTSIDE_FLAT_S} if shared else {}),
     }
 
 
@@ -351,23 +407,27 @@ def ransac_call() -> dict[str, Any]:
     return dict(RANSAC_CALL)
 
 
-def ransac_parameters() -> dict[str, Any]:
+def ransac_parameters(shared: bool = True) -> dict[str, Any]:
     """The RANSAC branch's parameters: the call, the seed eegprep fixes inside (no argument) and
     the rules that decided to run it."""
     return {
         **ransac_call(),
         "rng_seed": SEEDS["clean_channels.ransac"],
-        "rules": bad_channel_rules(),
+        "rules": bad_channel_rules(shared),
     }
 
 
-def nolocs_parameters() -> dict[str, Any]:
+def nolocs_parameters(shared: bool = True) -> dict[str, Any]:
     """The no-locations branch's parameters: the call and the rules that decided to run it."""
-    return {**NOLOCS_CALL, "rules": bad_channel_rules()}
+    return {**NOLOCS_CALL, "rules": bad_channel_rules(shared)}
 
 
-def windows_parameters() -> dict[str, Any]:
-    """The window step's parameters: the call, what eegprep applies, and the rule that gates it."""
+def windows_parameters(shared: bool = True) -> dict[str, Any]:
+    """The window step's parameters: the call, what eegprep applies, and the rules that gate it, the
+    one on the samples outside the flat stretches unless the floor had none (``shares_flat``)."""
+    rules = {"short_recording_s": SHORT_RECORDING_S}
+    if shared:
+        rules["min_outside_flat_s"] = WINDOWS_MIN_OUTSIDE_FLAT_S
     return {
         **signature_defaults(clean_windows, WINDOWS_APPLIED),
         "max_bad_channels": WINDOWS_CALL["max_bad_channels"],
@@ -375,5 +435,5 @@ def windows_parameters() -> dict[str, Any]:
         "zthresholds": [
             float(bound) if math.isfinite(bound) else None for bound in WINDOWS_CALL["zthresholds"]
         ],
-        "rules": {"short_recording_s": SHORT_RECORDING_S},
+        "rules": rules,
     }

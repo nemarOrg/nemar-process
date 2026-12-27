@@ -102,7 +102,8 @@ def test_the_channels_and_keep_vectors_are_the_same(case_run):
 def test_the_flat_stretches_and_the_unit_are_the_same(case_run):
     ref, rep = case_run.reference, case_run.replayed
     assert rep.flat_stretches == ref.flat_stretches
-    assert rep.unit == ref.unit == "uV"
+    assert rep.metrics["robustAmplitude"]["unit"] == "uV"
+    assert ref.metrics["robustAmplitude"]["unit"] == "uV"
     assert outputs.segment_texts(rep) == outputs.segment_texts(ref)
 
 
@@ -575,8 +576,9 @@ def test_the_window_rule_is_a_predicate_and_its_skip_is_recorded_apart():
     from nemar_process.common import plan as plans
     from nemar_process.nemar_floor import pipeline
 
-    assert pipeline.windows_skip(steps.SHORT_RECORDING_S - 0.5) == "too_short"
-    assert pipeline.windows_skip(steps.SHORT_RECORDING_S) is None
+    short, enough = steps.SHORT_RECORDING_S - 0.5, steps.SHORT_RECORDING_S
+    assert pipeline.windows_skip(short, short) == "too_short"
+    assert pipeline.windows_skip(enough, enough) is None
     recipe = plans.Plan("r", "1")
     pipeline.windows_skipped(recipe, "too_short")
     assert recipe.skipped == [

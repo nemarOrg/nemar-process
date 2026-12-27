@@ -46,10 +46,10 @@
     "Pg2"
   ],
   "not_assessed_channels": [],
-  "plan_hash": "sha256:db8a352d798346c1ca4699ac815816c9ecf46c7c07d9c90e0531e8a712c259ad",
+  "plan_hash": "sha256:2d5beaa7cda36e3790f4b917f5afa15493c698c23d0c1b8f3d0283d7a2dd0433",
   "recipe": {
     "id": "nemar-floor",
-    "version": "1.0.0-b7"
+    "version": "1.0.0-b8"
   },
   "rules": [
     "signal-channels-typed",

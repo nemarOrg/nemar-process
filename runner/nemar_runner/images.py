@@ -23,10 +23,14 @@ import subprocess
 import threading
 import time
 from collections.abc import Generator
-from typing import Callable, NamedTuple
+from functools import partial
+from typing import TYPE_CHECKING, Callable, NamedTuple
 
 from .config import Config, Tuning
 from .logs import Log
+
+if TYPE_CHECKING:
+    from .verify import Verifier
 
 SIF_REPOSITORY = "oras://ghcr.io/nemarorg/nemar-python-sif"
 
@@ -64,6 +68,10 @@ PROBE_COMMAND = ("/bin/sh", "-c", PROBE_SCRIPT)
 class ImageError(Exception):
     """The image cannot be made available; the message is a fixed phrase for the log."""
 
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 class Interrupted(Exception):
     """The job was stopped (cancelled, lease lost, runner stopping) while the image was pulled."""
@@ -87,6 +95,13 @@ class SifProof(NamedTuple):
 
     manifest: str
     layer: str
+
+
+def sif_prover(
+    verifier: Verifier, job_id: str, digest_hex: str, interrupted: Callable[[], str | None]
+) -> Callable[[], SifProof]:
+    """Bind the signed SIF proof that a job or an explicit pull asks for."""
+    return partial(verifier.sif_proof, job_id, digest_hex, interrupted)
 
 
 _CHUNK_BYTES = 1024 * 1024
@@ -175,7 +190,7 @@ class PullLocks:
     @contextlib.contextmanager
     def hold(
         self, sif_root: str, digest_hex: str, interrupted: Callable[[], str | None]
-    ) -> Generator[None, None, None]:
+    ) -> Generator[int, None, None]:
         path = os.path.join(sif_root, ".{}.sif.lock".format(digest_hex))
         fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
@@ -183,12 +198,12 @@ class PullLocks:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
-                except OSError:
+                except BlockingIOError:
                     reason = interrupted()
                     if reason is not None:
                         raise Interrupted(reason) from None
                     time.sleep(0.05)
-            yield
+            yield fd
         finally:
             os.close(fd)  # closing the descriptor releases the lock
 
@@ -240,63 +255,82 @@ def ensure_sif(
     if _present(final):
         if prove is None:
             return final
-        return _checked(final, prove(), interrupted)
+        return check_layer(final, prove().layer, interrupted)
     if not config.sif_pull:
-        raise ImageError("the image file is not in sif_root and sif_pull is off")
+        raise ImageError("pull_disabled", "the image file is not in sif_root and sif_pull is off")
     with locks.hold(config.sif_root, digest_hex, interrupted):
-        if _present(final):
-            if prove is None:
-                return final  # another job or runner pulled it while this one waited
-            return _checked(final, prove(), interrupted)
-        binary = runtime_binary(config, tuning)
-        if binary is None:
-            raise ImageError("no container runtime on the launch PATH")
-        # the signature comes first: nothing is pulled that was not signed
-        proof = prove() if prove is not None else None
-        # the lock is held, so any other part file of this image is a dead run's
-        for stale in glob.glob(
-            os.path.join(glob.escape(config.sif_root), ".{}.sif.*.part".format(digest_hex))
-        ):
-            _remove(stale)
-        part = os.path.join(config.sif_root, ".{}.sif.{}.part".format(digest_hex, os.getpid()))
-        if proof is not None:
-            source = "{}@{}".format(SIF_REPOSITORY, proof.manifest)
-        else:
-            source = "{}:sha256-{}".format(SIF_REPOSITORY, digest_hex)
-        argv = [binary, "pull", part, source]
-        cache = os.path.join(scratch, "runtime-cache")
-        temporary = os.path.join(scratch, "runtime-tmp")
-        os.makedirs(cache, mode=0o700, exist_ok=True)
-        os.makedirs(temporary, mode=0o700, exist_ok=True)
-        env = {
-            "PATH": tuning.launch_path,
-            "LANG": "C.UTF-8",
-            "HOME": home,
-            "APPTAINER_CACHEDIR": cache,
-            "APPTAINER_TMPDIR": temporary,
-            "SINGULARITY_CACHEDIR": cache,
-            "SINGULARITY_TMPDIR": temporary,
-        }
-        log.info("image_pull_started", job=job_id, image=digest_hex[:12])
-        try:
-            status = run_process(argv, env, "image_pull")
-            if status != 0:
-                raise ImageError("the image pull failed")
-            if not os.path.isfile(part) or os.path.getsize(part) == 0:
-                raise ImageError("the image pull wrote nothing")
-            if proof is not None and file_sha256(part, interrupted) != _layer_hex(proof):
-                raise Unverified("layer_mismatch", "pulled")
-            os.replace(part, final)
-        except BaseException:
-            _remove(part)
-            raise
-        log.info("image_pull_finished", job=job_id, image=digest_hex[:12])
-        return final
+        return ensure_sif_locked(
+            config, tuning, log, digest_hex, job_id, scratch, home, run_process, interrupted, prove
+        )
 
 
-def _checked(path: str, proof: SifProof, interrupted: Callable[[], str | None]) -> str:
+def ensure_sif_locked(
+    config: Config,
+    tuning: Tuning,
+    log: Log,
+    digest_hex: str,
+    job_id: str,
+    scratch: str,
+    home: str,
+    run_process: RunProcess,
+    interrupted: Callable[[], str | None],
+    prove: Callable[[], SifProof] | None,
+) -> str:
+    """Ensure a SIF while the caller holds its pull lock and allows an explicit pull."""
+    final = sif_path(config, digest_hex)
+    if _present(final):
+        if prove is None:
+            return final  # another job or runner pulled it while this one waited
+        return check_layer(final, prove().layer, interrupted)
+    binary = runtime_binary(config, tuning)
+    if binary is None:
+        raise ImageError("runtime_missing", "no container runtime on the launch PATH")
+    # the signature comes first: nothing is pulled that was not signed
+    proof = prove() if prove is not None else None
+    # the lock is held, so any other part file of this image is a dead run's
+    for stale in glob.glob(
+        os.path.join(glob.escape(config.sif_root), ".{}.sif.*.part".format(digest_hex))
+    ):
+        _remove(stale)
+    part = os.path.join(config.sif_root, ".{}.sif.{}.part".format(digest_hex, os.getpid()))
+    if proof is not None:
+        source = "{}@{}".format(SIF_REPOSITORY, proof.manifest)
+    else:
+        source = "{}:sha256-{}".format(SIF_REPOSITORY, digest_hex)
+    argv = [binary, "pull", part, source]
+    cache = os.path.join(scratch, "runtime-cache")
+    temporary = os.path.join(scratch, "runtime-tmp")
+    os.makedirs(cache, mode=0o700, exist_ok=True)
+    os.makedirs(temporary, mode=0o700, exist_ok=True)
+    env = {
+        "PATH": tuning.launch_path,
+        "LANG": "C.UTF-8",
+        "HOME": home,
+        "APPTAINER_CACHEDIR": cache,
+        "APPTAINER_TMPDIR": temporary,
+        "SINGULARITY_CACHEDIR": cache,
+        "SINGULARITY_TMPDIR": temporary,
+    }
+    log.info("image_pull_started", job=job_id, image=digest_hex[:12])
+    try:
+        status = run_process(argv, env, "image_pull")
+        if status != 0:
+            raise ImageError("pull_failed", "the image pull failed")
+        if not os.path.isfile(part) or os.path.getsize(part) == 0:
+            raise ImageError("pull_empty", "the image pull wrote nothing")
+        if proof is not None and file_sha256(part, interrupted) != _layer_hex(proof):
+            raise Unverified("layer_mismatch", "pulled")
+        os.replace(part, final)
+    except BaseException:
+        _remove(part)
+        raise
+    log.info("image_pull_finished", job=job_id, image=digest_hex[:12])
+    return final
+
+
+def check_layer(path: str, layer: str, interrupted: Callable[[], str | None]) -> str:
     """``path`` if it hashes to the proof's layer, else ``Unverified``."""
-    if file_sha256(path, interrupted) != _layer_hex(proof):
+    if "sha256:" + file_sha256(path, interrupted) != layer:
         raise Unverified("layer_mismatch", "placed")
     return path
 

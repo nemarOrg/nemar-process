@@ -1066,6 +1066,149 @@ def test_a_sigterm_in_a_recording_finalizer_still_ends_the_run(
         assert not (out / "sub-03").exists(), tail
 
 
+def test_a_sigterm_discarded_inside_finalize_writes_no_dataset_record(tmp_path):
+    """The recipe's data gate runs inside ``finalize``, after the check made before it."""
+    driver = tmp_path / "driver.py"
+    driver.write_text(
+        textwrap.dedent("""\
+            import signal
+            import sys
+            from dataclasses import replace
+
+            from nemar_process.cli import main
+            from nemar_process.nemar_floor import RECIPE
+            from nemar_process.recipes import REGISTRY
+
+
+            class Interrupt:
+                def __del__(self):
+                    signal.raise_signal(signal.SIGTERM)
+
+
+            def data_gate(rows, out):
+                interrupt = Interrupt()
+                del interrupt
+                print("the gate returned", file=sys.stderr)
+                return RECIPE.data_gate(rows, out)
+
+
+            REGISTRY["interrupted-floor"] = replace(RECIPE, data_gate=data_gate)
+            sys.exit(main(["run", "interrupted-floor", *sys.argv[1:], "--floor-parallel", "1"]))
+            """),
+        encoding="utf-8",
+    )
+    out = tmp_path / "product"
+    result = subprocess.run(
+        [sys.executable, str(driver), "--dataset-dir", str(DATASET), "--out", str(out)],
+        # An environment built from nothing, by project rule.
+        env={"PYTHONPATH": str(Path(command.__file__).parent.parent)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    tail = result.stderr[-8000:]
+    assert "Exception ignored" in tail, tail
+    assert "SystemExit" in tail, tail
+    assert "the gate returned" in tail, tail  # the handler's exit was discarded, inside finalize
+    assert result.returncode == 128 + signal.SIGTERM, tail
+    assert not (out / "desc-nemarfloor_signalJourney.json").exists(), tail
+    assert [row["status"] for row in table_rows(out)] == ["succeeded"], tail
+
+
+# Ends a run while its last two documents are written: ``driver.py <where> <run arguments>``. Every
+# function it wraps still runs; only the signal is added.
+FINAL_WRITES_DRIVER = """\
+import signal
+import sys
+from pathlib import Path
+
+from nemar_process.cli import main
+from nemar_process.common import dataquality, files
+
+where = sys.argv[1]
+write_json, build = files.write_json, dataquality.build
+
+
+class Interrupt:
+    def __del__(self):
+        signal.raise_signal(signal.SIGTERM)
+
+
+def discarded_signal():
+    interrupt = Interrupt()
+    del interrupt
+    print("the exit was discarded", file=sys.stderr)
+
+
+def interrupted_write_json(path, value):
+    write_json(path, value)
+    if where == "record-discarded" and path.name == "desc-nemarfloor_signalJourney.json":
+        discarded_signal()
+
+
+def interrupted_build(*args):
+    out = Path(sys.argv[sys.argv.index("--out") + 1])
+    assert (out / "desc-nemarfloor_signalJourney.json").is_file()  # the record is written
+    if where == "quality-raised":
+        signal.raise_signal(signal.SIGTERM)
+    elif where == "quality-discarded":
+        discarded_signal()
+    return build(*args)
+
+
+files.write_json, dataquality.build = interrupted_write_json, interrupted_build
+sys.exit(main(["run", "nemar-floor", *sys.argv[2:], "--floor-parallel", "1"]))
+"""
+
+
+@pytest.mark.parametrize(
+    ("where", "expected_code"),
+    [
+        ("quality-raised", 128 + signal.SIGTERM),
+        ("quality-obstructed", command.EXIT_OUTPUT_UNUSABLE),
+        ("record-discarded", 128 + signal.SIGTERM),
+        ("quality-discarded", 128 + signal.SIGTERM),
+    ],
+)
+def test_a_run_ended_in_its_final_writes_leaves_neither_document(
+    tmp_path, capsys, where, expected_code
+):
+    driver = tmp_path / "driver.py"
+    driver.write_text(FINAL_WRITES_DRIVER, encoding="utf-8")
+    out = tmp_path / "product"
+    if where == "quality-obstructed":  # real bad input: a file cannot be renamed over a directory
+        (out / "desc-nemarfloor_dataquality.json").mkdir(parents=True)
+    result = subprocess.run(
+        [sys.executable, str(driver), where, "--dataset-dir", str(DATASET), "--out", str(out)],
+        # An environment built from nothing, by project rule.
+        env={"PYTHONPATH": str(Path(command.__file__).parent.parent)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    tail = result.stderr[-8000:]
+    assert result.returncode == expected_code, tail
+    assert ("the exit was discarded" in tail) is where.endswith("discarded"), tail
+    if where == "quality-obstructed":
+        # the directory in the document's place cannot be unlinked either: the first error is the
+        # one reported, and the record is gone all the same
+        assert "the dataset record cannot be written: IsADirectoryError" in tail, tail
+        assert (out / "desc-nemarfloor_dataquality.json").is_dir()
+    assert [row["status"] for row in table_rows(out)] == ["succeeded"], tail  # what finished stays
+    left = {Path(name).name for name in product_files(out)}
+    assert not left & {"desc-nemarfloor_signalJourney.json", "desc-nemarfloor_dataquality.json"}
+    assert not any(name.endswith(".tmp") for name in left), left
+    merged = tmp_path / "merged"
+    assert (
+        command.main(["aggregate", "nemar-floor", "--in", str(out), "--out", str(merged)])
+        == command.EXIT_DATASET_UNREADABLE
+    )
+    assert "holds no dataset record" in capsys.readouterr().err
+    assert not merged.exists()
+
+
 def test_terminated_as_exit_resets_the_flag_on_entry_and_exit():
     from nemar_process.common import termination
 

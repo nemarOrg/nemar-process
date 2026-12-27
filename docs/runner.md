@@ -21,7 +21,9 @@ cd runner && python3 -m nemar_runner run         # claim until stopped (SIGTERM 
 ```
 
 `--config <file>` names another configuration file.
-SIGTERM, SIGHUP or SIGINT stops claiming, terminates the jobs still running (SIGTERM to each job's process group, SIGKILL 30 seconds later), completes them, deletes their directories, and exits.
+SIGTERM, SIGHUP or SIGINT stops claiming and terminates the jobs still running (SIGTERM to each job's process group, SIGKILL 30 seconds later).
+The runner deletes their directories, completes them (as `runner_stopping`, unless the job had already ended: [Usage](#usage)), and exits.
+It leaves claims whose launcher has yet to start for the Worker's lease sweep to release on expiry, subject to the job's claim limit.
 
 | Exit | Meaning |
 |---|---|
@@ -46,7 +48,7 @@ Every key but `launcher_dir`, `default_job_memory_mb`, `sif_pull`, `verify_image
 | `arch` | `amd64` or `arm64` |
 | `max_scratch_gb` | the runner does not claim while free space under `root` is below this |
 | `default_job_memory_mb` | a positive whole number of megabytes: the memory size of a job that the claim gives none, REQUIRED when `runtime` is `docker` or `podman` (the runner refuses to start without it), optional under Apptainer, where it is never applied |
-| `sif_pull` | optional boolean, default `true`: a missing Apptainer image is pulled, and the pulled file is checked against its signature before it is used; when false the runner never pulls and a missing image fails the job as `image_missing` ([The image](#the-image)) |
+| `sif_pull` | optional boolean, default `true`: a job pulls a missing Apptainer image and checks it against its signature before use; when false a missing image fails the job as `image_missing` ([The image](#the-image)) |
 | `verify_images` | optional boolean, default `true`: before an image is pulled or run, the runner proves with cosign that the image workflow signed it, and a job whose image does not verify ends as `image_unverified`; `false` is refused unless `api_base` is a loopback `http://` address (the local stack and CI) ([The image](#the-image)) |
 | `cosign_path` | optional absolute path of the `cosign` binary that the verification of an image ([The image](#the-image)) and `self-update` run: when it is set it is used and any cosign on the launch PATH is not (it is not a fallback), and it is required when `cosign` is not on `/usr/local/bin:/usr/bin:/bin`; `install` ignores it and takes `--cosign-path` ([a configuration for the service](#a-configuration-for-the-service)) |
 | `launcher_dir` | optional: the directory that holds the `nemar_launch` package and its `schema` directory (default: the `launcher` directory of this checkout) |
@@ -140,7 +142,8 @@ The file `<sif_root>/<hex>.sif` is run only if it hashes to the one layer of the
 2. The runner reads that manifest from the registry by its digest, with an anonymous pull token, and requires that its bytes hash to the digest cosign named and that it holds exactly one layer.
 3. A file already in `sif_root` is hashed (`sha256`, a megabyte at a time, and the job's stop ends it) and must equal that layer, or the job ends (`layer_mismatch`) and the file is left alone: the runner never deletes or replaces an image it did not write.
    A file an operator built is therefore refused, because a SIF is not byte-reproducible.
-4. A missing file is pulled (with `sif_pull` true): `apptainer pull <sif_root>/.<hex>.sif.<pid>.part oras://ghcr.io/nemarorg/nemar-python-sif@sha256:<manifest digest>` (`singularity` when there is no `apptainer`), with its cache and temporary directories inside the job's `scratch/`, never by a tag.
+4. A missing file is pulled (with `sif_pull` true): `apptainer pull <sif_root>/.<hex>.sif.<pid>.part oras://ghcr.io/nemarorg/nemar-python-sif@sha256:<manifest digest>` (`singularity` when there is no `apptainer`), never by a tag.
+   Jobs keep the cache and temporary directories in their own `scratch/`. An explicit pull uses its own directory under the runner's state root.
    The part file must hash to the layer before it is renamed into place, or it is deleted and the job ends (`layer_mismatch`).
 
 The part name is unique to the process, a lock file beside the image (`.<hex>.sif.lock`, an advisory lock held across jobs and runner processes) makes two jobs or two runners pull one image once, a part file of a dead run is deleted under the lock, and waiting for the lock, for cosign and for the hash stops when the job is stopped or its deadline passes.
@@ -180,6 +183,54 @@ A no is logged as `limits_probe_failed reason=<word>`, so an image without `/bin
 Either answer holds only while the runtime directory and the session bus it was probed with stay the same: they are re-read at each launch, and a change is logged as `limits_environment_changed`. After a yes, that launch runs with `NEMAR_ENFORCE_LIMITS=0` and the next launch probes again; after a no (say the bus appeared after the runner started), the launch probes again at once.
 Its environment is `PATH`, `LANG`, `HOME`, the user's checked `XDG_RUNTIME_DIR` and, only when `<XDG_RUNTIME_DIR>/bus` is a socket the user owns and not a link, `DBUS_SESSION_BUS_ADDRESS=unix:path=<XDG_RUNTIME_DIR>/bus`: rootless Apptainer applies `--memory` and `--cpus` under cgroup v2 through the user's systemd instance, over that session bus.
 The value is derived, never copied from the runner's own environment.
+
+#### Staging an image before it is used
+
+Run `image pull` on every runner host before a canary or a promotion. With `sif_pull` true a job pulls a missing image itself, at the cost of its own time.
+Use the CUDA image digest from `nemar admin compute release list` for the current release, or the CUDA image digest supplied to `nemar admin compute release candidate` for the canary.
+The explicit pull replaces placing the SIF by hand and works when jobs have `sif_pull` disabled.
+Run the commands as the runner service's user with the service's configuration file.
+
+```sh
+/usr/bin/python3 -I -S <prefix>/bin/boot.py image pull sha256:0000000000000000000000000000000000000000000000000000000000000000 --config <file>
+/usr/bin/python3 -I -S <prefix>/bin/boot.py image check sha256:0000000000000000000000000000000000000000000000000000000000000000 --config <file>
+```
+
+From a source checkout, run either command from its root with the corresponding `python3 -m` invocation.
+
+```sh
+cd runner && python3 -m nemar_runner image pull sha256:0000000000000000000000000000000000000000000000000000000000000000 --config <file>
+cd runner && python3 -m nemar_runner image check sha256:0000000000000000000000000000000000000000000000000000000000000000 --config <file>
+```
+
+- `image pull` uses the same signed manifest, layer hash and lock as a job's Apptainer pull.
+  It prints `image: pulled image=<12 hex> layer=<12 hex> seconds=<n>` or `image: present image=<12 hex> layer=<12 hex>` on success (exit 0).
+  A failure prints `image: failed reason=<word>` (exit 1).
+- `image check` reads the SIF and hashes it against the cached proof under the current policy.
+  It prints `image: present image=<12 hex> layer=<12 hex>` (exit 0), `image: absent` (exit 1), or `image: unverified reason=<word>` (exit 1).
+  It makes no registry requests and writes nothing to the runner's state or SIF directory.
+  If the proof is missing or expired (`proof_missing`), run `image pull` to refresh it and verify the existing SIF.
+- Both commands refuse an invalid digest or configuration with `image: refused reason=<word>` (exit 2).
+  `image pull` also refuses with `reason=verification_off` (exit 2) when signature verification is disabled.
+
+Staging uses a private `<root>/.image-pull-<hex>/` directory for scratch, including the Apptainer cache and temporary files.
+The image lock protects both scratch cleanup and the pull.
+Every `image pull` tries to reclaim leftover scratch for any digest and skips other digests whose image locks are still held.
+If the staging command is killed and its `apptainer pull <sif_root>/.<hex>.sif.<pid>.part` child survives, the child holds the image lock with no time limit.
+The next pull and jobs waiting to pull that image wait until the child exits.
+To end a stuck pull, kill that Apptainer process group.
+The service and staging also share `<root>/cosign/.lock` to serialize verification that uses the same trust root.
+If cleanup at the end of a pull leaves scratch behind, `image pull` appends `scratch=left` to the outcome line and preserves its exit code.
+If leftover scratch cannot be removed, `image pull` still reports `image: present image=<12 hex> layer=<12 hex> scratch=left` (exit 0) when it verifies an existing SIF.
+If staging fails with `scratch_unremoved`, wait for any pull using the directory to exit, then as the service user run `chmod -R u+rwx` followed by `rm -rf` on `<root>/.image-pull-<hex>` and retry.
+
+| Exit | Reason words |
+|---|---|
+| 1, signature or layer verification | `reference_refused`, `digest_mismatch`, `cosign_missing`, `cosign_failed`, `cosign_timeout`, `manifest_mismatch`, `layer_mismatch` (see the verification table above) |
+| 1, pull failure | `pull_failed` (runtime failed), `pull_empty` (no bytes), `runtime_missing` (Apptainer and Singularity unavailable), `runtime_not_apptainer` (configured runtime is Docker or Podman), `scratch_unremoved` (leftover `<root>/.image-pull-<hex>` blocked the pull) |
+| 1, check could not verify | `proof_missing` (no current cached proof), `file_unreadable` (SIF path is not a regular file), `verification_off` (signature verification disabled) |
+| 1, either command | `sif_root_unsafe` (unsafe image directory), `io_error` (filesystem or process I/O failure), `interrupted` (signal received) |
+| 2, command refused | `config_invalid`, `digest_invalid`, `verification_off` (pull only) |
 
 ## While a job runs
 
@@ -254,7 +305,23 @@ So Podman's state lives in the account's one rootless store (under the account's
 `os.wait4` gives the wall time, the CPU time (user plus system) and the largest resident set of the child.
 Seconds are rounded to the nearest whole second and memory up to a whole megabyte.
 Under Docker or Podman the container's processes are the runtime daemon's, not the launcher's children, so `usage_partial` is true and the log has `usage_partial runtime=<runtime>`.
-The completion's `exit_number` is the launcher's exit status (128 plus the signal for a signal death); `launcher_failure_code` and `launcher_detail` are read from `result.json` only when it holds one of the seven codes and a fixed-word detail.
+Normally the completion's `exit_number` is the launcher's exit status (128 plus the signal for a signal death), and `launcher_failure_code` and `launcher_detail` come from `result.json` when it holds one of the seven codes and a fixed-word detail.
+If the supervisor signals the launcher because the runner is stopping, it reports `runtime_error` / `runner_stopping`, which the Worker classifies as the platform's, with two exceptions:
+
+- A failure `result.json` already held before the signal is reported as it is, with that code's exit number: the job had failed on its own.
+  `terminated` is not kept: it says only that something signalled the launcher, most likely the same shutdown.
+- A successful `result.json` is reported as success only if the launcher exited 0 or died of the SIGTERM itself (143).
+  The launcher writes that file before it uploads, and it catches SIGTERM until the upload has ended, so any other exit (137 above all) may have cut the upload short.
+
+The `job_exited` log records `stopped_for` as `runner_stopping` in every case and preserves the launcher process's actual exit number and result file's failure code in `launcher_exit` and `launcher_code`.
+
+| Exit | `launcher_failure_code` | `launcher_detail` | Meaning |
+|---|---|---|---|
+| 13 | `runtime_error` | `runner_stopping` | The runner stopped a started job during its own shutdown. |
+| 13 | `runtime_error` | `terminated` | The launcher reported termination by a signal, or the job's deadline passed before launch. |
+| 15 | `time_limit` | `null` | The launcher reported that the job reached its time limit. |
+| 128 + signal | `null` | `null` | A cancel, a deadline or a memory kill ended the launcher without a `result.json` (a runner stop is the first row). |
+
 The runner discards the launcher's standard output and error; why an entry exited is in the launcher's own `launcher.log`, which keeps a bounded, sanitized tail of the entry's standard error when it exits non-zero ([launcher.md](launcher.md#the-container)).
 
 ## The claim
@@ -297,7 +364,7 @@ The release order: nemarOrg/nemar-cli#3052 (card SIG1c), which accepts the field
 A workstation is often not dedicated to this runner: other people compute on it, their processor use is rare, their memory use can be large, and a deadline can make the graphics processing unit (GPU) busy for days.
 The runner is built to be a good neighbor there.
 The registration is still the ceiling (NEMAR never hands this runner more than it registered, and this section changes no route and no protocol field); what follows only makes the runner claim, and start, less.
-Nothing preempts a job: a job that has started runs to its end, its deadline, a cancel or a revoke.
+The availability checks apply before launch. A job that has started runs until it ends, reaches its deadline, is cancelled, loses its lease, or the runner stops.
 
 ### Before each claim
 
@@ -343,7 +410,8 @@ While they fail the runner asks again every 15 seconds (`start_waiting` once per
 Then no heartbeat has been sent and none will be, so the job is abandoned exactly as a pull that outlasted the lease is: nothing is completed, the lease expires, and the Worker releases the claim and counts it (a job has three).
 The log line is `claim_abandoned` with the reason and the numbers, and the runner sets a backoff: no claim for `backoff_seconds` (half an hour), so one busy host never spends the same job's three claims in a row.
 The backoff lives only in the running process: a restart clears it, so the service's restart after an exit, its daily update's restart and every `once` start with none.
-A job whose wait ends because the runner is stopping is refused as it is when a stop reaches it during a pull.
+If the runner stops during the wait or pull, it sends no completion.
+The Worker releases the claim when the lease expires, spending one of the job's three claims.
 
 ### Pausing it
 

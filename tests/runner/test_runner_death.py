@@ -323,10 +323,12 @@ def test_the_start_time_identifies_a_process():
 # ---- a signal, or a killed runner, leaves nothing running --------------------------------------------------------
 
 
-def cli_runner(tmp_path):
+def cli_runner(tmp_path, command="once", launcher_setup=""):
     """A rig whose runner is the real command line, with a launcher that sleeps and notes its pid."""
     pid_path = tmp_path / "stub.pid"
-    body = "open({!r}, 'w').write(str(os.getpid()))\ntime.sleep(600)\n".format(str(pid_path))
+    body = launcher_setup + "open({!r}, 'w').write(str(os.getpid()))\ntime.sleep(600)\n".format(
+        str(pid_path)
+    )
     rig = Rig(tmp_path, launcher=make_launcher(tmp_path / "launcher", body))
     rig.sif_root.mkdir()
     (rig.sif_root / SIF).write_bytes(b"sif")
@@ -345,7 +347,7 @@ def cli_runner(tmp_path):
     }
     write_private(rig.config_file, json.dumps(document))
     rig.routes.claims.append({"jobs": [claim_job(1)], "min_runner_version": "0.1.0"})
-    argv, env = cli_command(rig, "once")
+    argv, env = cli_command(rig, command)
     errors = open(tmp_path / "runner.err", "w")  # noqa: SIM115 - kept open for the child's life
     runner = subprocess.Popen(
         argv,
@@ -373,13 +375,43 @@ def cli_runner(tmp_path):
 
 @pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
 def test_sigterm_and_sighup_stop_the_runner_the_same_way(tmp_path, name):
-    rig, runner, stub = cli_runner(tmp_path)
+    rig, runner, stub = cli_runner(tmp_path, command="run")
     try:
         os.kill(runner.pid, getattr(signal, name))
         assert runner.wait(timeout=60) == 0
         assert not alive(stub)
-        assert rig.routes.count("complete") == 1
+        [done] = rig.routes.bodies("complete")
+        assert (done["exit_number"], done["launcher_failure_code"], done["launcher_detail"]) == (
+            13,
+            "runtime_error",
+            "runner_stopping",
+        )
+        [exited] = rig.events("job_exited")
+        assert exited["stopped_for"] == "runner_stopping"
+        assert exited["launcher_exit"] == 128 + signal.SIGTERM
+        assert exited["launcher_code"] is None
         assert not any((rig.root / "jobs").iterdir())
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+        rig.close()
+
+
+def test_stopping_the_runner_preserves_a_successful_launcher_result(tmp_path):
+    rig, runner, stub = cli_runner(tmp_path, command="run", launcher_setup="write_result()\n")
+    try:
+        os.kill(runner.pid, signal.SIGTERM)
+        assert runner.wait(timeout=60) == 0
+        assert not alive(stub)
+        [done] = rig.routes.bodies("complete")
+        assert (done["exit_number"], done["launcher_failure_code"], done["launcher_detail"]) == (
+            0,
+            None,
+            None,
+        )
+        [exited] = rig.events("job_exited")
+        assert exited["stopped_for"] == "runner_stopping"
+        assert exited["launcher_exit"] == 128 + signal.SIGTERM
     finally:
         if runner.poll() is None:
             runner.kill()

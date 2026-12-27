@@ -49,7 +49,8 @@ DATA_COMPANIONS = (".eeg", ".vmrk", ".dat", ".fdt")
 IGNORED_DATATYPES = ("meg", "ieeg", "emg", "nirs", "motion")
 # Cleaning state an earlier run left in a set's `etc`; it would corrupt the mask bookkeeping.
 STALE_ETC_KEYS = ("clean_channel_mask", "clean_sample_mask", "clean_drifts_kernel")
-UNTYPED = ("", "N/A", "NONE")
+# The words for no type, in any letter case: a row that states one is untyped, on either input.
+UNTYPED = ("", "N/A", "NAN", "NONE")
 
 DTYPE = np.float64
 BIDS_FUNCTION = "eegprep.pop_load_frombids"
@@ -115,6 +116,8 @@ class Loaded:
     ``serving`` names the store a recording of the Zarr serving copy was read from
     (``zarr_input.ServingStore``); it is None for a dataset directory. ``signal`` is what a signal
     written from that store copies of it (``zarr_input.SignalSource``), when the load was asked for it.
+    ``excluded`` maps the row of each channel that its type calls signal and its unit does not to the
+    reason (``zarr_input.unit_exclusions``); a dataset directory's recording has none.
     """
 
     eeg: dict[str, Any]
@@ -128,6 +131,7 @@ class Loaded:
     inputs: list[dict[str, Any]]
     serving: ServingStore | None = None
     signal: SignalSource | None = None
+    excluded: dict[int, str] = field(default_factory=dict)
 
     def take(self) -> dict[str, Any]:
         """Hand the dataset to the caller and keep nothing: a long recording is gigabytes per copy.
@@ -294,12 +298,16 @@ def channel_types(eeg: dict[str, Any]) -> list[str | None]:
     return types
 
 
+def untyped(kind: str | None) -> bool:
+    """Whether a channel's type states none: absent, blank or one of ``UNTYPED``."""
+    return (kind or "").strip().upper() in UNTYPED
+
+
 def signal_channel_indices(eeg: dict[str, Any]) -> list[int]:
     """Indices of the channels typed EEG, or not typed at all; the case of the type is ignored."""
     indices = []
     for index, kind in enumerate(channel_types(eeg)):
-        word = (kind or "").strip().upper()
-        if word == "EEG" or word in UNTYPED:
+        if untyped(kind) or str(kind).strip().upper() == "EEG":
             indices.append(index)
     return indices
 

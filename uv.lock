@@ -748,8 +748,8 @@ torch = [
 
 [[package]]
 name = "eegprep-lean"
-version = "0.5.0"
-source = { git = "https://github.com/sccn/eegprep?subdirectory=packages%2Feegprep-lean&rev=2736f99265f278ea9b9184a8b639a2e384f7859b#2736f99265f278ea9b9184a8b639a2e384f7859b" }
+version = "0.6.0"
+source = { git = "https://github.com/sccn/eegprep?subdirectory=packages%2Feegprep-lean&rev=7c6ade29961c82cdee1933da23ec1df77ae85f05#7c6ade29961c82cdee1933da23ec1df77ae85f05" }
 
 [package.optional-dependencies]
 zarr = [
@@ -1485,7 +1485,7 @@ wheels = [
 
 [[package]]
 name = "nemar-process"
-version = "0.1.16"
+version = "0.1.17-dev6"
 source = { virtual = "." }
 
 [package.optional-dependencies]
@@ -1552,7 +1552,7 @@ dev = [
 runtime = [
     { name = "biosigio", extras = ["zarr"], specifier = "==1.2.14" },
     { name = "eegprep", extras = ["mne", "pybids", "picard", "torch", "pamica", "iclabel"], git = "https://github.com/sccn/eegprep?rev=67ee52f33b7566f96b15b3549a1a0949cf9f1e51" },
-    { name = "eegprep-lean", extras = ["zarr"], git = "https://github.com/sccn/eegprep?subdirectory=packages%2Feegprep-lean&rev=2736f99265f278ea9b9184a8b639a2e384f7859b" },
+    { name = "eegprep-lean", extras = ["zarr"], git = "https://github.com/sccn/eegprep?subdirectory=packages%2Feegprep-lean&rev=7c6ade29961c82cdee1933da23ec1df77ae85f05" },
     { name = "mne", specifier = "==1.13.2" },
     { name = "numpy" },
     { name = "onnxruntime", specifier = "==1.32.0" },

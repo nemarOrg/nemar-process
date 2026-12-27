@@ -57,6 +57,7 @@ DISTRIBUTIONS = {
     "percentGoodSamples": "%",
     "lineNoiseBeforeDb": "dB",
     "lineNoiseAfterDb": "dB",
+    "percentJudgedChannels": "%",
 }
 NO_RATE = re.compile(r"rate|hz|sampling", re.IGNORECASE)
 VALIDATOR = contract.bundle_validator(dataquality.DATA_QUALITY_ID)
@@ -192,6 +193,10 @@ def test_the_counts_are_the_records_and_the_distributions_its_own_with_their_uni
     assert (good["n"], good["histogram"]["missing"]) == (1, 2)
     assert good["median"] == pytest.approx(100.0)
     assert good["histogram"]["edges"] == list(range(0, 101, 10))
+    # and those two are the ones whose channels nothing judged, which this one counts
+    judged = found["distributions"]["percentJudgedChannels"]
+    assert (judged["n"], judged["histogram"]["missing"]) == (3, 0)
+    assert (judged["min"], judged["histogram"]["counts"][0], judged["max"]) == (0.0, 2, 100.0)
 
 
 def test_n_is_the_sum_of_the_bins_underflow_and_overflow_and_missing_is_the_rest(runs):

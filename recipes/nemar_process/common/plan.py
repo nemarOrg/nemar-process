@@ -45,6 +45,7 @@ BAD_CHANNEL_RULES = {
     "few_channels": "int",
     "min_located_channels": "int",
     "min_nolocs_srate_hz": "float",
+    "min_outside_flat_s": "float",
 }
 
 # function path -> parameter -> type tag (see params.cast), or the tags of a nested mapping
@@ -69,7 +70,13 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
     "eegprep.clean_flatlines": {
         "max_flatline_duration": "float",
         "max_allowed_jitter": "float",
-        "rules": {"flat_all_min_s": "float"},
+        "rules": {
+            "flat_all_min_s": "float",
+            "dead_channel_share": "float",
+            "flat_shared_share": "float",
+            "flat_shared_min_channels": "int",
+            "long_shared_flat_share": "float",
+        },
     },
     "eegprep.clean_drifts": {"transition": "floats", "attenuation": "float", "method": "str"},
     "eegprep.functions.sigprocfunc.spectopo.compute_spectra": {
@@ -158,9 +165,13 @@ PARAMETER_TYPES: dict[str, dict[str, Any]] = {
         "truncate_quant": "floats",
         "step_sizes": "floats",
         "shape_range": "floats",
-        "rules": {"short_recording_s": "float"},
+        "rules": {"short_recording_s": "float", "min_outside_flat_s": "float"},
     },
-    "nemar_process.qc.floor_metrics": {"spectrum_hz": "ints", "robust_amplitude": "str"},
+    "nemar_process.qc.floor_metrics": {
+        "spectrum_hz": "ints",
+        "robust_amplitude": "str",
+        "rules": {"few_judged_share": "float"},
+    },
     # nemar-ica's four steps after the floor's (docs/recipes.md). `pop_runica` takes the keywords of
     # the engine that was asked for: pamica's (`n_models`, `n_mix`, `block_size`, `seed`, `device`)
     # or the binary's (`num_models`, `num_mix_comps`, `amica_binary`). The thread count the call
