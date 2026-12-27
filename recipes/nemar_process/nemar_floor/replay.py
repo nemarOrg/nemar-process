@@ -8,8 +8,9 @@ by the same eegprep calls in the same order (docs/recipes.md, "The floor's decis
 1. ``load``, from the loaded recording, as the floor records it;
 2. ``pop_select`` of the signal channels, as the floor selects them;
 3. ``clean_flatlines`` run again (``pipeline.flatline``): it removes the flat channels from the copy,
-   and the channels it removes must be the ones the channel table calls flat, and the all-channel
-   flat stretches it finds the ones the floor recorded;
+   and the channels it removes must be the ones the channel table calls flat, and the flat stretches
+   it finds the ones the floor recorded (a floor older than the rule on a stretch most channels share
+   is run without it, ``steps.shares_flat``);
 4. ``clean_drifts`` run again, its kernel's SHA-256 held to ``_filters.json``;
 5. the line-noise measurement, the dataset's mains and what the line-noise step decided read from
    ``_filters.json``, and the Zapline-plus stages it stores applied by the same ``linenoise.apply``
@@ -168,11 +169,14 @@ def replay(
 
     # 3 flatline, run again: its removal changes the copy, and it must remove the table's flat channels
     # and find the stretches the floor recorded
-    work, kept_after_flatline, stretches = pipeline.flatline(recipe, opened.take(), signal_names)
+    shares = steps.shares_flat(document["recipe"]["id"], document["recipe"]["version"])
+    work, kept_after_flatline, flat = pipeline.flatline(recipe, opened.take(), signal_names, shares)
     if not np.array_equal(~kept_after_flatline, table["flat"]):
         raise ReplayMismatch("flatline", "flat_channels")
-    if [list(pair) for pair in stretches] != decisions.flat_segments(document["steps"]):
+    if [list(pair) for pair in flat.every] != decisions.flat_segments(document["steps"]):
         raise ReplayMismatch("flatline", "flat_stretches")
+    if [list(row) for row in flat.most] != decisions.shared_segments(document["steps"]):
+        raise ReplayMismatch("flatline", "shared_stretches")
 
     # 4 drift, run again and held to the stored filter
     work, drift_filter = pipeline.drift(recipe, work)
@@ -231,6 +235,8 @@ def replay(
     line_after = _line_excess(line_stored["afterDb"])
     pipeline.measured(measure, line_before, line_after, removed_hz)
 
+    outside_s = pipeline.outside_seconds(work, flat.spans if shares else [])
+
     # 7 bad channels: the guard and the rules decide the branch as before; the table decides what goes
     removed = table["bad"][kept_after_flatline]
 
@@ -238,7 +244,7 @@ def replay(
         return remove_channels(copy, removed)
 
     work, branch, located = pipeline.bad_channels(
-        recipe, work, srate, opened.duration, stored_removal
+        recipe, work, srate, opened.duration, outside_s, stored_removal
     )
     stored_branch = stored_steps.get("bad_channels", {}).get("quality", {}).get("branch")
     if branch != stored_branch:
@@ -246,7 +252,7 @@ def replay(
     if branch is None and removed.any():
         raise ReplayMismatch("bad_channels", "bad_channels")
     kept_final, noise_only, not_assessed = pipeline.judged(
-        recipe, work, signal_names, kept_after_flatline, branch, located, srate
+        recipe, work, signal_names, kept_after_flatline, branch, located, srate, shares
     )
     if not np.array_equal(~kept_final, table["bad"]):
         raise ReplayMismatch("bad_channels", "bad_channels")
@@ -258,7 +264,7 @@ def replay(
     # 8 bad windows: the stored mask, on the grid the floor read
     sample_mask: np.ndarray | None = None
     windows = document["bad_windows"]
-    window_skip = pipeline.windows_skip(opened.duration)
+    window_skip = pipeline.windows_skip(opened.duration, outside_s)
     if window_skip is not None:
         pipeline.windows_skipped(recipe, window_skip)
         if windows is not None:
@@ -268,11 +274,12 @@ def replay(
         if windows is None or n_samples != int(work["pnts"]):
             raise ReplayMismatch("bad_windows", "sample_mask")
         sample_mask = _sample_mask(windows, n_samples)
-        pipeline.windows_step(recipe, sample_mask)
+        pipeline.windows_step(recipe, sample_mask, shares)
 
     # 9 qc: the stored metrics
     metrics = _in_microvolts(document["metrics"])
-    pipeline.qc_step(recipe, metrics)
+    share = pipeline.judged_share(kept_after_flatline, not_assessed) if shares else None
+    pipeline.qc_step(recipe, metrics, share)
 
     filters = pipeline.filters_of(
         drift_filter, power_line_hz_declared, measure, removed_hz, line, stored
@@ -300,7 +307,8 @@ def replay(
         n_input=opened.n_input,
         line_before=line_before,
         line_after=line_after,
-        flat_stretches=stretches,
+        flat_stretches=flat.every,
+        shared_stretches=flat.most,
     )
     # the grid the floor read, whole, on every recording: the profile is the input's, so it is the
     # stored one, and the length and rate must be the copy's

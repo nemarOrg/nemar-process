@@ -443,7 +443,13 @@ def floor_literals() -> dict:
             {
                 "max_flatline_duration": 5.0,
                 "max_allowed_jitter": 20.0,
-                "rules": {"flat_all_min_s": 1.0},
+                "rules": {
+                    "flat_all_min_s": 1.0,
+                    "dead_channel_share": 0.5,
+                    "flat_shared_share": 0.6,
+                    "flat_shared_min_channels": 2,
+                    "long_shared_flat_share": 0.1,
+                },
             },
         ),
         "drift": (
@@ -555,6 +561,7 @@ def floor_literals() -> dict:
                     "few_channels": 4,
                     "min_located_channels": 4,
                     "min_nolocs_srate_hz": 110.0,
+                    "min_outside_flat_s": 30.0,
                 },
             },
         ),
@@ -573,12 +580,16 @@ def floor_literals() -> dict:
                 "step_sizes": [0.01, 0.01],
                 # the 13 floats of numpy.arange(1.7, 3.6, 0.15), the default eegprep applies
                 "shape_range": np.arange(1.7, 3.6, 0.15).tolist(),
-                "rules": {"short_recording_s": 60.0},
+                "rules": {"short_recording_s": 60.0, "min_outside_flat_s": 10.0},
             },
         ),
         "qc": (
             "nemar_process.qc.floor_metrics",
-            {"spectrum_hz": [1, 70], "robust_amplitude": "1.4826*MAD"},
+            {
+                "spectrum_hz": [1, 70],
+                "robust_amplitude": "1.4826*MAD",
+                "rules": {"few_judged_share": 0.5},
+            },
         ),
     }
 

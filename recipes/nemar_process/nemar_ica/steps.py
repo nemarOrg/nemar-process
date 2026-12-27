@@ -41,8 +41,10 @@ FLOOR_VERSION = "1.0.0-b8"
 # reads each store row by its own unit and its own words for no type, and labels amplitudes in
 # microvolts. The recordings it decides anew are those an earlier floor failed (their row ends the
 # recording as the floor ended it) and stores with rows typed ``nan`` or positions in the frame
-# MNI152NLin6Asym (``replay_mismatch``, as for a floor that labeled microvolts ``V`` or ``mV``); every
-# other stored floor replays as it is.
+# MNI152NLin6Asym (``replay_mismatch``, as for a floor that labeled microvolts ``V`` or ``mV``), and
+# those with a dead channel or a flat stretch most channels share, where a stored floor's decision is
+# replayed by the rule it was made by (the floor's ``steps.shares_flat``); every other stored floor
+# replays as it is.
 # A floor version that changes a decision is added here only if
 # nemar-ica's version moves with it; ``tests/recipes/test_nemar_ica.py`` holds the set to contain
 # ``FLOOR_VERSION``.
@@ -195,6 +197,13 @@ SOURCE_NOTCHED = "source_notched"
 # More than half of the EEG and untyped rows of a store state no unit beside rows that state a voltage,
 # and were left out (the floor's rule ``most-eeg-rows-without-unit``): the recording may have lost EEG.
 MOST_ROWS_WITHOUT_UNIT = "most_eeg_rows_without_unit"
+# The bad-channel step judged half of the signal channels or fewer (the floor's
+# ``few-channels-judged``, never in a recording under 60 s), whether the floor ran in the job or was
+# stored before it had the rule.
+FEW_CHANNELS_JUDGED = "few_channels_judged"
+# Stretches flat in most, but not all, channels are more than a tenth of the recording (the floor's
+# ``long-shared-flat``): the channels were judged on the rest, and kept or rejected by it.
+LONG_SHARED_FLAT = "long_shared_flat"
 DEFAULT_MAX_ITER = 4000
 # The components' scale: on both engines and on a fit moved to the CPU alike, each component is scaled
 # so that its mixing column (of `icawinv`) has a root mean square of 1, by eegprep's own function, which

@@ -560,7 +560,7 @@ def floor_metrics(
     """The body of ``_qc.json``: everything over the signal channels, never the whole file.
 
     ``work`` is the working copy after the bad channels were removed (the spectrum is over the
-    channels that remain); ``robust`` is measured earlier, on the copy that still holds the bad
+    channels that remain), without the samples of the flat stretches channels share, if any; ``robust`` is measured earlier, on the copy that still holds the bad
     channels, and is passed in with its channel names.
     """
     return {

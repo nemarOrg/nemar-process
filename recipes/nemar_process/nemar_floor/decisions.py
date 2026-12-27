@@ -69,13 +69,15 @@ QC_ROLE = outputs.QC_ROLE
 REQUIRED_ROLES = (CHANNELS_ROLE, FILTERS_ROLE, QC_ROLE)
 
 # The label and reason ``_samplemask.tsv`` gives the window step's own rows (``outputs.mask_rows``),
-# and those it gives the flatline step's all-channel flat stretches (``outputs.flat_rows``), which the
-# document keeps where the floor recorded them: the flatline step's ``flatAllChannels``.
+# and those it gives the flat stretches of the flatline step (``outputs.flat_rows``), which the document
+# keeps where the floor recorded them: the flatline step's ``flatAllChannels`` and ``flatMostChannels``.
 WINDOW_LABEL = "bad_window"
 WINDOW_REASON = "clean_windows"
 FLAT_LABEL = steps.FLAT_ALL_LABEL
 FLAT_REASON = steps.FLAT_ALL_REASON
 FLAT_QUALITY = "flatAllChannels"
+SHARED_REASON = steps.FLAT_SHARED_REASON
+SHARED_QUALITY = "flatMostChannels"
 # The keys ``_filters.json`` and ``_qc.json`` carry beside the floor's content (``outputs.write_product``).
 STAMP = ("recipe", "recipeVersion")
 # What the document keeps of the recording's row of the recordings table, and what a row of a
@@ -230,23 +232,30 @@ def _unstamped(data: bytes, info: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _bad_windows(
-    rows: list[dict[str, str | None]], n_samples: int, flat: list[list[int]], windows_ran: bool
+    rows: list[dict[str, str | None]], n_samples: int, flat: list[list[Any]], windows_ran: bool
 ) -> list[list[int]] | None:
     """The window step's rows of ``_samplemask.tsv`` as ``[start, stop)`` sample indices (None when the
     step was skipped): maximal runs in time order that never touch or overlap. A floor product holds
-    them and the flatline step's all-channel flat stretches, which must be the ones that step recorded
-    (``flat``), and nothing else."""
+    them and the flat stretches of the flatline step, which must be the ones that step recorded
+    (``flat``, ``flat_mask_rows``), and nothing else."""
     windows: list[list[int]] = []
-    stretches: list[list[int]] = []
+    stretches: list[list[Any]] = []
     for row in rows:
         kind = (row["label"], row["nemar_reason"])
-        if kind not in ((WINDOW_LABEL, WINDOW_REASON), (FLAT_LABEL, FLAT_REASON)):
+        if kind not in (
+            (WINDOW_LABEL, WINDOW_REASON),
+            (FLAT_LABEL, FLAT_REASON),
+            (FLAT_LABEL, SHARED_REASON),
+        ):
             raise DecisionsError("bad_windows")
         try:
             start, stop = int(row["start_sample"] or ""), int(row["stop_sample"] or "")
         except ValueError as error:
             raise DecisionsError("bad_windows") from error
-        (windows if kind[0] == WINDOW_LABEL else stretches).append([start, stop])
+        if kind[0] == WINDOW_LABEL:
+            windows.append([start, stop])
+        else:
+            stretches.append([start, stop, *kind])
     if stretches != flat or (windows and not windows_ran):
         raise DecisionsError("bad_windows")
     if not windows_ran:
@@ -259,17 +268,40 @@ def flat_segments(steps_listed: Any) -> list[list[int]]:
     """The all-channel flat stretches the flatline step recorded (its ``flatAllChannels``), as
     ``[start, stop)`` pairs; none when the step recorded none. ``DecisionsError`` (``format``) when
     what it recorded is not a list of pairs of whole numbers."""
+    return _recorded(steps_listed, FLAT_QUALITY, 2)
+
+
+def shared_segments(steps_listed: Any) -> list[list[int]]:
+    """The stretches most channels share that the flatline step recorded (its ``flatMostChannels``), as
+    ``[start, stop, channels]`` rows, read like ``flat_segments``."""
+    return _recorded(steps_listed, SHARED_QUALITY, 3)
+
+
+def _recorded(steps_listed: Any, name: str, width: int) -> list[list[int]]:
+    """The rows of ``width`` whole numbers, a start before a stop first, that the flatline step records
+    under ``name``."""
     found: Any = []
     for step in steps_listed if isinstance(steps_listed, list) else []:
         if isinstance(step, Mapping) and step.get("step_id", step.get("stepId")) == "flatline":
             quality = step.get("quality", step.get("qualityMetrics"))
-            found = quality.get(FLAT_QUALITY, []) if isinstance(quality, Mapping) else []
+            found = quality.get(name, []) if isinstance(quality, Mapping) else []
     if not isinstance(found, list) or not all(
-        isinstance(pair, list) and len(pair) == 2 and all(map(_whole, pair)) and pair[0] < pair[1]
-        for pair in found
+        isinstance(row, list) and len(row) == width and all(map(_whole, row)) and row[0] < row[1]
+        for row in found
     ):
         raise DecisionsError("format")
-    return [list(pair) for pair in found]
+    return [list(row) for row in found]
+
+
+def flat_mask_rows(steps_listed: Any) -> list[list[Any]]:
+    """The rows of ``_samplemask.tsv`` the flatline step's stretches make, in the file's order."""
+    return outputs.mask_order(
+        [[start, stop, FLAT_LABEL, FLAT_REASON] for start, stop in flat_segments(steps_listed)]
+        + [
+            [start, stop, FLAT_LABEL, SHARED_REASON]
+            for start, stop, _channels in shared_segments(steps_listed)
+        ]
+    )
 
 
 def _whole(value: Any) -> bool:
@@ -414,7 +446,7 @@ def _from_record(
     inline = _inline_texts(record)
     read = {role: _carried(directory, by_role[role], inline) for role in REQUIRED_ROLES}
     windows_ran = any(step["stepId"] == "bad_windows" for step in record["processingSteps"])
-    flat = flat_segments(record["processingSteps"])
+    flat = flat_mask_rows(record["processingSteps"])
     grid = nemar["mask_grid"]
     bad_windows: list[list[int]] | None = None
     if windows_ran or flat:
@@ -467,16 +499,14 @@ def rendered(document: Mapping[str, Any]) -> dict[str, str]:
         FILTERS_ROLE: files.json_text({**stamp, **document["filters"]}),
         QC_ROLE: files.json_text({**stamp, **document["metrics"]}),
     }
-    flat = flat_segments(document["steps"])
+    flat = flat_mask_rows(document["steps"])
     if document["bad_windows"] is not None or flat:
-        # as ``outputs.segment_texts`` orders them: by start, stop and label
-        spans = sorted(
+        spans = outputs.mask_order(
             [
                 [start, stop, WINDOW_LABEL, WINDOW_REASON]
                 for start, stop in document["bad_windows"] or []
             ]
-            + [[start, stop, FLAT_LABEL, FLAT_REASON] for start, stop in flat],
-            key=lambda row: (row[0], row[1], row[2]),
+            + flat
         )
         texts[SAMPLEMASK_ROLE] = files.tsv_text(outputs.MASK_COLUMNS, spans)
     return texts

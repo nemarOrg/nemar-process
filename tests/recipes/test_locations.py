@@ -59,6 +59,7 @@ def test_a_recording_with_no_locations_takes_the_nolocs_branch_and_says_so(tmp_p
             "few_channels": 4,
             "min_located_channels": 4,
             "min_nolocs_srate_hz": 110.0,
+            "min_outside_flat_s": 30.0,
         },
     }
     assert result.bad_channels_branch == "nolocs"
